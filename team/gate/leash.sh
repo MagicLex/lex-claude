@@ -19,7 +19,8 @@
 # verdict word, so a lane whose wait died still learns it. The lane is the name
 # on the request's "Lane: <name> <session id>" line, or the live name of that id.
 # Rung ids go to <gate dir>/rung.txt (seeded with done/ on first run, so a
-# restart rings nothing old); a failed ring is retried RING_TRIES rounds.
+# restart rings nothing old); a failed ring is retried RING_TRIES rounds, then
+# handed to the memory lane to relay.
 #
 #   lc gate leash        (from the repo's main checkout; GATE_DIR defaults to its gateDir)
 set -uo pipefail
@@ -134,6 +135,8 @@ ring_verdicts() {
     if [ "$n" -ge "$RING_TRIES" ]; then
       log "gave up ringing $lane for $id after $n tries: ${word:-no verdict line} $RING_OUT"
       echo "$id" >> "$RUNG"
+      mem=$(memory_lane)
+      [ -n "$mem" ] && [ "$mem" != "$lane" ] && alert "unrung-$id" "$mem" "gate: $id: ${word:-no verdict line}, not delivered to $lane after $n tries. Relay it to their current name."
     else
       log "ring $n/$RING_TRIES for $id to $lane failed: ${word:-no verdict line} $RING_OUT"
     fi
