@@ -27,9 +27,11 @@ SENT_ID = re.compile(r"\bid (\S+)")
 
 def entries(path: Path) -> list[tuple[str, str, str]]:
     out = []
-    if not path.exists():
+    try:
+        text = path.read_text(errors="replace")
+    except FileNotFoundError:
         return out
-    for line in path.read_text(errors="replace").splitlines():
+    for line in text.splitlines():
         parts = line.split("\t", 2)
         if len(parts) < 3:
             m = LEGACY.match(line)
@@ -47,8 +49,10 @@ class Room:
         self.id = rid
         self.lex = entries(d / f"{rid}.lex")
         self.replies = entries(d / f"{rid}.log")
-        to = d / f"{rid}.to"
-        self.to = [l for l in to.read_text().splitlines() if l.strip()] if to.exists() else []
+        try:
+            self.to = [l for l in (d / f"{rid}.to").read_text().splitlines() if l.strip()]
+        except FileNotFoundError:
+            self.to = []
         # Sorted on time only and stable: at the same second Lex comes first.
         self.thread = sorted(self.lex + self.replies, key=lambda e: e[0])
 
@@ -68,9 +72,19 @@ class Room:
 
 
 def room_ids(d: Path) -> list[str]:
-    def touched(rid: str) -> float:
-        return max((d / f"{rid}{ext}").stat().st_mtime for ext in (".log", ".lex") if (d / f"{rid}{ext}").exists())
-    return sorted((p.stem for p in d.glob("*.log")), key=touched, reverse=True)[:50]
+    # room.sh creates ID.log before it looks up lanes and deletes it when the send reaches
+    # nobody, so a file the glob listed can be gone by the time it is stat'ed.
+    touched = {}
+    for p in d.glob("*.log"):
+        stamps = []
+        for f in (p, p.with_suffix(".lex")):
+            try:
+                stamps.append(f.stat().st_mtime)
+            except FileNotFoundError:
+                pass
+        if stamps:
+            touched[p.stem] = max(stamps)
+    return sorted(touched, key=touched.get, reverse=True)[:50]
 
 
 def run(*args: str, timeout: int = 60) -> list[str]:

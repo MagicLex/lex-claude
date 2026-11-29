@@ -435,6 +435,7 @@ Run the digest and retry hooks against an isolated home:
 ```bash
 python3 tests/integration_digest.py
 python3 tests/integration_retry.py
+python3 tests/integration_roomtui.py
 ```
 
 ## Session flow
