@@ -180,6 +180,10 @@ MIN`, or when a delivery failed, the sender prints the replies until every
 reached session answered or MIN minutes (default 5, 0 for no wait) pass. One
 room is one thread.
 
+A new room deletes every room whose ID date is more than 7 days old
+(`LEX_CLAUDE_ROOM_KEEP_DAYS`), at most once a day (`state/room/.pruned`).
+`bash ~/.claude/lex-claude/room.sh prune` runs it now.
+
 `lc room --in ID [--to NAME] MESSAGE` sends a follow-up in room ID to the
 sessions the first message reached (or the named ones), wherever they run
 now. A Claude session is found by the session ID the room recorded, or by

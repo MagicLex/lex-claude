@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Read a room directory while room.sh deletes a room under it.
+"""Read a room directory while room.sh deletes a room under it, and prune old rooms.
 
 python3 tests/integration_roomtui.py
 """
 
+from datetime import date, timedelta
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,6 +38,23 @@ class RoomIds(unittest.TestCase):
     def test_room_files_gone_read_as_empty(self):
         room = roomtui.Room(self.d, "20261129-132124-1")
         self.assertEqual((room.lex, room.replies, room.to), ([], [], []))
+
+
+class Prune(unittest.TestCase):
+    def test_rooms_past_keep_days_are_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            old = (date.today() - timedelta(days=8)).strftime("%Y%m%d") + "-090000-1"
+            kept = (date.today() - timedelta(days=6)).strftime("%Y%m%d") + "-090000-2"
+            for rid in (old, kept):
+                for ext in (".log", ".lex", ".to", ".sid"):
+                    (d / f"{rid}{ext}").write_text("")
+            (d / "notes.txt").write_text("")
+            env = {**os.environ, "LEX_CLAUDE_ROOM_DIR": tmp, "LEX_CLAUDE_ROOM_KEEP_DAYS": "7"}
+            p = subprocess.run(["bash", str(ROOT / "room.sh"), "prune"], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            left = sorted(f.name for f in d.iterdir())
+            self.assertEqual(left, sorted([".pruned", "notes.txt"] + [f"{kept}{e}" for e in (".lex", ".log", ".sid", ".to")]))
 
 
 if __name__ == "__main__":

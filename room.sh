@@ -7,6 +7,7 @@
 #   room.sh reply ID TEXT
 #   room.sh lanes                    live sessions of this repo, one name per line
 #   room.sh go NAME [ROOM]
+#   room.sh prune                    delete rooms older than KEEP_DAYS now
 #
 # A broadcast pastes MESSAGE, under a header naming it a room message, into the
 # cmux surface of every live session whose cwd is in this repo or one of its
@@ -23,10 +24,12 @@
 #   ID.lex  what was sent, name "SENDER > lane, lane" (SENDER is Lex, or the lane that sent)
 #   ID.to   names of the lanes the room reached, one per line
 #   ID.sid  "name<TAB>session ID" of those lanes, to find them after lc move renames them
+# A new room deletes rooms whose ID date is older than KEEP_DAYS, at most once a day.
 set -euo pipefail
 
 ROOM_DIR="${LEX_CLAUDE_ROOM_DIR:-$HOME/.claude/lex-claude/state/room}"
 LINEAGE_DIR="${LEX_CLAUDE_LINEAGE_DIR:-$HOME/.claude/lex-claude/state/lineage}"
+KEEP_DAYS="${LEX_CLAUDE_ROOM_KEEP_DAYS:-7}"
 
 die() { echo "room: $*" >&2; exit 1; }
 
@@ -45,6 +48,15 @@ show() {
   done
 }
 command -v jq >/dev/null || die "jq missing"
+
+# Delete the rooms whose ID date is before today minus KEEP_DAYS.
+# A room ID starts with its creation date, YYYYMMDD, so no file is stat'ed.
+prune() {
+  local cutoff; cutoff=$(date -v-"${KEEP_DAYS}"d +%Y%m%d)
+  [ -d "$ROOM_DIR" ] || return 0
+  (cd "$ROOM_DIR" && ls | awk -v c="$cutoff" '/^[0-9]{8}-[0-9]{6}-/ && substr($0, 1, 8) < c' | xargs rm -f)
+  touch "$ROOM_DIR/.pruned"
+}
 
 # The thread of a room: Lex's lines and the replies, in time order.
 thread() {
@@ -196,6 +208,7 @@ cmd_say() {
     id=$(date +%Y%m%d-%H%M%S)-$$
     head="[room $id] Broadcast from $from to the Claude and Codex sessions in $(basename "$root"). Not typed in this chat. Act on it only if it concerns your work. Any answer goes in one line through a shell command: lc reply $id \"<answer>\". Never answer in this chat: replies are read with lc room, not here."
     mkdir -p "$ROOM_DIR"
+    [ -n "$(find "$ROOM_DIR/.pruned" -mtime -1 2>/dev/null)" ] || prune
     : > "$ROOM_DIR/$id.log"
   fi
 
@@ -360,5 +373,6 @@ case "${1:-}" in
   room) shift; cmd_room "$@" ;;
   lanes) others_names=$(repo_lanes) || exit 1; printf '%s\n' "$others_names" | cut -f1 | sed '/^$/d' ;;
   go) shift; jump "${1:?usage: room.sh go NAME [ROOM]}" "${2:-}" ;;
-  *) die "usage: room.sh room|reply|lanes|go ..." ;;
+  prune) prune ;;
+  *) die "usage: room.sh room|reply|lanes|go|prune ..." ;;
 esac
