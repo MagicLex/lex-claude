@@ -9,6 +9,28 @@
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 LEX_CLAUDE_CONTEXT_MODE="${LEX_CLAUDE_CONTEXT_MODE:-full}"
 
+# After an auto-compaction Claude Code reruns SessionStart with source=compact and
+# has already reloaded CLAUDE.md. A short rebrief replaces the full bundle: the
+# summary can drop rules and live state, so the session rereads both from source.
+source=""
+[ -t 0 ] || source=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("source",""))' 2>/dev/null)
+if [ "$source" = compact ]; then
+  [ -f "$SELF_DIR/etat.sh" ] && bash "$SELF_DIR/etat.sh" start
+  dir="${CLAUDE_PROJECT_DIR:-$PWD}"
+  printf '\n===== rebrief after compaction =====\nThe summary can drop rules and state. Before the next step:\n'
+  if python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on(sys.argv[2]) else 1)' "$SELF_DIR/team" "$dir" 2>/dev/null; then
+    printf -- '- Reread %s in full, then %s, and the docs of the area you work in.\n' \
+      "$SELF_DIR/team/TEAM.md" "$(cd "$dir" && python3 "$SELF_DIR/team/team.py" config firstReads 2>/dev/null)"
+    printf -- '- Read live state from its source: `lc claim status`, `lc gate wait <id>` for each request you filed with no verdict in context, `git status` in your worktree.\n'
+    printf -- '- Tell the memory lane any rule or state the summary lost. Register formal; your name is the one ListAgents shows.\n'
+  else
+    printf -- '- Reread the project docs your current work touches, in full.\n- Read live state (git status, running jobs) from its source, not from the summary.\n'
+  fi
+  printf '\n---\nOpen with one line: the état, then the next step.\n'
+  sh -c 'date +%s > "$1"' sh "$HOME/.claude/lex-claude/.last-hook" 2>/dev/null || true
+  exit 0
+fi
+
 # Global ~/.claude/CLAUDE.md is auto-loaded into context by Claude Code itself
 # (the `claudeMd` system-reminder). Re-dumping it here only inflated the hook
 # output past the truncation limit, which cut off the acknowledgement
