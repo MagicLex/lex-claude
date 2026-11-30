@@ -88,6 +88,8 @@ memory_lane() {
   [ -n "${GATE_LEASH_MEMORY:-}" ] && { printf '%s' "$GATE_LEASH_MEMORY"; return; }
   local mem
   mem=$(cd "$REPO" && python3 "$TEAM/team.py" who memory 2>/dev/null 9>&- | head -1)
+  # No memory lane (a repo may run without one): the lead takes its alerts.
+  [ -n "$mem" ] || mem=$(cd "$REPO" && python3 "$TEAM/team.py" who lead 2>/dev/null 9>&- | head -1)
   [ -n "$mem" ] || mem=$("$C" workspace list 2>/dev/null 9>&- | grep -i 'memory' | grep -oE "$(basename "$REPO")-[0-9a-z]+" | head -1)
   printf '%s' "$mem"
 }
