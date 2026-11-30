@@ -13,7 +13,10 @@ LEX_CLAUDE_CONTEXT_MODE="${LEX_CLAUDE_CONTEXT_MODE:-full}"
 # has already reloaded CLAUDE.md. A short rebrief replaces the full bundle: the
 # summary can drop rules and live state, so the session rereads both from source.
 source=""
-[ -t 0 ] || source=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("source",""))' 2>/dev/null)
+sid=""
+if [ ! -t 0 ]; then
+  read -r source sid < <(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("source") or "-", d.get("session_id") or "-")' 2>/dev/null)
+fi
 if [ "$source" = compact ]; then
   [ -f "$SELF_DIR/etat.sh" ] && bash "$SELF_DIR/etat.sh" start
   dir="${CLAUDE_PROJECT_DIR:-$PWD}"
@@ -22,7 +25,9 @@ if [ "$source" = compact ]; then
     printf -- '- Reread %s in full, then %s, and the docs of the area you work in.\n' \
       "$SELF_DIR/team/TEAM.md" "$(cd "$dir" && python3 "$SELF_DIR/team/team.py" config firstReads 2>/dev/null)"
     printf -- '- Read live state from its source: `lc claim status`, `lc gate wait <id>` for each request you filed with no verdict in context, `git status` in your worktree.\n'
-    printf -- '- Tell the memory lane any rule or state the summary lost. Register formal; your name is the one ListAgents shows.\n'
+    role=$(cat "$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/lc-team/roles/$(printf %s "$sid" | tr a-z A-Z)" 2>/dev/null)
+    [ "$role" = gate ] && printf -- '- As the gate: reread %s/BRIEF.md and its newest handover, then take the queue oldest first.\n' "$(cd "$dir" && python3 "$SELF_DIR/team/team.py" config gateDir 2>/dev/null)"
+    printf -- '- Tell your lead any rule or state the summary lost. Register formal; your name is the one ListAgents shows.\n'
   else
     printf -- '- Reread the project docs your current work touches, in full.\n- Read live state (git status, running jobs) from its source, not from the summary.\n'
   fi
