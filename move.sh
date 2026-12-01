@@ -89,6 +89,8 @@ done
 moved=0
 for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done); do
   [ -f "$f" ] || continue
+  # Claude Code can leave a stray byte after a rewrite; skip that file, keep moving the rest.
+  jq -e . "$f" >/dev/null 2>&1 || { echo "skip $f: not valid JSON, run again once it is rewritten"; continue; }
   src="${f%/sessions/*}"
   if [ "$restart" = 1 ]; then tgt=$src; else tgt=$dst; fi
   launch=$(launch_for "$tgt")
