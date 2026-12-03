@@ -483,7 +483,7 @@ cmd_say() {
     # A lane whose box holds text, a dialog or a menu is queued, not pasted into.
     if [ "$mode" = paste ] && [ -n "$sid" ] && [ ! -f "$ROOM_DIR/.noqueue" ] && ! prompt_free "$surface"; then mode=queue; why="prompt busy"; fi
     if [ "$mode" = queue ] && queue_msg "$sid" "$surface" "$payload"; then
-      echo "queued for $name ($why)"
+      echo "queued for $name ($why): not delivered yet; the lane's next tool call, turn end or prompt delivers it. For an idle lane, ring it by SendMessage."
       sent_names+="$name"$'\n'; sids+="$name"$'\t'"$sid"$'\n'; sent=$((sent+1))
     elif paste_to "$surface" "$sid" "$payload"; then
       sent_names+="$name"$'\n'; sids+="$name"$'\t'"$sid"$'\n'; sent=$((sent+1))

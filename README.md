@@ -243,7 +243,7 @@ no vim marker. Typed text (a greyed suggestion counts as typed), a permission
 dialog, a menu, vim `-- NORMAL --` or `-- VISUAL --`, or a failed read means no
 paste: the sender prints `queued for NAME (prompt busy)` and the waiter logs
 `prompt busy`. The status check stays in front of this one. The screen is read
-again just before the paste. Codex sessions are not read. `.noqueue` skips the
+again just before the paste. Codex sessions are not read, so a paste can still land over text typed in a Codex prompt. `.noqueue` skips the
 read.
 
 - `room-inbox.sh` (hook on `PostToolUse`, `Stop` and `UserPromptSubmit`) hands the

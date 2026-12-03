@@ -670,6 +670,7 @@ class Cmux(Base):
         self.set_status("busy")
         out = self.send("queued-case")
         self.assertIn("queued for lane-a (busy)", out)
+        self.assertIn("not delivered yet", out)
         time.sleep(2.5)
         self.assertNotIn("queued-case", self.sink.text(), "a busy lane gets no paste")
         self.assertEqual(len(self.queued()), 1)
