@@ -165,6 +165,14 @@ case "${1:-}" in
     # over a fresh grounded session. --briefing = CONTINUE WORKING: also verify
     # the successor grasped the work well enough to take it over.
     [ -n "$briefing_file" ] && [ ! -f "$briefing_file" ] && { echo "succeed.sh run: --briefing file not found: $briefing_file" >&2; exit 2; }
+    # A capped briefing keeps each handoff from growing on the last one; detail stays in the predecessor's transcript.
+    BMAX="${LEX_CLAUDE_BRIEFING_MAX:-6000}"
+    case "$BMAX" in *[!0-9]*|"") BMAX=6000 ;; esac
+    if [ -n "$briefing_file" ]; then
+      bsize=$(wc -c < "$briefing_file" | tr -d ' ')
+      [ "$bsize" -gt "$BMAX" ] && { echo "succeed.sh run: briefing is $bsize characters, over $BMAX: cut it to the index and point at the transcript (lc-succession step 2)" >&2; exit 2; }
+      grep -q '^Predecessor transcript: ' "$briefing_file" || { echo "succeed.sh run: briefing lacks the 'Predecessor transcript: <path>' line (lc-succession step 2)" >&2; exit 2; }
+    fi
     [ -x "$MASTER" ] || { echo "succeed.sh run: master.sh not found/executable" >&2; exit 2; }
 
     MAX="${LEX_CLAUDE_SUCCESSION_MAX:-3}"

@@ -71,6 +71,12 @@ Steps, in order:
      from git; any trap (server-side state, a pending choice, a gotcha). Keep it
      to what a fresh agent needs to continue without re-deriving. Do not restate
      rules/identity. The successor loads those and the master verifies them.
+   - **The briefing stays under 6,000 characters** (`succeed.sh` refuses a longer
+     one; `LEX_CLAUDE_BRIEFING_MAX` overrides). It is the index, not the record:
+     end it with the line `Predecessor transcript: <path>`, the absolute path of
+     this session's `.jsonl` under `~/.claude*/projects/<slug>/`, and leave detail
+     there. The successor greps or reads that transcript when it needs a quote, a
+     time or a decision's wording, instead of the briefing carrying it.
    - **Standing rules from this session go to a file first, never into the
      briefing.** A rule the user gave in chat ("always X", "never Y", "AGAIN")
      that no doc or memory holds yet is written to the project's rule file
