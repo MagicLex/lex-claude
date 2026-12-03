@@ -180,6 +180,7 @@ wire_agent_chrome() {
     <string>--remote-debugging-port=$AGENT_CHROME_PORT</string>
     <string>--no-first-run</string>
     <string>--no-default-browser-check</string>
+    <string>--no-startup-window</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

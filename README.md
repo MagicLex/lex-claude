@@ -327,7 +327,7 @@ Run inside the venv where `hops` lives (uv targets the active env). Skill relink
 
 `lc install`/`lc update` (macOS) runs a dedicated Chrome for agent-browser:
 
-- LaunchAgent `~/Library/LaunchAgents/com.lex-claude.agent-chrome.plist` (`RunAtLoad`, `KeepAlive`) starts real Chrome with `--remote-debugging-port=<port> --user-data-dir=~/.chrome-agent`. Port: `LEX_CLAUDE_AGENT_CHROME_PORT`, default 9333.
+- LaunchAgent `~/Library/LaunchAgents/com.lex-claude.agent-chrome.plist` (`RunAtLoad`, `KeepAlive`) starts real Chrome with `--remote-debugging-port=<port> --user-data-dir=~/.chrome-agent --no-startup-window`: a restart opens no window, only agents open tabs. Port: `LEX_CLAUDE_AGENT_CHROME_PORT`, default 9333.
 - `~/.agent-browser/config.json` gets `"cdp": "<port>"`, so every `agent-browser` call attaches there with no flag, and `"idleTimeout": "1h"` unless it holds one: a daemon attached with `--cdp` never exits without it.
 
 The port flag never asks "Allow remote debugging?". The `chrome://inspect` toggle asks on every new CDP connection. Chrome 136+ refuses the flag on its default data dir ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)), so logins live in `~/.chrome-agent`: log in once in that window. The user's own data dir cannot be moved or copied there: on 2026-12-03 Chrome 158.0.8127.107 dropped every cookie of a profile copied out of the default dir when it opened it (Profile 4 copy: 61 cookies, then 0).
