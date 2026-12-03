@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -805,6 +806,140 @@ class Doctor(Base):
         result = self.doctor(f"bash {HOOK}")
         self.assertIn(f"ok    every hook script in {self.home}/.claude/settings.json exists", result.stdout)
         self.assertNotIn("hook script missing", result.stdout)
+
+
+class Fixes(Base):
+    """The gate's round on 5862ddf: the claim race, set -e, locale, half-written files, bounds."""
+
+    def test_a_file_the_hook_claimed_does_not_come_back_for_the_waiter(self):
+        self.session(SID, status="idle")
+        env = {**self.env, "ROOM_CLAIM_PAUSE_S": "3"}
+        self.assertEqual(self.queue(SID, "surface:1", "[room c] hook has it", env=env).returncode, 0)
+        waiter = wait_for(lambda: self.waiter_pid(SID), 10)
+        self.assertTrue(waiter)
+        time.sleep(1.5)  # the waiter has listed the file and sits in its pause
+        self.assertIn("hook has it", self.context(self.hook("PostToolUse", SID)))
+        self.assertTrue(wait_for(lambda: not alive(waiter), 15), self.log())
+        self.assertNotIn("claimed", self.log())
+        self.assertNotIn("pasted", self.log())
+        d = self.inbox_dir(SID)
+        self.assertEqual(list(d.glob("*.msg")), [])
+        self.assertEqual(list((d / ".pasting").glob("*")), [])
+
+    def test_the_hook_drops_a_zero_byte_file_and_prints_nothing(self):
+        self.session(SID)
+        self.put(SID, "", name="1-room-0.msg")
+        result = self.hook("PostToolUse", SID)
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        d = self.inbox_dir(SID)
+        self.assertEqual(list(d.glob("*.msg")), [])
+        self.assertEqual(list((d / ".taken").glob("*")), [])
+
+    def test_a_busy_lane_whose_transcript_stood_still_700s_is_not_pasted_into(self):
+        self.session(SID, status="busy")
+        self.age(self.transcript(SID), 700)
+        self.queue(SID, "surface:1", "[room s] stall default")
+        waiter = wait_for(lambda: self.waiter_pid(SID), 10)
+        time.sleep(3)
+        self.assertTrue(alive(waiter))
+        self.assertNotIn("pasting", self.log())
+
+    def test_the_waiter_gives_up_after_the_bound_and_leaves_the_queue(self):
+        self.session(SID, status="idle")
+        env = {**self.env, "ROOM_PASTE_TRIES": "2"}
+        self.assertEqual(self.queue(SID, "surface:99999999", "[room f] never lands", env=env).returncode, 0)
+        self.assertTrue(wait_for(lambda: "gave up after 2 failed pastes" in self.log(), 120), self.log())
+        d = self.inbox_dir(SID)
+        self.assertFalse((d / ".waiter").exists())
+        self.assertEqual(len(list(d.glob("*.msg"))), 1)
+        self.assertEqual(self.log().count("put back 1"), 2)
+
+    def test_prune_cuts_waiter_log_to_the_newest_lines(self):
+        self.room.mkdir(parents=True, exist_ok=True)
+        log = self.room / "waiter.log"
+        log.write_text("".join(f"line {i:04d} padding padding padding\n" for i in range(200)))
+        env = {**self.env, "ROOM_LOG_MAX_B": "1000"}
+        result = subprocess.run(["bash", str(ROOM), "prune"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = log.read_text()
+        self.assertLessEqual(len(text), 1000)
+        self.assertTrue(text.endswith("line 0199 padding padding padding\n"))
+        self.assertTrue(text.startswith("line "), "no half line at the cut")
+
+    def test_a_lock_start_time_compares_under_a_french_locale(self):
+        holder = self.sleeper()
+        lock = self.inbox_dir(SID) / ".waiter"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(str(holder))
+        (lock / "start").write_text(subprocess.run(["ps", "-o", "lstart=", "-p", str(holder)], text=True,
+                                                   capture_output=True, env={**os.environ, "LC_ALL": "C"}).stdout.strip())
+        env = {k: v for k, v in self.env.items() if k != "LC_ALL"}
+        env["LC_TIME"] = "fr_FR.UTF-8"
+        french = subprocess.run(["ps", "-o", "lstart=", "-p", str(holder)], text=True, capture_output=True, env=env).stdout.strip()
+        self.assertNotEqual(french, (lock / "start").read_text(), "the locale changes ps output here")
+        result = subprocess.run(["bash", "-c", f'. "{ROOT}/room-lib.sh"; waiter_alive "{self.inbox_dir(SID)}"'],
+                                env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_half_written_session_file_does_not_hide_the_others_from_the_hook(self):
+        self.session(SID)
+        (self.home / ".claude/sessions/1.json").write_text('{"pid": 1, "sessionId": "' + SID[:12])
+        self.put(SID, "[room j] still delivered")
+        self.assertIn("still delivered", self.context(self.hook("PostToolUse", SID)))
+
+    def test_a_half_written_session_file_does_not_make_the_waiter_lose_the_lane(self):
+        self.session(SID, status="busy")
+        (self.home / ".claude/sessions/1.json").write_text('{"pid": 1, "sessionId": "' + SID[:12])
+        self.queue(SID, "surface:1", "[room j] lane still found")
+        waiter = wait_for(lambda: self.waiter_pid(SID), 10)
+        time.sleep(4)
+        self.assertTrue(alive(waiter), self.log())
+        self.assertNotIn("lane gone", self.log())
+
+    def test_the_guard_reads_only_the_last_256_kb(self):
+        self.session(SID)
+        t = int(time.time() * 1000)
+        d = self.inbox_dir(SID)
+        d.mkdir(parents=True)
+        (d / ".pasted").write_text(f"{t}\n")
+        rows = [{"type": "user", "timestamp": iso(t + 43),
+                 "message": {"content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "x" * 300000}]}}]
+        transcript = self.transcript(SID, rows)
+        out = self.context(self.hook("UserPromptSubmit", SID, {"prompt": "[room 1] x", "transcript_path": str(transcript)}))
+        self.assertEqual(out, "")
+
+    def test_wire_hook_without_python3_falls_back_to_the_plain_path_and_says_so(self):
+        tools = self.home / "tools"
+        tools.mkdir()
+        for name in ("bash", "jq", "cp", "mv", "mktemp", "date", "chmod", "mkdir", "dirname", "ls", "head", "tr",
+                     "rm", "stat", "cat", "basename", "sed", "awk", "sort", "echo"):
+            found = shutil.which(name)
+            if found:
+                (tools / name).symlink_to(found)
+        self.assertIsNone(shutil.which("python3", path=str(tools)))
+        main = self.home / ".claude/settings.json"
+        main.write_text("{}")
+        os.chmod(main, 0o600)
+        funcs = extract(LC.read_text(), ["settings_files", "wire_hook", "wire_hook_file"])
+        script = f"""set -euo pipefail
+INSTALL_DIR="$HOME/.claude/lex-claude"; CLAUDE_DIR="$HOME/.claude"; SETTINGS="$CLAUDE_DIR/settings.json"
+{funcs}
+wire_hook"""
+        result = subprocess.run([str(tools / "bash"), "-c", script], env={**self.env, "PATH": str(tools)},
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("python3 missing", result.stdout)
+        self.assertIn("room-inbox", main.read_text())
+        self.assertEqual(oct(main.stat().st_mode & 0o777), "0o600")
+
+    def test_doctor_reports_an_invalid_settings_file_and_goes_on(self):
+        (self.home / ".claude/settings.json").write_text("{}")
+        (self.home / ".claude-alt/settings.json").write_text('{"hooks": ')
+        result = subprocess.run(["bash", str(LC), "doctor"], env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertIn(f"fail  invalid JSON in {self.home}/.claude-alt/settings.json", result.stdout)
+        self.assertIn("statusline", result.stdout, "later checks still run")
+        self.assertEqual(result.returncode, 1)
 
 
 if __name__ == "__main__":

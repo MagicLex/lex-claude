@@ -11,7 +11,8 @@ now_ns() { python3 -c 'import time; print(time.time_ns())'; }
 mtime_s() { case "$(uname -s)" in Darwin) stat -f %m "$1" ;; *) stat -c %Y "$1" ;; esac 2>/dev/null; }
 
 # Start time of a process. A PID the system reuses has another one.
-proc_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+# lstart follows LC_TIME, so the writer and the reader of a lock must both ask in C.
+proc_start() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
 
 # True while the waiter that holds inbox dir $1 runs. The lock is a directory
 # with the waiter's PID and start time. A lock with no PID yet is a waiter that

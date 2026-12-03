@@ -50,8 +50,13 @@ ci_file() {
 if r=$(ci_file "$RETIRED_DIR" "$orig" .json) && jq -e '.ready == true' "$r" >/dev/null 2>&1; then exit 0; fi
 
 # Only an interactive session: a headless `claude -p --resume` never claims.
-jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_downcase) == $s) | .kind // ""' \
-  "$HOME"/.claude/sessions/*.json "$HOME"/.claude-*/sessions/*.json 2>/dev/null | grep -qx interactive || exit 0
+# One jq per file: a half-written session file must not hide the others.
+interactive=""
+for f in "$HOME"/.claude/sessions/*.json "$HOME"/.claude-*/sessions/*.json; do
+  [ -f "$f" ] || continue
+  jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_downcase) == $s) | .kind // ""' "$f" 2>/dev/null | grep -qx interactive && { interactive=1; break; }
+done
+[ -n "$interactive" ] || exit 0
 
 mkdir -p "$INBOX/$sid" 2>/dev/null || exit 0
 touch "$INBOX/$sid/.armed" 2>/dev/null
@@ -90,9 +95,10 @@ drain() {
     [ -f "$f" ] || continue
     [ "$count" -lt "$BATCH" ] || break
     mkdir -p "$d/.taken" 2>/dev/null || break
-    touch "$f" 2>/dev/null
     mv "$f" "$d/.taken/" 2>/dev/null || continue
     f="$d/.taken/$(basename "$f")"
+    touch "$f" 2>/dev/null
+    [ -s "$f" ] || { rm -f "$f"; continue; }
     text="${text:+$text
 
 }$(cat "$f" 2>/dev/null)"
@@ -108,7 +114,10 @@ guard_stamp() {
 import datetime, json, sys
 transcript, stamps = sys.argv[1], sys.argv[2]
 try:
-    rows = open(transcript, errors="replace").read().splitlines()[-50:]
+    with open(transcript, "rb") as fh:
+        fh.seek(0, 2)
+        fh.seek(max(0, fh.tell() - 262144))
+        rows = fh.read().decode(errors="replace").splitlines()[-50:]
     pasted = [int(x) for x in open(stamps).read().split()]
 except OSError:
     sys.exit(0)

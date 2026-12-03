@@ -235,7 +235,11 @@ settings_files() {
   local f real seen=""
   for f in "$SETTINGS" "$HOME"/.claude-*/settings.json; do
     [ -e "$f" ] || [ "$f" = "$SETTINGS" ] || continue
-    real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$f")
+    if command -v python3 >/dev/null 2>&1; then
+      real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$f")
+    else
+      real=$f
+    fi
     case "$seen" in *"|$real|"*) continue ;; esac
     seen="$seen|$real|"
     printf '%s\n' "$real"
@@ -244,6 +248,7 @@ settings_files() {
 
 wire_hook() {
   local f rc=0
+  command -v python3 >/dev/null 2>&1 || echo "warn: python3 missing. wiring the settings paths as listed; a symlinked settings.json is replaced by a file"
   for f in $(settings_files); do wire_hook_file "$f" || rc=1; done
   return $rc
 }
@@ -282,7 +287,8 @@ wire_hook_file() {
 
   local bak="$SETTINGS.bak.$(date +%s)" mode
   cp "$SETTINGS" "$bak" 2>/dev/null || true
-  mode=$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$SETTINGS" 2>/dev/null || echo 644)
+  mode=$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$SETTINGS" 2>/dev/null \
+    || stat -f %Lp "$SETTINGS" 2>/dev/null || stat -c %a "$SETTINGS" 2>/dev/null || echo 644)
 
   local out; out=$(mktemp 2>/dev/null) || out="/tmp/lc-settings-out.$$"
   if jq --arg cmd "$cmd" --arg wcmd "$wcmd" --arg ucmd "$ucmd" --arg dcmd "$dcmd" --arg scmd "$scmd" --arg tcmd "$tcmd" --arg sucmd "$sucmd" --arg ncmd "$ncmd" --arg rcmd "$rcmd" --arg bcmd "$bcmd" --arg ricmd "$ricmd" '
@@ -1521,6 +1527,7 @@ cmd_doctor() {
   local sf missing
   for sf in $(settings_files); do
     [ -f "$sf" ] || continue
+    if ! jq -e . "$sf" >/dev/null 2>&1; then echo "fail  invalid JSON in $sf (hook scripts not checked)"; ok=0; continue; fi
     missing=$(hook_missing_paths "$sf")
     if [ -z "$missing" ]; then echo "ok    every hook script in $sf exists"
     else printf '%s\n' "$missing" | while IFS= read -r m; do echo "fail  hook script missing: $m (wired in $sf)"; done; ok=0; fi

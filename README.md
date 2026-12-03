@@ -247,9 +247,12 @@ sessions always get the paste. The sender prints `queued for NAME (busy)`.
   `inbox/SESSION-ID/.waiter` holding its PID and start time) pastes the queue as
   one ordered paste of up to 10 once the session is no longer `busy`. For a
   `busy` session it pastes only when the session's transcript has not grown for
-  `ROOM_STALL_S` seconds (default 600). A failed paste puts the files back. It
+  `ROOM_STALL_S` seconds (default 900). A failed paste puts the files back and backs off (2 s, doubling to 30 s); after
+  `ROOM_PASTE_TRIES` failures (default 8) the waiter exits and leaves the queue to
+  the session's hook or the next send. It
   exits when the queue is empty or the session is gone. Its decisions are one line
-  each in `state/room/waiter.log`.
+  each in `state/room/waiter.log`, which `prune` and every new waiter cut to its
+  newest half once it passes 1 MB.
 - The room guard: `room.sh` stamps the time of every paste into a Claude session
   in `inbox/SESSION-ID/.pasted` (the last 20, epoch ms) before it pastes. When a
   prompt starting with `[room ` follows a `[Request interrupted by user for tool
@@ -265,6 +268,10 @@ Rollback: revert the commit that adds the three `room-inbox` entries in
 every account's `settings.json` loses the hooks. `room-inbox.sh` stays in the tree,
 so a running session that still lists it gets a no-op. To undo at once, restore
 `settings.json.bak.TIMESTAMP` next to each account's `settings.json`.
+
+Wiring every account also adds the subagent-brief hook (`PreToolUse` on `Agent`)
+and the `retry.sh` hook (`PostToolUseFailure`) to the alt accounts, which lack them
+today. This is intended.
 
 `lc doctor` checks that every absolute path in the wired hook commands exists.
 `lc update` wires `~/.claude/settings.json` and every `~/.claude-*/settings.json`.

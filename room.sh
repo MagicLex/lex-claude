@@ -40,7 +40,9 @@ ROOM_DIR="${LEX_CLAUDE_ROOM_DIR:-$HOME/.claude/lex-claude/state/room}"
 LINEAGE_DIR="${LEX_CLAUDE_LINEAGE_DIR:-$HOME/.claude/lex-claude/state/lineage}"
 KEEP_DAYS="${LEX_CLAUDE_ROOM_KEEP_DAYS:-7}"
 INBOX_DIR="$ROOM_DIR/inbox"
-STALL_S="${ROOM_STALL_S:-600}"
+STALL_S="${ROOM_STALL_S:-900}"
+PASTE_TRIES="${ROOM_PASTE_TRIES:-8}"
+LOG_MAX_B="${ROOM_LOG_MAX_B:-1048576}"
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 SELF="$SELF_DIR/$(basename "$0")"
 . "$SELF_DIR/room-lib.sh"
@@ -70,7 +72,17 @@ prune() {
   [ -d "$ROOM_DIR" ] || return 0
   (cd "$ROOM_DIR" && ls | awk -v c="$cutoff" '/^[0-9]{8}-[0-9]{6}-/ && substr($0, 1, 8) < c' | xargs rm -f)
   prune_inboxes
+  prune_log
   touch "$ROOM_DIR/.pruned"
+}
+
+# Keep waiter.log under LOG_MAX_B: past it, the newest half of the lines stay.
+prune_log() {
+  local f="$ROOM_DIR/waiter.log" size
+  [ -f "$f" ] || return 0
+  size=$(wc -c < "$f" | tr -d ' ')
+  [ "$size" -gt "$LOG_MAX_B" ] || return 0
+  tail -c $((LOG_MAX_B / 2)) "$f" | tail -n +2 > "$f.tmp" && mv "$f.tmp" "$f"
 }
 
 # Remove the inbox dir of a session that no live session file names (ids
@@ -78,8 +90,8 @@ prune() {
 # The inbox root and .noqueue stay.
 prune_inboxes() {
   [ -d "$INBOX_DIR" ] || return 0
-  local live d k
-  live=$(session_files | xargs jq -r '(.sessionId // "") | ascii_downcase' 2>/dev/null || true)
+  local live d k f
+  live=$(for f in $(session_files); do jq -r '(.sessionId // "") | ascii_downcase' "$f" 2>/dev/null; done)
   for d in "$INBOX_DIR"/*/; do
     [ -d "$d" ] || continue
     k=$(basename "$d")
@@ -218,11 +230,13 @@ my_account() {
 session_of() {
   local files; files=$(session_files)
   [ -n "$files" ] || return 0
-  jq -r --arg s "$(sid_key "$1")" 'select((.sessionId // "" | ascii_downcase) == $s)
-    | [input_filename, (.pid // ""), (.status // ""), (.kind // "")] | @tsv' $files 2>/dev/null \
-    | while IFS=$'\t' read -r f pid status kind; do
-        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { printf '%s\t%s\t%s\t%s\n' "$f" "$pid" "$status" "$kind"; break; }
-      done
+  # One jq per file: a half-written file fails alone.
+  local f pid status kind
+  for f in $files; do
+    IFS=$'\t' read -r pid status kind < <(jq -r --arg s "$(sid_key "$1")" 'select((.sessionId // "" | ascii_downcase) == $s)
+      | [(.pid // ""), (.status // ""), (.kind // "")] | @tsv' "$f" 2>/dev/null) || continue
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { printf '%s\t%s\t%s\t%s\n' "$f" "$pid" "$status" "$kind"; break; }
+  done
   return 0
 }
 
@@ -284,6 +298,7 @@ start_waiter() {
     rm -rf "$lock"
     mkdir "$lock" 2>/dev/null || return 0
   fi
+  prune_log
   python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
     bash "$SELF" __deliver "$1" </dev/null >>"$ROOM_DIR/waiter.log" 2>&1 &
 }
@@ -291,7 +306,7 @@ start_waiter() {
 # The waiter: for as long as files are queued for lane SID, paste them in one
 # batch when the lane is free, and say each decision in waiter.log.
 deliver_loop() {
-  local sid=$1 d lock info status acct transcript age files f n batch text surface fails=0 gone=0 hold=0 noted=""
+  local sid=$1 d lock info status acct transcript mtime age files f n batch text surface fails=0 gone=0 hold=0 noted=""
   d=$(inbox_of "$sid"); lock="$d/.waiter"
   wlog() { printf '%s %s %s\n' "$(date '+%F %T')" "${sid:0:8}" "$*"; }
   [ -d "$lock" ] || { wlog "no lock, exit"; return 0; }
@@ -323,12 +338,14 @@ deliver_loop() {
     status=$(printf '%s' "$info" | cut -f3)
     if [ "$status" = busy ]; then
       acct=$(dirname "$(dirname "$(printf '%s' "$info" | cut -f1)")")
-      transcript=$(find "$acct/projects" -maxdepth 2 -iname "$(sid_key "$sid").jsonl" 2>/dev/null | head -n1)
+      transcript=$(find "$acct/projects" -maxdepth 2 -iname "$(sid_key "$sid").jsonl" 2>/dev/null | head -n1 || true)
       if [ -z "$transcript" ]; then
         [ -n "$noted" ] || wlog "busy, no transcript found, waiting for a hook"; noted=1
         sleep 1; continue
       fi
-      age=$(( $(date +%s) - $(mtime_s "$transcript") ))
+      mtime=$(mtime_s "$transcript") || mtime=""
+      [ -n "$mtime" ] || { sleep 1; continue; }
+      age=$(( $(date +%s) - mtime ))
       if [ "$age" -lt "$STALL_S" ]; then sleep 1; continue; fi
       wlog "busy with a transcript still for ${age}s, pasting"
     fi
@@ -337,9 +354,11 @@ deliver_loop() {
     mkdir -p "$d/.pasting"
     batch=""; text=""; n=0
     for f in $(printf '%s\n' "$files" | head -n 10); do
-      touch "$f" 2>/dev/null
+      [ -z "${ROOM_CLAIM_PAUSE_S:-}" ] || sleep "$ROOM_CLAIM_PAUSE_S"   # holds the list-to-claim window open for the test
       mv "$f" "$d/.pasting/" 2>/dev/null || continue
       f="$d/.pasting/$(basename "$f")"
+      touch "$f"
+      [ -s "$f" ] || { rm -f "$f"; continue; }
       batch="$batch$f"$'\n'; n=$((n+1))
       text="${text:+$text
 
@@ -356,6 +375,9 @@ deliver_loop() {
       printf '%s' "$batch" | while IFS= read -r f; do [ -n "$f" ] && mv "$f" "$d/" 2>/dev/null; done
       fails=$((fails+1)); hold=$(( fails < 6 ? (1 << fails) : 30 ))
       wlog "put back $n, paste failed ($(printf "%s" "${err:-no surface}" | tr "\n" " ")), retry in ${hold}s"
+      # A surface that refuses this often is gone. The files stay for the lane's
+      # hook, and the next send starts a new waiter.
+      if [ "$fails" -ge "$PASTE_TRIES" ]; then wlog "gave up after $fails failed pastes, left the queue"; rm -rf "$lock"; return 0; fi
     fi
     sleep 1
   done
