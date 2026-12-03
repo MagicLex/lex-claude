@@ -37,7 +37,7 @@ class Offline(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)
-        self.data = self.home / "chrome-data"
+        self.data = self.home / ".chrome-agent"
         self.data.mkdir()
         (self.data / "Local State").write_text(json.dumps({"profile": {
             "last_used": "Profile 2",
@@ -45,11 +45,6 @@ class Offline(unittest.TestCase):
                 "Default": {"name": "Main", "user_name": "main@example.com"},
                 "Profile 2": {"name": "Test", "user_name": ""},
             }}}))
-        install = self.home / ".claude" / "lex-claude"
-        install.mkdir(parents=True)
-        (install / ".chrome-dir").write_text(str(self.data))
-        self.default = self.home / "Library" / "Application Support" / "Google" / "Chrome"
-        self.default.mkdir(parents=True)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -66,17 +61,6 @@ class Offline(unittest.TestCase):
         self.assertIn({"profile": "Default", "name": "Main", "account": "main@example.com"}, out["profiles"])
         self.assertIn({"profile": "Profile 2", "name": "Test", "account": ""}, out["profiles"])
 
-    def test_use_refuses_the_default_dir(self):
-        r = lc("use", str(self.default), home=self.home)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("default data dir", r.stderr)
-
-    def test_move_refuses_an_existing_dest(self):
-        r = lc("move", str(self.data), home=self.home)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("exists", r.stderr)
-        self.assertTrue(self.default.is_dir())
-
     def test_open_refuses_an_unknown_profile(self):
         r = lc("open", "nobody@example.com", "https://example.com", home=self.home)
         self.assertNotEqual(r.returncode, 0)
@@ -84,7 +68,7 @@ class Offline(unittest.TestCase):
 
 
 class Live(unittest.TestCase):
-    """The Chrome launchd runs for agents: up, and a tab opens in a profile picked by account."""
+    """The agent Chrome launchd runs: up, and a tab opens in a profile picked by account."""
 
     def test_open_by_account(self):
         info = json.loads(lc().stdout)

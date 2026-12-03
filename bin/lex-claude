@@ -19,10 +19,8 @@ SKIP_FILE="$INSTALL_DIR/.skip"
 LID_RULE="/etc/sudoers.d/lex-claude-pmset"
 AGENT_CHROME_LABEL="com.lex-claude.agent-chrome"
 AGENT_CHROME_PORT="${LEX_CLAUDE_AGENT_CHROME_PORT:-9333}"
-CHROME_DIR_FILE="$INSTALL_DIR/.chrome-dir"
-AGENT_CHROME_PROFILE="$(cat "$CHROME_DIR_FILE" 2>/dev/null || echo "$HOME/.chrome-agent")"
+AGENT_CHROME_PROFILE="$HOME/.chrome-agent"
 CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-CHROME_DEFAULT_DIR="$HOME/Library/Application Support/Google/Chrome"
 # ${BASH_SOURCE[0]:-$0}: BASH_SOURCE is unset when piped (curl | bash -s) and set -u would abort.
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
 
@@ -108,8 +106,6 @@ Usage:
   lex-claude mcp fix [ACCOUNT]                                  Add missing local servers, then walk connector gaps in the agent Chrome as the right claude.ai user.
   lex-claude browser                                            Print the agents' Chrome as JSON: port, up, data dir, profiles and their accounts.
   lex-claude browser open <account|profile> <url>               Open url in that profile's window of the agents' Chrome; print the new tab's target id.
-  lex-claude browser move [dest]                                Move the user's Chrome data dir off the default path (default ~/.chrome-lex) and run it as the agents' Chrome.
-  lex-claude browser use <data dir>                             Point the agents' Chrome at a data dir and restart it.
   lex-claude doctor             Sanity-check the install.
   lex-claude version            Print install version (commit count + date).
 
@@ -157,11 +153,12 @@ wire_statusline() {
   fi
 }
 
-# The Chrome agents drive, started by launchd with --remote-debugging-port.
+# Dedicated Chrome for agent-browser, started with --remote-debugging-port.
 # The chrome://inspect toggle (Chrome 144+) asks "Allow remote debugging?" on
 # every new CDP connection; the port flag does not. Since Chrome 136 the flag
-# needs a non-default --user-data-dir: `lc browser move` moves the user's own
-# data dir off the default path so this Chrome is the user's own.
+# needs a non-default --user-data-dir, so agents get their own data dir. The
+# user's data dir cannot move there: Chrome 158 drops every cookie of a profile
+# moved out of the default dir when it opens it (tested 2026-12-03).
 wire_agent_chrome() {
   [ "$(uname)" = "Darwin" ] || return 0
   local chrome="$CHROME_BIN"
@@ -195,6 +192,11 @@ EOF
   if [ "$(cat "$plist" 2>/dev/null)" != "$want" ]; then
     printf '%s\n' "$want" > "$plist"
     launchctl bootout "gui/$(id -u)/$AGENT_CHROME_LABEL" 2>/dev/null || true
+    # bootout returns before the job is gone; bootstrapping before that is a no-op.
+    for _ in $(seq 1 30); do
+      launchctl print "gui/$(id -u)/$AGENT_CHROME_LABEL" >/dev/null 2>&1 || break
+      sleep 1
+    done
   fi
   launchctl print "gui/$(id -u)/$AGENT_CHROME_LABEL" >/dev/null 2>&1 \
     || launchctl bootstrap "gui/$(id -u)" "$plist" \
@@ -1224,7 +1226,7 @@ _lc() {
     'init:shell completion + context dump'
     'usage:report used / never-used commands + skills'
     'tokens:show measured Codex context tokens and handoff threshold'
-    'browser:Chrome the agents drive (list, open, move, use)'
+    'browser:the agent Chrome (list, open)'
     'doctor:sanity-check the install'
     'version:print install version'
   )
@@ -1329,7 +1331,6 @@ Available subcommands (run with `lc <cmd>`):
 - `usage`                                     report which commands + skills get used (never-used = debloat candidates)
 - `browser`                                   the agents' Chrome as JSON: port, up, data dir, profiles + accounts
 - `browser open <account|profile> <url>`     open url in that profile's window; prints the tab's target id
-- `browser move [dest]` / `use <dir>`       move the user's Chrome data dir off the default path and run it for agents / point at a dir
 - `doctor`                                    sanity-check the install
 - `update`                                    pull latest + redeploy
 - `version`                                   print install version
@@ -1410,11 +1411,6 @@ _hook_wired() {
 
 cdp_pages() { curl -sf --max-time 2 "http://127.0.0.1:$AGENT_CHROME_PORT/json/list" | jq -r '.[] | select(.type=="page") | .id'; }
 
-# A Chrome on the default data dir. Matched on the command's start, so the ps and
-# awk lines themselves never count.
-chrome_on_default_dir() {
-  ps -axo command= | awk -v b="$CHROME_BIN" 'index($0, b) == 1 && $0 !~ /--user-data-dir/ { f = 1 } END { exit !f }'
-}
 
 cmd_browser() {
   case "${1:-}" in
@@ -1446,27 +1442,7 @@ cmd_browser() {
       done
       die "no new tab after 10s"
       ;;
-    use)
-      [ $# -eq 2 ] || die "usage: lc browser use <data dir>"
-      local d; d=$(cd "$2" 2>/dev/null && pwd -P) || die "$2: no such dir"
-      [ "$d" != "$(cd "$CHROME_DEFAULT_DIR" 2>/dev/null && pwd -P)" ] \
-        || die "Chrome refuses --remote-debugging-port on its default data dir. run: lc browser move"
-      mkdir -p "$INSTALL_DIR"
-      printf '%s' "$d" > "$CHROME_DIR_FILE"
-      AGENT_CHROME_PROFILE="$d"
-      wire_agent_chrome
-      ;;
-    move)
-      [ $# -le 2 ] || die "usage: lc browser move [dest]"
-      local dest="${2:-$HOME/.chrome-lex}"
-      [ -d "$CHROME_DEFAULT_DIR" ] || die "no Chrome data dir at $CHROME_DEFAULT_DIR"
-      [ ! -e "$dest" ] || die "$dest exists"
-      chrome_on_default_dir && die "quit Chrome first (Cmd-Q in its window), then rerun"
-      mv "$CHROME_DEFAULT_DIR" "$dest"
-      echo "moved $CHROME_DEFAULT_DIR to $dest"
-      cmd_browser use "$dest"
-      ;;
-    *) die "usage: lc browser [open <account|profile> <url> | use <data dir> | move [dest]]" ;;
+    *) die "usage: lc browser [open <account|profile> <url>]" ;;
   esac
 }
 
@@ -1543,7 +1519,6 @@ cmd_doctor() {
     curl -sf "http://127.0.0.1:$AGENT_CHROME_PORT/json/version" >/dev/null \
       && echo "ok    chrome ($AGENT_CHROME_PROFILE) listening on $AGENT_CHROME_PORT" \
       || echo "warn  chrome not listening on $AGENT_CHROME_PORT. check: launchctl print gui/$(id -u)/$AGENT_CHROME_LABEL"
-    [ -f "$CHROME_DIR_FILE" ] && chrome_on_default_dir && echo "warn  a Chrome runs on the default data dir with no debug port: agents cannot reach it. quit it; launchd runs the agents' Chrome"
   fi
   if command -v pmset >/dev/null 2>&1; then
     [ -f "$LID_RULE" ] && echo "ok    awake --lid rule ($LID_RULE)" || echo "ok    awake --lid: not set up (first 'lc awake --lid' installs the rule)"

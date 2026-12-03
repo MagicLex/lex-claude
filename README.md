@@ -323,20 +323,18 @@ Run inside the venv where `hops` lives (uv targets the active env). Skill relink
 
 **Auto-update**: `lc` checks `origin/main` 1× / 24h, but only on unknown commands. The known local subcommands (`install` `update` `identity` `rules` `lang` `skip` `version` `github-login` `awake` `codex` `init` `doctor` `browser` `usage` `tokens` `help`) skip the network check. If newer → pull + sync + redeploy + re-exec. Network failure → silent.
 
-### Chrome for agents
+### Agent Chrome
 
-Agents drive the user's own Chrome. `lc install`/`lc update` (macOS) wires it:
+`lc install`/`lc update` (macOS) runs a dedicated Chrome for agent-browser:
 
-- LaunchAgent `~/Library/LaunchAgents/com.lex-claude.agent-chrome.plist` (`RunAtLoad`, `KeepAlive`) starts Chrome with `--remote-debugging-port=<port>` on the data dir named in `~/.claude/lex-claude/.chrome-dir` (`~/.chrome-agent` until set). Port: `LEX_CLAUDE_AGENT_CHROME_PORT`, default 9333.
+- LaunchAgent `~/Library/LaunchAgents/com.lex-claude.agent-chrome.plist` (`RunAtLoad`, `KeepAlive`) starts real Chrome with `--remote-debugging-port=<port> --user-data-dir=~/.chrome-agent`. Port: `LEX_CLAUDE_AGENT_CHROME_PORT`, default 9333.
 - `~/.agent-browser/config.json` gets `"cdp": "<port>"`, so every `agent-browser` call attaches there with no flag, and `"idleTimeout": "1h"` unless it holds one: a daemon attached with `--cdp` never exits without it.
 
-The port flag never asks "Allow remote debugging?". The `chrome://inspect` toggle asks on every new CDP connection. Chrome 136+ refuses the flag on its default data dir ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)), so the user's data dir moves once to another path. Cookies stay readable: their key is in the login Keychain, not tied to the path.
+The port flag never asks "Allow remote debugging?". The `chrome://inspect` toggle asks on every new CDP connection. Chrome 136+ refuses the flag on its default data dir ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)), so logins live in `~/.chrome-agent`: log in once in that window. The user's own data dir cannot be moved or copied there: on 2026-12-03 Chrome 158.0.8127.107 dropped every cookie of a profile copied out of the default dir when it opened it (Profile 4 copy: 61 cookies, then 0).
 
 ```
-lc browser move                    # quit Chrome first; moves ~/Library/Application Support/Google/Chrome to ~/.chrome-lex and restarts the LaunchAgent on it
-lc browser                         # {"port":9333,"up":true,"dir":...,"last_used":"Profile 1","profiles":[{"profile":"Profile 1","name":"Hopsworks","account":"..."}]}
+lc browser                         # {"port":9333,"up":true,"dir":...,"last_used":"Default","profiles":[{"profile":"Default","name":"...","account":"..."}]}
 lc browser open <account> <url>    # opens url in that profile's window, prints the tab's target id (agent-browser: tab <id>)
-lc browser use <dir>               # point the LaunchAgent at another data dir
 lc doctor                          # ok    chrome (<dir>) listening on <port>
 ```
 
