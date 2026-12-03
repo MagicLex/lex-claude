@@ -1,0 +1,7 @@
+  ➜  repo git:(main) lane-a lane tok:100k
+  -- INSERT -- ⏵⏵ bypass permissions on · 5 background tasks
+
+  ⏺ main
+  ◯ general-purpose  Running unit tests                    4m 12s · ↓ 1
+  ◯ general-purpose  Running unit tests                    4m 12s · ↓ 1
+  ◯ general-purpose  Running unit tests                    4m 12s · ↓ 1

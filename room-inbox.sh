@@ -3,6 +3,11 @@
 # that room.sh queued while its turn ran (room.sh queues only for a busy lane,
 # because a paste into a running tool call can cancel it).
 #
+# PostToolUse and UserPromptSubmit print them as additionalContext. Stop prints
+# nothing (a Stop block shows as a hook error): it moves the lane's predecessors'
+# files into its own inbox and, when the inbox holds files, starts the lane's
+# waiter, which pastes them once the lane is idle and its input box is empty.
+#
 # Claim: mv into inbox/<sid>/.taken/ (one rename wins, so two hooks never
 # deliver one file twice). After the output is written the file is renamed
 # <name>.shown. A later run deletes shown files older than 60 s and puts unshown
@@ -76,8 +81,8 @@ text=""
 count=0
 now=$(date +%s)
 
-# Keep one source's .taken/ and .pasting/ tidy, then claim its pending files.
-drain() {
+# Keep one source's .taken/ and .pasting/ tidy.
+tidy() {
   local d="$INBOX/$1" f age
   [ -d "$d" ] || return 0
   if [ -d "$d/.taken" ]; then
@@ -91,6 +96,12 @@ drain() {
   if [ -d "$d/.pasting" ] && ! waiter_alive "$d"; then
     for f in "$d"/.pasting/*; do [ -f "$f" ] && { mv "$f" "$d/" 2>/dev/null || true; }; done
   fi
+}
+
+# Claim one source's pending files.
+drain() {
+  local d="$INBOX/$1" f
+  [ -d "$d" ] || return 0
   for f in "$d"/*.msg; do
     [ -f "$f" ] || continue
     [ "$count" -lt "$BATCH" ] || break
@@ -137,6 +148,21 @@ for s in pasted:
 PY
 }
 
+for s in $chain; do tidy "$s"; done
+
+if [ "$event" = Stop ]; then
+  for s in $chain; do
+    [ "$s" = "$sid" ] && continue
+    for f in "$INBOX/$s"/*.msg; do [ -f "$f" ] && { mv "$f" "$INBOX/$sid/" 2>/dev/null || true; }; done
+  done
+  for f in "$INBOX/$sid"/*.msg; do
+    [ -f "$f" ] || continue
+    bash "$SELF_DIR/room.sh" __start "$sid" </dev/null >/dev/null 2>&1 || true
+    break
+  done
+  exit 0
+fi
+
 for s in $chain; do drain "$s"; done
 
 guard=""
@@ -157,7 +183,6 @@ out="$text"
 [ -n "$out" ] || exit 0
 
 case "$event" in
-  Stop) [ -n "$text" ] || exit 0; jq -n --arg r "$out" '{decision: "block", reason: $r}' ;;
   PostToolUse|UserPromptSubmit) jq -n --arg e "$event" --arg c "$out" '{hookSpecificOutput: {hookEventName: $e, additionalContext: $c}}' ;;
   *) exit 0 ;;
 esac

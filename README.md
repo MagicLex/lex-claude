@@ -235,9 +235,22 @@ when that session has run the `room-inbox.sh` hook once (`inbox/SESSION-ID/.arme
 so a session started before the hook existed never strands a message. Codex
 sessions always get the paste. The sender prints `queued for NAME (busy)`.
 
+Before every paste into a Claude session, `lc room` and the waiter read the
+surface (`cmux read-screen --surface REF --lines 40`). The box is the last pair of
+full-width `─` rule lines. The paste goes only when exactly one line sits between
+them and it is the prompt glyph and spaces, and the footer shows `-- INSERT --` or
+no vim marker. Typed text (a greyed suggestion counts as typed), a permission
+dialog, a menu, vim `-- NORMAL --` or `-- VISUAL --`, or a failed read means no
+paste: the sender prints `queued for NAME (prompt busy)` and the waiter logs
+`prompt busy`. The status check stays in front of this one. The screen is read
+again just before the paste. Codex sessions are not read. `.noqueue` skips the
+read.
+
 - `room-inbox.sh` (hook on `PostToolUse`, `Stop` and `UserPromptSubmit`) hands the
-  queue to the model: as context after a tool call, as a Stop block at turn end
-  (the session handles it before it idles), or with the next prompt. It claims a
+  queue to the model: as context after a tool call or with the next prompt. At turn
+  end (`Stop`) it prints nothing, since a Stop block shows as a hook error: it
+  moves the predecessors' files into the session's inbox and, when the inbox holds
+  files, starts the waiter. On the other two events it claims a
   file by `mv` into `.taken/`, renames it `.shown` after printing, deletes shown
   files and requeues unshown ones after 60 s, and delivers at most 10 files per
   run. It does nothing for a subagent call (`agent_id` in the input), a retired
@@ -247,7 +260,12 @@ sessions always get the paste. The sender prints `queued for NAME (busy)`.
   `inbox/SESSION-ID/.waiter` holding its PID and start time) pastes the queue as
   one ordered paste of up to 10 once the session is no longer `busy`. For a
   `busy` session it pastes only when the session's transcript has not grown for
-  `ROOM_STALL_S` seconds (default 900). A failed paste puts the files back and backs off (2 s, doubling to 30 s); after
+  `ROOM_STALL_S` seconds (default 900). The bound covers the status only: a paste
+  still needs an empty box. With a box in use at that bound, or for `ROOM_STALL_S`
+  seconds on an idle session, the waiter logs `gave up`, leaves the files in
+  `inbox/` and frees its lock, and the session's next tool call or prompt delivers
+  them. A waiter whose lane has no `.surface` (files only moved in from a
+  predecessor) logs `no surface` and exits. A failed paste puts the files back and backs off (2 s, doubling to 30 s); after
   `ROOM_PASTE_TRIES` failures (default 8) the waiter exits and leaves the queue to
   the session's hook or the next send. It
   exits when the queue is empty or the session is gone. Its decisions are one line

@@ -6,9 +6,18 @@ python3 tests/integration_room_inbox.py
 A temp HOME and LEX_CLAUDE_ROOM_DIR hold every state file; the live state dir is
 never touched. Processes are real: bash, python, jq, sleep, git. The cases that
 paste use a real cmux workspace running `cat`, created unfocused and closed by its
-recorded ref. A failed paste is the real cmux given a surface that does not exist.
+recorded ref. Its screen shows the text of a file, laid out like Claude Code's: the
+default is the real capture tests/screens/claude-empty-box.txt (an idle lane's empty
+input box, read with `cmux read-screen`), and the screen cases swap other text in.
+An unreadable surface is the real cmux given a surface that does not exist.
 Without a running cmux those cases are skipped and reported as not run.
 No model requests are made.
+
+Screens: claude-empty-box.txt is a real capture (the box, the status line and the
+`-- INSERT --` footer of a gate lane). claude-footer-tasks.txt has the real structure
+of the footer lines below a box with background tasks, its task text rewritten. Every
+other screen is built from those two in this file and is synthetic: typed text, a
+greyed suggestion, a permission dialog, a menu, vim NORMAL and VISUAL.
 """
 
 import datetime
@@ -24,6 +33,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+SCREENS = ROOT / "tests" / "screens"
 ROOM = ROOT / "room.sh"
 HOOK = ROOT / "room-inbox.sh"
 LC = ROOT / "bin" / "lex-claude"
@@ -70,19 +80,87 @@ def alive(pid):
         return False
 
 
+RULE = "\u2500"
+GLYPH = "\u276f\u00a0"  # the prompt glyph and the no-break space Claude Code prints after it
+
+
+def capture():
+    return (SCREENS / "claude-empty-box.txt").read_text()
+
+
+def screen(box=GLYPH, tasks=False, above=("", "  \u23fa Done. Waiting for your next instruction."), vim="-- INSERT --"):
+    """The real capture with its box line or vim marker replaced, and with the footer lines of a lane
+    running background tasks below the box when tasks is set (synthetic variants)."""
+    rule, _, _, status, mode = capture().splitlines()
+    lines = [*above, rule, box, rule, status]
+    if tasks:
+        _, mode, *rest = (SCREENS / "claude-footer-tasks.txt").read_text().splitlines()
+    else:
+        rest = []
+    lines.append(mode.replace("-- INSERT -- ", vim + " " if vim else ""))
+    return "\n".join(lines + rest) + "\n"
+
+
+def narrow(text, width=40):
+    """The same screen with every rule cut to width, for a terminal narrower than the capture."""
+    return "\n".join(RULE * width if set(l) == {RULE} else l for l in text.split("\n"))
+
+
+SCREEN_SCRIPT = """
+import os, shutil, subprocess, sys, time
+scr, sink = sys.argv[1:3]
+os.system("stty -echo")
+subprocess.Popen(["cat"], stdin=open("/dev/tty"), stdout=open(sink, "ab"))
+last = None
+while True:
+    try:
+        text = open(scr).read()
+    except OSError:
+        text = None
+    if text is not None and text != last:
+        last = text
+        rows = shutil.get_terminal_size().lines
+        lines = text.rstrip("\\n").split("\\n")
+        sys.stdout.write("\\033[2J\\033[H" + "\\n" * max(0, rows - len(lines)) + "\\n".join(lines))
+        sys.stdout.flush()
+    time.sleep(0.1)
+"""
+
+
 class Sink:
-    """A real cmux terminal running `cat >> file`. Everything pasted into it lands in file."""
+    """A real cmux terminal: `cat >> file` takes everything pasted into it, and its screen shows the
+    text of a second file, at the bottom like Claude Code's. show() swaps that text."""
 
     def __init__(self, directory):
         self.file = Path(directory) / "sink.txt"
         self.file.write_text("")
-        made = cmux("workspace", "create", "--name", "room-inbox-test", "--command", f"cat >> {self.file}",
-                    "--focus", "false")
+        self.screen = Path(directory) / "screen.txt"
+        self.screen.write_text(narrow(capture()))
+        script = Path(directory) / "screen.py"
+        script.write_text(SCREEN_SCRIPT)
+        made = cmux("workspace", "create", "--name", "room-inbox-test",
+                    "--command", f"python3 {script} {self.screen} {self.file}", "--focus", "false")
         self.workspace, self.surface = made["workspace_ref"], made["surface_ref"]
         self.pid = wait_for(self._cat_pid, timeout=30)
         if not self.pid:
             self.close()
             raise RuntimeError("the sink's cat process never showed in cmux top")
+        if not wait_for(lambda: self.read().strip().endswith(narrow(capture()).strip().splitlines()[-1].strip()), 20):
+            self.close()
+            raise RuntimeError("the sink's screen never showed its text")
+
+    def read(self):
+        out = subprocess.run(["cmux", "read-screen", "--surface", self.surface, "--lines", "40"],
+                             text=True, capture_output=True, timeout=20)
+        return out.stdout
+
+    def show(self, text):
+        """Put text on the sink's screen, rules cut to fit, and wait until cmux reads it back."""
+        text = narrow(text)
+        self.screen.write_text(text)
+        last = text.rstrip("\n").splitlines()[-1].strip()
+        if not wait_for(lambda: self.read().strip().endswith(last), 20):
+            raise RuntimeError("the sink's screen did not change")
 
     def _cat_pid(self):
         top = cmux("top", "--all", "--processes")
@@ -222,14 +300,38 @@ class Hook(Base):
         self.hook("PostToolUse", SID)
         self.assertFalse(shown.exists(), "a shown file over 60 s old is deleted by a later run")
 
-    def test_stop_blocks_with_the_text_and_an_empty_inbox_exits_zero(self):
+    def test_stop_with_an_empty_inbox_prints_nothing_and_starts_no_waiter(self):
         self.session(SID)
         empty = self.hook("Stop", SID)
         self.assertEqual((empty.returncode, empty.stdout), (0, ""))
-        self.put(SID, "[room 2] at turn end")
-        out = json.loads(self.hook("Stop", SID).stdout)
-        self.assertEqual(out["decision"], "block")
-        self.assertIn("at turn end", out["reason"])
+        self.assertFalse((self.inbox_dir(SID) / ".waiter").exists())
+        self.assertEqual(self.log(), "")
+
+    def test_stop_with_files_prints_nothing_and_starts_the_lanes_waiter(self):
+        self.session(SID, status="busy")
+        f = self.put(SID, "[room 2] at turn end")
+        (self.inbox_dir(SID) / ".surface").write_text("surface:1")
+        result = self.hook("Stop", SID)
+        self.assertEqual((result.returncode, result.stdout), (0, ""), "no decision:block, so no Stop hook error")
+        pid = wait_for(lambda: self.waiter_pid(SID), 10)
+        self.assertTrue(alive(pid))
+        self.assertTrue(f.exists(), "the hook claims nothing: the waiter pastes it")
+        self.assertFalse((self.inbox_dir(SID) / ".taken").exists())
+        again = self.hook("Stop", SID)
+        self.assertEqual(again.stdout, "")
+        self.assertEqual(self.waiter_pid(SID), pid, "a second Stop starts no second waiter")
+
+    def test_stop_for_a_lane_with_no_surface_starts_a_waiter_that_logs_and_exits(self):
+        self.session(SID, status="idle")
+        f = self.put(SID, "[room 2b] no surface")
+        self.assertEqual(self.hook("Stop", SID).stdout, "")
+        self.assertTrue(wait_for(lambda: "no surface" in self.log(), 10), self.log())
+        self.assertTrue(wait_for(lambda: not (self.inbox_dir(SID) / ".waiter").exists(), 10))
+        self.assertTrue(f.exists())
+        self.assertIn("no surface", self.log())
+        self.assertIn("[room 2b] no surface", self.context(self.hook("UserPromptSubmit", SID, {"prompt": "hi"})))
+        self.assertFalse(f.exists())
+        self.assertEqual(self.context(self.hook("UserPromptSubmit", SID, {"prompt": "hi"})), "", "delivered once")
 
     def test_user_prompt_submit_delivers(self):
         self.session(SID)
@@ -321,12 +423,18 @@ class Hook(Base):
         lineage.mkdir(parents=True)
         (lineage / SUCC).write_text(f"2\t{PRED}\n")
         f = self.put(PRED, "[room 7] for the successor")
+        (self.inbox_dir(PRED) / ".surface").write_text("surface:1")
         result = self.hook("Stop", PRED)  # the id arrives in upper case, the retirement file is lower case
         self.assertEqual((result.returncode, result.stdout), (0, ""))
         self.assertTrue(f.exists())
-        out = json.loads(self.hook("Stop", SUCC).stdout)
-        self.assertIn("for the successor", out["reason"])
+        self.assertFalse((self.inbox_dir(PRED) / ".waiter").exists(), "a retired session starts no waiter")
+        self.assertEqual(self.log(), "")
         self.assertEqual(self.hook("Stop", SUCC).stdout, "")
+        self.assertFalse(f.exists(), "the successor's Stop moved the file")
+        self.assertIn("for the successor", (next(self.inbox_dir(SUCC).glob("*.msg"))).read_text())
+        self.assertTrue(wait_for(lambda: f"{SUCC[:8].lower()} no surface" in self.log(), 10), self.log())
+        self.assertIn("for the successor", self.context(self.hook("UserPromptSubmit", SUCC, {"prompt": "hi"})))
+        self.assertEqual(self.context(self.hook("UserPromptSubmit", SUCC, {"prompt": "hi"})), "")
 
     def test_successor_sweeps_a_killed_predecessor_taken_file(self):
         self.session(PRED)
@@ -359,10 +467,10 @@ class Hook(Base):
         self.sleepers[-1].wait()
         self.assertIn("mid-paste", self.context(self.hook("PostToolUse", SUCC)))
 
-    def test_two_stop_blocks_reach_the_model_together(self):
-        """succeed.sh check and room-inbox.sh are separate Stop hooks; each must print its own block."""
+    def test_the_handoff_block_stands_alone_at_stop(self):
+        """succeed.sh check and room-inbox.sh are separate Stop hooks; only succeed.sh blocks."""
         self.session(SID)
-        self.put(SID, "[room 9] room text")
+        queued = self.put(SID, "[room 9] room text")
         transcript = self.transcript(SID, [{"type": "assistant", "message": {"usage": {"input_tokens": 900000}}}])
         event = json.dumps({"hook_event_name": "Stop", "session_id": SID, "transcript_path": str(transcript)})
         env = {**self.env, "LEX_CLAUDE_HANDOFF_TOKENS": "1000"}
@@ -370,7 +478,50 @@ class Hook(Base):
                                  capture_output=True, env=env, timeout=30)
         room = subprocess.run(["bash", str(HOOK)], input=event, text=True, capture_output=True, env=env, timeout=30)
         self.assertIn("HANDOFF DUE", json.loads(succeed.stdout)["reason"], succeed.stderr)
-        self.assertIn("room text", json.loads(room.stdout)["reason"])
+        self.assertEqual((room.returncode, room.stdout), (0, ""))
+        self.assertTrue(queued.exists(), "the file waits for the waiter")
+
+
+class Screen(unittest.TestCase):
+    """The box check on full-width screens: the real capture, and variants of it (synthetic)."""
+
+    def verdict(self, text):
+        src = (ROOT / "room-lib.sh").read_text()
+        code = re.search(r"python3 - <<'PY'\n(.*?)\nPY\n", src, re.S).group(1)
+        done = subprocess.run(["python3", "-c", code], env={**os.environ, "SCREEN": text}, text=True,
+                              capture_output=True, timeout=20)
+        return done.returncode, done.stdout.strip()
+
+    def test_the_real_capture_is_free(self):
+        self.assertEqual(self.verdict(capture()), (0, ""))
+        self.assertIn(GLYPH, capture(), "the capture's box line is the glyph and a no-break space")
+
+    def test_footer_lines_below_the_box_are_ignored(self):
+        self.assertEqual(self.verdict(screen(tasks=True)), (0, ""))
+
+    def test_typed_text_and_a_greyed_suggestion_are_not_free(self):
+        for box in (GLYPH + "half a sentence", GLYPH + "run the tests", "\u276f x"):
+            self.assertEqual(self.verdict(screen(box=box)), (1, "text in the box"), box)
+
+    def test_a_dialog_a_menu_and_a_multi_line_box_are_not_free(self):
+        rule = RULE * 173
+        dialog = capture() + "\n".join(["", rule, " Do you want to proceed?", " \u276f 1. Yes", "   2. No", "", " Esc"]) + "\n"
+        framed = "\n".join([rule, " Do you want to proceed?", " \u276f 1. Yes", "   2. No", rule]) + "\n"
+        menu = screen(box=GLYPH + "/") + "  /help  Show help\n"
+        two = "\n".join([rule, GLYPH, GLYPH + "second line", rule]) + "\n"
+        for name, text in (("dialog under an old empty box", dialog), ("dialog between rules", framed),
+                           ("menu", menu), ("two-line box", two)):
+            self.assertEqual(self.verdict(text)[0], 1, name)
+
+    def test_normal_and_visual_are_not_free_and_insert_or_no_marker_are(self):
+        for vim in ("-- NORMAL --", "-- VISUAL --", "-- VISUAL LINE --"):
+            self.assertEqual(self.verdict(screen(vim=vim)), (1, "vim is not in insert mode"), vim)
+        self.assertEqual(self.verdict(screen(vim="-- INSERT --")), (0, ""))
+        self.assertEqual(self.verdict(screen(vim=None)), (0, ""))
+
+    def test_no_box_and_a_one_rule_screen_are_not_free(self):
+        self.assertEqual(self.verdict("plain shell output\n$ ")[0], 1)
+        self.assertEqual(self.verdict(capture().split("\n", 2)[0] + "\n" + GLYPH + "\n")[0], 1)
 
 
 class Guard(Base):
@@ -437,6 +588,7 @@ class Cmux(Base):
     def setUp(self):
         super().setUp()
         self.sink.clear()
+        self.sink.show(capture())
         self.repo = self.home / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
@@ -607,17 +759,155 @@ class Cmux(Base):
         self.assertEqual(len(self.pasted()), 2)
 
 
-class FailedPaste(Base):
-    @unittest.skipUnless(cmux_up(), "not run: cmux is not running")
-    def test_failed_paste_puts_the_file_back_and_leaves_no_stamp(self):
-        pid, _ = self.session(SID, status="idle")
-        self.assertEqual(self.queue(SID, "surface:99999999", "[room f] will not land").returncode, 0)
-        self.assertTrue(wait_for(lambda: "put back 1" in self.log(), 20), self.log())
+    # --- the screen check -----------------------------------------------------------
+
+    def refused(self, name, screen_text, wait=2.5):
+        """Queue a message for a lane whose screen is screen_text: it is queued for the waiter, which pastes
+        nothing and says "prompt busy". Returns once that holds."""
+        self.sink.show(screen_text)
+        out = self.send(name)
+        self.assertIn("queued for lane-a (prompt busy)", out)
+        time.sleep(wait)
+        self.assertNotIn(name, self.sink.text(), "no paste into a box that is in use")
+        self.assertEqual(len(self.queued()), 1)
+        self.assertTrue(alive(self.waiter_pid(SID)))
+        self.assertIn("prompt busy", self.log())
+        self.assertEqual(self.pasted(), [], "a refused paste leaves no stamp")
+
+    def test_an_empty_box_pastes(self):
+        self.send("empty-box")
+        self.assertTrue(self.wait_sink("empty-box"))
+        self.assertEqual(self.queued(), [])
+
+    def test_typed_text_is_not_pasted_over_until_the_box_is_cleared(self):
+        self.refused("typed-case", screen(box=GLYPH + "half a sentence the owner is typing"))
+        self.sink.show(screen())
+        self.assertTrue(self.wait_sink("typed-case", 30))
+        self.assertEqual(self.queued(), [])
+
+    def test_a_greyed_suggestion_counts_as_typed_and_goes_at_the_next_prompt(self):
+        self.refused("suggestion-case", screen(box=GLYPH + "run the tests"))
+        self.assertIn("suggestion-case", self.context(self.hook("UserPromptSubmit", SID, {"prompt": "hi"})))
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.context(self.hook("UserPromptSubmit", SID, {"prompt": "hi"})), "", "delivered once")
+
+    def test_a_permission_dialog_is_not_pasted_over(self):
+        rule = RULE * 40
+        dialog = ["", rule, " Bash command", "", "   rm -rf build/", "", " Do you want to proceed?",
+                  " " + "\u276f 1. Yes", "   2. Yes, and don't ask again for rm commands", "   3. No", "",
+                  " Esc to cancel"]
+        self.refused("dialog-case", "\n".join(dialog) + "\n")
+        framed = ["", rule, " Do you want to proceed?", " \u276f 1. Yes", "   2. No", rule, " Esc to cancel"]
+        self.sink.show("\n".join(framed) + "\n")
+        time.sleep(2.5)
+        self.assertNotIn("dialog-case", self.sink.text(), "a dialog between two rules is not the box either")
+        self.sink.show(screen())
+        self.assertTrue(self.wait_sink("dialog-case", 30))
+
+    def test_a_menu_under_the_box_is_not_pasted_over(self):
+        menu = screen(box=GLYPH + "/").rstrip("\n").split("\n")[:-2]
+        menu += ["  /help      Show help and available commands", "  /clear     Clear conversation history",
+                 "  /compact   Clear history but keep a summary"]
+        self.refused("menu-case", "\n".join(menu) + "\n")
+
+    def test_footer_lines_below_the_box_are_ignored(self):
+        self.sink.show(screen(tasks=True))
+        self.send("footer-case")
+        self.assertTrue(self.wait_sink("footer-case"))
+        self.assertEqual(self.queued(), [])
+
+    def test_vim_normal_and_visual_do_not_paste_and_insert_or_no_marker_do(self):
+        self.refused("normal-case", screen(vim="-- NORMAL --"))
+        self.sink.show(screen(vim="-- VISUAL --"))
+        time.sleep(2.5)
+        self.assertNotIn("normal-case", self.sink.text())
+        self.sink.show(screen(vim="-- INSERT --"))
+        self.assertTrue(self.wait_sink("normal-case", 30), "INSERT pastes")
+        self.sink.show(screen(vim=None))
+        self.send("no-marker-case")
+        self.assertTrue(self.wait_sink("no-marker-case"), "no vim marker pastes")
+
+    def test_an_unreadable_surface_is_not_pasted_to(self):
+        result = subprocess.run(["bash", "-c", f'. "{ROOT}/room-lib.sh"; prompt_free surface:99999999; echo "$?:$prompt_why"'],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.strip(), "1:screen unreadable", result.stderr)
+
+    def test_a_stale_busy_status_with_text_in_the_box_at_the_bound_gets_no_paste_and_the_files_go_back(self):
+        env = {**self.env, "ROOM_STALL_S": "3"}
+        self.arm()
+        self.set_status("busy")
+        self.age(self.transcript(SID), 100)
+        self.sink.show(screen(box=GLYPH + "the owner is typing here"))
+        self.assertIn("queued for lane-a (busy)", self.send("bound-case", env=env))
+        self.assertTrue(wait_for(lambda: "gave up, prompt busy at the bound" in self.log(), 30), self.log())
+        self.assertNotIn("pasting", self.log())
+        self.assertNotIn("bound-case", self.sink.text(), "the bound never overrides the box")
         d = self.inbox_dir(SID)
+        self.assertFalse((d / ".waiter").exists(), "the lock is freed")
         self.assertEqual(len(list(d.glob("*.msg"))), 1)
         self.assertEqual(list((d / ".pasting").glob("*")), [])
+        self.assertIn("bound-case", self.context(self.hook("UserPromptSubmit", SID, {"prompt": "hi"})))
+        self.assertEqual(self.context(self.hook("UserPromptSubmit", SID, {"prompt": "hi"})), "", "delivered once")
+        self.assertNotIn("bound-case", self.sink.text())
+
+    def test_a_box_in_use_for_the_stall_bound_makes_an_idle_lanes_waiter_give_up(self):
+        env = {**self.env, "ROOM_STALL_S": "3"}
+        self.sink.show(screen(box=GLYPH + "typing"))
+        self.assertIn("queued for lane-a (prompt busy)", self.send("idle-bound", env=env))
+        self.assertTrue(wait_for(lambda: "gave up, prompt busy at the bound" in self.log(), 30), self.log())
+        self.assertFalse((self.inbox_dir(SID) / ".waiter").exists())
+        self.assertEqual(len(self.queued()), 1)
+        self.assertNotIn("idle-bound", self.sink.text())
+
+    # --- Stop ---------------------------------------------------------------------
+
+    def test_stop_prints_nothing_and_the_waiter_pastes_once_the_lane_is_idle(self):
+        self.set_status("busy")
+        d = self.inbox_dir(SID)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".surface").write_text(self.sink.surface)
+        self.put(SID, "[room s] at turn end")
+        result = self.hook("Stop", SID)
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        pid = wait_for(lambda: self.waiter_pid(SID), 10)
+        self.assertTrue(alive(pid))
+        time.sleep(2.5)
+        self.assertNotIn("at turn end", self.sink.text(), "a busy lane is not pasted into")
+        self.set_status("idle")
+        self.assertTrue(self.wait_sink("at turn end", 30))
+        time.sleep(3)
+        self.assertEqual(self.sink.text().count("at turn end"), 1)
+        self.assertEqual(self.queued(), [])
+        self.assertTrue(wait_for(lambda: not alive(pid), 15))
+
+    def test_a_successors_stop_moves_the_predecessors_files_and_its_waiter_pastes_them(self):
+        data = json.loads(self.sfile.read_text())
+        data["sessionId"] = SUCC
+        self.sfile.write_text(json.dumps(data))
+        lineage = self.state / "lineage"
+        lineage.mkdir(parents=True)
+        (lineage / SUCC).write_text(f"2\t{PRED}\n")
+        self.put(PRED, "[room p] left by the predecessor")
+        d = self.inbox_dir(SUCC)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".surface").write_text(self.sink.surface)
+        self.assertEqual(self.hook("Stop", SUCC).stdout, "")
+        self.assertTrue(self.wait_sink("left by the predecessor", 30), self.log())
+        self.assertEqual(list(self.inbox_dir(PRED).glob("*.msg")), [])
+        self.assertEqual(self.sink.text().count("left by the predecessor"), 1)
+
+
+class FailedPaste(Base):
+    @unittest.skipUnless(cmux_up(), "not run: cmux is not running")
+    def test_an_unreadable_surface_is_not_pasted_to_and_the_file_stays_queued(self):
+        pid, _ = self.session(SID, status="idle")
+        self.assertEqual(self.queue(SID, "surface:99999999", "[room f] will not land").returncode, 0)
+        self.assertTrue(wait_for(lambda: "prompt busy (screen unreadable)" in self.log(), 20), self.log())
+        d = self.inbox_dir(SID)
+        self.assertEqual(len(list(d.glob("*.msg"))), 1)
+        self.assertFalse((d / ".pasting").exists() and list((d / ".pasting").glob("*")))
         self.assertEqual((d / ".pasted").read_text().split() if (d / ".pasted").exists() else [], [])
-        self.assertIn("Missing or invalid terminal_id", self.log())
+        self.assertNotIn("claimed", self.log())
 
 
 class Waiter(Base):
@@ -811,10 +1101,15 @@ class Doctor(Base):
 class Fixes(Base):
     """The gate's round on 5862ddf: the claim race, set -e, locale, half-written files, bounds."""
 
+    @unittest.skipUnless(cmux_up(), "not run: cmux is not running")
     def test_a_file_the_hook_claimed_does_not_come_back_for_the_waiter(self):
-        self.session(SID, status="idle")
+        directory = tempfile.TemporaryDirectory()
+        sink = Sink(directory.name)
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(sink.close)
+        self.session(SID, pid=sink.pid, status="idle")
         env = {**self.env, "ROOM_CLAIM_PAUSE_S": "3"}
-        self.assertEqual(self.queue(SID, "surface:1", "[room c] hook has it", env=env).returncode, 0)
+        self.assertEqual(self.queue(SID, sink.surface, "[room c] hook has it", env=env).returncode, 0)
         waiter = wait_for(lambda: self.waiter_pid(SID), 10)
         self.assertTrue(waiter)
         time.sleep(1.5)  # the waiter has listed the file and sits in its pause
@@ -844,15 +1139,16 @@ class Fixes(Base):
         self.assertTrue(alive(waiter))
         self.assertNotIn("pasting", self.log())
 
-    def test_the_waiter_gives_up_after_the_bound_and_leaves_the_queue(self):
+    @unittest.skipUnless(cmux_up(), "not run: cmux is not running")
+    def test_the_waiter_gives_up_at_the_stall_bound_on_a_surface_it_cannot_read_and_leaves_the_queue(self):
         self.session(SID, status="idle")
-        env = {**self.env, "ROOM_PASTE_TRIES": "2"}
+        env = {**self.env, "ROOM_STALL_S": "3"}
         self.assertEqual(self.queue(SID, "surface:99999999", "[room f] never lands", env=env).returncode, 0)
-        self.assertTrue(wait_for(lambda: "gave up after 2 failed pastes" in self.log(), 120), self.log())
+        self.assertTrue(wait_for(lambda: "gave up, prompt busy at the bound, left 1 queued" in self.log(), 60), self.log())
         d = self.inbox_dir(SID)
         self.assertFalse((d / ".waiter").exists())
         self.assertEqual(len(list(d.glob("*.msg"))), 1)
-        self.assertEqual(self.log().count("put back 1"), 2)
+        self.assertEqual(self.log().count("prompt busy ("), 1, "one line per episode, not one per tick")
 
     def test_prune_cuts_waiter_log_to_the_newest_lines(self):
         self.room.mkdir(parents=True, exist_ok=True)
