@@ -321,23 +321,26 @@ hopsdev init [dir]               # clone logicalclocks/workspaces into [dir] (de
 
 Run inside the venv where `hops` lives (uv targets the active env). Skill relink only touches symlinks pointing into the hopsdev clone base (`$TMPDIR/hopsdev`, override with `HOPSDEV_HOME`); `lc` skills and `my-skills` are left alone. Default repo is `MagicLex/hopsworks-api` (override with `HOPSDEV_REPO`).
 
-**Auto-update**: `lc` checks `origin/main` 1× / 24h, but only on unknown commands. The known local subcommands (`install` `update` `identity` `rules` `lang` `skip` `version` `github-login` `awake` `codex` `init` `doctor` `usage` `tokens` `help`) skip the network check. If newer → pull + sync + redeploy + re-exec. Network failure → silent.
+**Auto-update**: `lc` checks `origin/main` 1× / 24h, but only on unknown commands. The known local subcommands (`install` `update` `identity` `rules` `lang` `skip` `version` `github-login` `awake` `codex` `init` `doctor` `browser` `usage` `tokens` `help`) skip the network check. If newer → pull + sync + redeploy + re-exec. Network failure → silent.
 
-### Agent Chrome
+### Chrome for agents
 
-`lc install`/`lc update` (macOS) runs a dedicated Chrome for agent-browser:
+Agents drive the user's own Chrome. `lc install`/`lc update` (macOS) wires it:
 
-- LaunchAgent `~/Library/LaunchAgents/com.lex-claude.agent-chrome.plist` (`RunAtLoad`, `KeepAlive`) starts real Chrome with `--remote-debugging-port=9333 --user-data-dir=~/.chrome-agent`. Port override: `LEX_CLAUDE_AGENT_CHROME_PORT`.
+- LaunchAgent `~/Library/LaunchAgents/com.lex-claude.agent-chrome.plist` (`RunAtLoad`, `KeepAlive`) starts Chrome with `--remote-debugging-port=<port>` on the data dir named in `~/.claude/lex-claude/.chrome-dir` (`~/.chrome-agent` until set). Port: `LEX_CLAUDE_AGENT_CHROME_PORT`, default 9333.
 - `~/.agent-browser/config.json` gets `"cdp": "<port>"`, so every `agent-browser` call attaches there with no flag, and `"idleTimeout": "1h"` unless it holds one: a daemon attached with `--cdp` never exits without it.
 
-The `chrome://inspect` toggle (Chrome 144+) asks "Allow remote debugging?" on every new CDP connection, and agent-browser up to v0.38.2 deletes `DevToolsActivePort` while that prompt is pending ([#2041](https://github.com/vercel-labs/agent-browser/issues/2041)). The port flag has no prompt. Since Chrome 136 it needs a non-default `--user-data-dir` ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)), so logins live in `~/.chrome-agent`: log in once in that window.
+The port flag never asks "Allow remote debugging?". The `chrome://inspect` toggle asks on every new CDP connection. Chrome 136+ refuses the flag on its default data dir ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)), so the user's data dir moves once to another path. Cookies stay readable: their key is in the login Keychain, not tied to the path.
 
 ```
-lc doctor                                                     # ok    agent-chrome listening on 9333
-launchctl bootout gui/$(id -u)/com.lex-claude.agent-chrome   # stop it (lc update starts it again)
+lc browser move                    # quit Chrome first; moves ~/Library/Application Support/Google/Chrome to ~/.chrome-lex and restarts the LaunchAgent on it
+lc browser                         # {"port":9333,"up":true,"dir":...,"last_used":"Profile 1","profiles":[{"profile":"Profile 1","name":"Hopsworks","account":"..."}]}
+lc browser open <account> <url>    # opens url in that profile's window, prints the tab's target id (agent-browser: tab <id>)
+lc browser use <dir>               # point the LaunchAgent at another data dir
+lc doctor                          # ok    chrome (<dir>) listening on <port>
 ```
 
-Tabs in the user's own Chrome (sign-in and OAuth flows) still need `--auto-connect` and one Allow click per connection. agent-browser finds that Chrome through `~/Library/Application Support/Google/Chrome/DevToolsActivePort`; macOS denies the terminal app read access to it until the app has Full Disk Access (System Settings, Privacy & Security). Without it: "No running Chrome instance found".
+CDP cannot open a tab in a chosen profile: `tab new` lands in the last used window's profile. `lc browser open` launches Chrome again with `--profile-directory`, which hands the URL to the running Chrome.
 
 ### agent-browser-bg
 
