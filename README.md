@@ -323,22 +323,26 @@ Run inside the venv where `hops` lives (uv targets the active env). Skill relink
 
 **Auto-update**: `lc` checks `origin/main` 1× / 24h, but only on unknown commands. The known local subcommands (`install` `update` `identity` `rules` `lang` `skip` `version` `github-login` `awake` `codex` `init` `doctor` `browser` `usage` `tokens` `help`) skip the network check. If newer → pull + sync + redeploy + re-exec. Network failure → silent.
 
-### Agent Chrome
+### Browser for agents
 
-`lc install`/`lc update` (macOS) runs a dedicated Chrome for agent-browser:
+Agents drive the user's own Chrome, in one profile, with no "Allow remote debugging?" dialog:
 
-- LaunchAgent `~/Library/LaunchAgents/com.lex-claude.agent-chrome.plist` (`RunAtLoad`, `KeepAlive`) starts real Chrome with `--remote-debugging-port=<port> --user-data-dir=~/.chrome-agent --no-startup-window`: a restart opens no window, only agents open tabs. Port: `LEX_CLAUDE_AGENT_CHROME_PORT`, default 9333.
-- `~/.agent-browser/config.json` gets `"cdp": "<port>"`, so every `agent-browser` call attaches there with no flag, and `"idleTimeout": "1h"` unless it holds one: a daemon attached with `--cdp` never exits without it.
+- `browser/extension` (lc-browser) runs in that profile. It drives tabs with `chrome.debugger`, which needs no remote debugging, and exposes only the tabs in "agents" tab groups. Tabs agents open go there in the background, and so do popups they open. A tab dragged into the group is handed over.
+- `browser/relay.mjs` speaks CDP to agent-browser on `127.0.0.1:<port>` and forwards each command to the extension. It drops `Page.bringToFront`, `Target.activateTarget` and `Browser.close`.
+- `lc install`/`lc update` (macOS) runs the relay as LaunchAgent `com.lex-claude.browser-relay` (`KeepAlive`, log `~/Library/Logs/lex-claude/browser-relay.log`), writes the port into `browser/extension/config.js`, and sets `"cdp": "<port>"`, `"pinTab": true` in `~/.agent-browser/config.json`. Port: `LEX_CLAUDE_BROWSER_PORT`, default 9401.
 
-The port flag never asks "Allow remote debugging?". The `chrome://inspect` toggle asks on every new CDP connection. Chrome 136+ refuses the flag on its default data dir ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)), so logins live in `~/.chrome-agent`: log in once in that window. The user's own data dir cannot be moved or copied there: on 2026-12-03 Chrome 158.0.8127.107 dropped every cookie of a profile copied out of the default dir when it opened it (Profile 4 copy: 61 cookies, then 0).
+Install the extension once, in the profile agents may use: `chrome://extensions`, Developer mode on, Load unpacked, `~/.claude/lex-claude/browser/extension`. No other profile gets it. Every Claude account and Codex use the same relay: it has no claude.ai login.
 
 ```
-lc browser                         # {"port":9333,"up":true,"dir":...,"last_used":"Default","profiles":[{"profile":"Default","name":"...","account":"..."}]}
-lc browser open <account> <url>    # opens url in that profile's window, prints the tab's target id (agent-browser: tab <id>)
-lc doctor                          # ok    chrome (<dir>) listening on <port>
+lc browser                     # {"port":9401,"relay":true,"extension":true,"account":"...","agent_tabs":2,"profiles":[{"profile":"Profile 2","name":"GiveLex","account":"...","agents":true}, ...]}
+lc browser front <target id>   # bring an agent tab forward, on request only
+lc doctor                      # ok    browser relay on 9401, extension connected (<account>)
+python3 tests/integration_browser.py   # throwaway Chrome + extension + relay + agent-browser
 ```
 
-CDP cannot open a tab in a chosen profile: `tab new` lands in the last used window's profile. `lc browser open` launches Chrome again with `--profile-directory`, which hands the URL to the running Chrome.
+Two limits. While a tab is attached, Chrome shows its "started debugging this browser" bar. Background tabs render no frames, so a native click may not land: click with `eval`.
+
+Chrome 136+ refuses `--remote-debugging-port` on its default data dir ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)), and its `chrome://inspect` toggle asks Allow on every new connection. A profile cannot move to another data dir: on 2026-12-03 Chrome 158.0.8127.107 dropped every cookie of a profile copied out of the default dir when it opened it (Profile 4 copy: 61 cookies, then 0).
 
 ### agent-browser-bg
 
@@ -354,7 +358,7 @@ ln -sf "$PWD/target/release/agent-browser" ~/.local/bin/agent-browser-bg
 brew upgrade agent-browser && brew pin agent-browser   # stock stays at the same base
 ```
 
-Check: `agent-browser-bg tab new https://example.com` opens a tab and your terminal keeps focus. Background tabs cannot be screenshotted; run `agent-browser-bg bringtofront` first. Once upstream ships the fix: `brew unpin agent-browser && brew upgrade agent-browser`, delete the clone and the symlink, and drop the `agent-browser-bg` line from `RULES.md`.
+Check: `agent-browser-bg tab new https://example.com` opens a tab and your terminal keeps focus. Once upstream ships the fix: `brew unpin agent-browser && brew upgrade agent-browser`, delete the clone and the symlink, and drop the `agent-browser-bg` line from `RULES.md`.
 
 ## Kill switches (env vars)
 

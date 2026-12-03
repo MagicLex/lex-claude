@@ -17,10 +17,9 @@ LANG_FILE="$INSTALL_DIR/.lang"
 MODEL_FILE="$INSTALL_DIR/.model"
 SKIP_FILE="$INSTALL_DIR/.skip"
 LID_RULE="/etc/sudoers.d/lex-claude-pmset"
-AGENT_CHROME_LABEL="com.lex-claude.agent-chrome"
-AGENT_CHROME_PORT="${LEX_CLAUDE_AGENT_CHROME_PORT:-9333}"
-AGENT_CHROME_PROFILE="$HOME/.chrome-agent"
-CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+BROWSER_LABEL="com.lex-claude.browser-relay"
+BROWSER_PORT="${LEX_CLAUDE_BROWSER_PORT:-9401}"
+CHROME_STATE="$HOME/Library/Application Support/Google/Chrome/Local State"
 # ${BASH_SOURCE[0]:-$0}: BASH_SOURCE is unset when piped (curl | bash -s) and set -u would abort.
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
 
@@ -104,8 +103,8 @@ Usage:
   lex-claude gate file|wait|leash ...                           The team gate queue: file a request, wait for its verdict, run the leash.
   lex-claude mcp                                                Report each account's claude.ai user, expected connectors and local MCP servers (mcp.json).
   lex-claude mcp fix [ACCOUNT]                                  Add missing local servers, then walk connector gaps in the agent Chrome as the right claude.ai user.
-  lex-claude browser                                            Print the agents' Chrome as JSON: port, up, data dir, profiles and their accounts.
-  lex-claude browser open <account|profile> <url>               Open url in that profile's window of the agents' Chrome; print the new tab's target id.
+  lex-claude browser                                            Print the browser relay as JSON: extension, agents' account, Chrome profiles and which one agents use.
+  lex-claude browser front <target id>                          Bring an agent tab forward (agents never do it on their own).
   lex-claude doctor             Sanity-check the install.
   lex-claude version            Print install version (commit count + date).
 
@@ -153,64 +152,72 @@ wire_statusline() {
   fi
 }
 
-# Dedicated Chrome for agent-browser, started with --remote-debugging-port.
-# The chrome://inspect toggle (Chrome 144+) asks "Allow remote debugging?" on
-# every new CDP connection; the port flag does not. Since Chrome 136 the flag
-# needs a non-default --user-data-dir, so agents get their own data dir. The
-# user's data dir cannot move there: Chrome 158 drops every cookie of a profile
-# moved out of the default dir when it opens it (tested 2026-12-03).
-wire_agent_chrome() {
-  [ "$(uname)" = "Darwin" ] || return 0
-  local chrome="$CHROME_BIN"
-  [ -x "$chrome" ] || { echo "agent-chrome: Google Chrome not installed (skipped)"; return 0; }
-  command -v agent-browser >/dev/null 2>&1 || { echo "agent-chrome: agent-browser not installed (skipped)"; return 0; }
-  command -v jq >/dev/null 2>&1 || { echo "warn: jq missing. agent-chrome not wired"; return 0; }
+# Agents drive the user's own Chrome through browser/relay.mjs, a CDP endpoint
+# backed by the lc-browser extension (browser/extension) in one profile. The
+# extension uses chrome.debugger, so Chrome shows no "Allow remote debugging?"
+# dialog, and only that profile's "agents" tab group is reachable.
+launchd_load() {
+  local label="$1" plist="$2" want="$3"
+  if [ "$(cat "$plist" 2>/dev/null)" != "$want" ]; then
+    printf '%s\n' "$want" > "$plist"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    # bootout returns before the job is gone; bootstrapping before that is a no-op.
+    for _ in $(seq 1 30); do
+      launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break
+      sleep 1
+    done
+  fi
+  launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
+    || launchctl bootstrap "gui/$(id -u)" "$plist" \
+    || { echo "warn: launchctl bootstrap failed for $plist"; return 1; }
+}
 
-  local plist="$HOME/Library/LaunchAgents/$AGENT_CHROME_LABEL.plist"
-  local want; want=$(cat <<EOF
+wire_browser() {
+  [ "$(uname)" = "Darwin" ] || return 0
+  local node dir="$INSTALL_DIR/browser" logs="$HOME/Library/Logs/lex-claude"
+  node=$(command -v node) || { echo "browser: node missing (skipped)"; return 0; }
+  command -v jq >/dev/null 2>&1 || { echo "warn: jq missing. browser relay not wired"; return 0; }
+  [ -f "$dir/relay.mjs" ] || return 0
+  (cd "$dir" && npm ci --silent --no-audit --no-fund >/dev/null) || { echo "warn: npm ci failed in $dir"; return 1; }
+  printf 'export const PORT = %s;\n' "$BROWSER_PORT" > "$dir/extension/config.js"
+  mkdir -p "$logs" "$HOME/Library/LaunchAgents"
+  launchd_load "$BROWSER_LABEL" "$HOME/Library/LaunchAgents/$BROWSER_LABEL.plist" "$(cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>$AGENT_CHROME_LABEL</string>
+  <key>Label</key><string>$BROWSER_LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$chrome</string>
-    <string>--user-data-dir=$AGENT_CHROME_PROFILE</string>
-    <string>--remote-debugging-port=$AGENT_CHROME_PORT</string>
-    <string>--no-first-run</string>
-    <string>--no-default-browser-check</string>
-    <string>--no-startup-window</string>
+    <string>$node</string>
+    <string>$dir/relay.mjs</string>
+    <string>$BROWSER_PORT</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>$logs/browser-relay.log</string>
+  <key>StandardErrorPath</key><string>$logs/browser-relay.log</string>
 </dict>
 </plist>
 EOF
-)
-  mkdir -p "$(dirname "$plist")"
-  if [ "$(cat "$plist" 2>/dev/null)" != "$want" ]; then
-    printf '%s\n' "$want" > "$plist"
-    launchctl bootout "gui/$(id -u)/$AGENT_CHROME_LABEL" 2>/dev/null || true
-    # bootout returns before the job is gone; bootstrapping before that is a no-op.
-    for _ in $(seq 1 30); do
-      launchctl print "gui/$(id -u)/$AGENT_CHROME_LABEL" >/dev/null 2>&1 || break
-      sleep 1
-    done
+)" || return 1
+
+  # The dedicated agent Chrome this replaces. Its data dir stays on disk.
+  local old="$HOME/Library/LaunchAgents/com.lex-claude.agent-chrome.plist"
+  if [ -f "$old" ]; then
+    launchctl bootout "gui/$(id -u)/com.lex-claude.agent-chrome" 2>/dev/null || true
+    rm -f "$old"
+    echo "browser: agent Chrome LaunchAgent removed (~/.chrome-agent kept)"
   fi
-  launchctl print "gui/$(id -u)/$AGENT_CHROME_LABEL" >/dev/null 2>&1 \
-    || launchctl bootstrap "gui/$(id -u)" "$plist" \
-    || { echo "warn: launchctl bootstrap failed for $plist"; return 1; }
 
   local cfg="$HOME/.agent-browser/config.json" out
   mkdir -p "$(dirname "$cfg")"
   [ -f "$cfg" ] || echo '{}' > "$cfg"
   out=$(mktemp) || return 1
-  # A daemon attached with --cdp never exits without an explicit idleTimeout (agent-browser's
-  # default exempts attached browsers), and each one holds a session on every page.
-  if jq --arg p "$AGENT_CHROME_PORT" '.cdp = $p | .idleTimeout //= "1h"' "$cfg" > "$out" && mv "$out" "$cfg"; then
-    echo "agent-chrome: port $AGENT_CHROME_PORT, profile $AGENT_CHROME_PROFILE, agent-browser cdp set in $cfg"
+  # pinTab: a session never follows a tab another agent opened. A daemon attached
+  # with --cdp never exits without an explicit idleTimeout.
+  if jq --arg p "$BROWSER_PORT" '.cdp = $p | .pinTab = true | .idleTimeout //= "1h"' "$cfg" > "$out" && mv "$out" "$cfg"; then
+    echo "browser: relay on $BROWSER_PORT, extension at $dir/extension, agent-browser set in $cfg"
   else
     rm -f "$out"; echo "warn: jq patch of $cfg failed"; return 1
   fi
@@ -412,7 +419,7 @@ deploy() {
 
   wire_hook || echo "note: hook wiring skipped. cli works. run 'lc doctor' to investigate."
   wire_statusline || echo "note: statusline wiring skipped. run 'lc doctor' to investigate."
-  wire_agent_chrome || echo "note: agent-chrome wiring failed. run 'lc doctor' to investigate."
+  wire_browser || echo "note: browser relay wiring failed. run 'lc doctor' to investigate."
   CODEX_DIR="$CODEX_DIR" python3 "$INSTALL_DIR/codex.py" wire \
     || echo "warn: Codex hook/statusline wiring failed. Requires Python 3.11+."
 }
@@ -1227,7 +1234,7 @@ _lc() {
     'init:shell completion + context dump'
     'usage:report used / never-used commands + skills'
     'tokens:show measured Codex context tokens and handoff threshold'
-    'browser:the agent Chrome (list, open)'
+    'browser:agent browser relay status, front'
     'doctor:sanity-check the install'
     'version:print install version'
   )
@@ -1330,8 +1337,8 @@ Available subcommands (run with `lc <cmd>`):
 - `init claude`                               print this command reference
 - `github-login [--token TOKEN]`              wire gh + git auth (no args = auto-detect: authed/env/device-flow/ssh; idempotent). Also sets git author when unset or pod default
 - `usage`                                     report which commands + skills get used (never-used = debloat candidates)
-- `browser`                                   the agents' Chrome as JSON: port, up, data dir, profiles + accounts
-- `browser open <account|profile> <url>`     open url in that profile's window; prints the tab's target id
+- `browser`                                   relay + extension status, Chrome profiles, which one agents use (JSON)
+- `browser front <target id>`                 bring an agent tab forward, only when Lex asks
 - `doctor`                                    sanity-check the install
 - `update`                                    pull latest + redeploy
 - `version`                                   print install version
@@ -1410,40 +1417,27 @@ _hook_wired() {
   fi
 }
 
-cdp_pages() { curl -sf --max-time 2 "http://127.0.0.1:$AGENT_CHROME_PORT/json/list" | jq -r '.[] | select(.type=="page") | .id'; }
-
-
 cmd_browser() {
+  local status
+  status=$(curl -sf --max-time 2 "http://127.0.0.1:$BROWSER_PORT/status") || status='{"relay":false}'
   case "${1:-}" in
     "")
-      local up=false state="$AGENT_CHROME_PROFILE/Local State"
-      curl -sf --max-time 2 "http://127.0.0.1:$AGENT_CHROME_PORT/json/version" >/dev/null && up=true
-      [ -f "$state" ] || state=/dev/null
-      jq -n --arg dir "$AGENT_CHROME_PROFILE" --argjson port "$AGENT_CHROME_PORT" --argjson up "$up" \
-        --slurpfile ls "$state" '($ls[0] // {}).profile as $p | {
-          port: $port, up: $up, dir: $dir, last_used: ($p.last_used // "Default"),
-          profiles: [($p.info_cache // {}) | to_entries[] | {profile: .key, name: .value.name, account: (.value.user_name // "")}]
+      local state="$CHROME_STATE"; [ -f "$state" ] || state=/dev/null
+      jq -n --argjson port "$BROWSER_PORT" --argjson st "$status" --arg ext "$INSTALL_DIR/browser/extension" --slurpfile ls "$state" '
+        ($st.account // "") as $acct | {
+          port: $port, relay: ($st.relay != false), extension: ($st.extension // false), account: $st.account,
+          agent_tabs: ($st.tabs // 0), clients: ($st.clients // 0),
+          extension_dir: $ext,
+          profiles: [(($ls[0] // {}).profile.info_cache // {}) | to_entries[]
+            | {profile: .key, name: .value.name, account: (.value.user_name // ""),
+               agents: ($acct != "" and (.value.user_name // "") == $acct)}]
         }'
       ;;
-    open)
-      [ $# -eq 3 ] || die "usage: lc browser open <account|profile name|profile dir> <url>"
-      local key before id
-      key=$(jq -r --arg q "$2" '.profile.info_cache | to_entries[]
-        | select(.key == $q or .value.name == $q or .value.user_name == $q) | .key' \
-        "$AGENT_CHROME_PROFILE/Local State" 2>/dev/null | head -1)
-      [ -n "$key" ] || die "no profile matches '$2'. list them: lc browser"
-      before=$(cdp_pages) || die "Chrome not answering on port $AGENT_CHROME_PORT. run: lc doctor"
-      # A second launch on the same data dir hands the URL to the running Chrome,
-      # which opens it in a window of that profile. CDP cannot pick a profile.
-      "$CHROME_BIN" --user-data-dir="$AGENT_CHROME_PROFILE" --profile-directory="$key" "$3" >/dev/null 2>&1 &
-      for _ in $(seq 1 20); do
-        sleep 0.5
-        id=$(comm -13 <(printf '%s\n' "$before" | sort) <(cdp_pages | sort) | head -1)
-        [ -n "$id" ] && { echo "$id"; return 0; }
-      done
-      die "no new tab after 10s"
+    front)
+      [ $# -eq 2 ] || die "usage: lc browser front <target id>"
+      curl -sf --max-time 5 "http://127.0.0.1:$BROWSER_PORT/front/$2" >/dev/null || die "could not bring $2 forward: lc browser"
       ;;
-    *) die "usage: lc browser [open <account|profile> <url>]" ;;
+    *) die "usage: lc browser [front <target id>]" ;;
   esac
 }
 
@@ -1516,10 +1510,12 @@ cmd_doctor() {
   [ -f "$INSTALL_DIR/DIGEST.md" ] && echo "ok    DIGEST.md present" || echo "warn  DIGEST.md missing (digest hook is a no-op). run 'lc update'"
   [ -f "$MODEL_FILE" ] && echo "ok    model pinned: $(cat "$MODEL_FILE")" || echo "ok    model: default"
   [ -f "$SKIP_FILE" ] && echo "ok    skip: on" || echo "ok    skip: off"
-  if [ -f "$HOME/Library/LaunchAgents/$AGENT_CHROME_LABEL.plist" ]; then
-    curl -sf "http://127.0.0.1:$AGENT_CHROME_PORT/json/version" >/dev/null \
-      && echo "ok    chrome ($AGENT_CHROME_PROFILE) listening on $AGENT_CHROME_PORT" \
-      || echo "warn  chrome not listening on $AGENT_CHROME_PORT. check: launchctl print gui/$(id -u)/$AGENT_CHROME_LABEL"
+  if [ -f "$HOME/Library/LaunchAgents/$BROWSER_LABEL.plist" ]; then
+    case "$(curl -sf --max-time 2 "http://127.0.0.1:$BROWSER_PORT/status" | jq -r '.extension' 2>/dev/null)" in
+      true)  echo "ok    browser relay on $BROWSER_PORT, extension connected ($(cmd_browser | jq -r '.account // "no account"'))" ;;
+      false) echo "warn  browser relay on $BROWSER_PORT, no extension connected: open Chrome on the profile that has lc-browser (lc browser)" ;;
+      *)     echo "warn  browser relay not answering on $BROWSER_PORT. check: launchctl print gui/$(id -u)/$BROWSER_LABEL, ~/Library/Logs/lex-claude/browser-relay.log" ;;
+    esac
   fi
   if command -v pmset >/dev/null 2>&1; then
     [ -f "$LID_RULE" ] && echo "ok    awake --lid rule ($LID_RULE)" || echo "ok    awake --lid: not set up (first 'lc awake --lid' installs the rule)"

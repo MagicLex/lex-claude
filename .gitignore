@@ -8,3 +8,5 @@ usage.log
 .lang
 .digest/
 .last-update-check
+browser/node_modules/
+browser/extension/config.js
