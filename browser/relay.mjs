@@ -29,6 +29,7 @@ const sessions = new Map();    // sessionId -> { client, targetId }
 const clients = new Set();     // { ws, discover, profile }
 const frontAllowed = new Set();
 const attaching = new Map();   // targetId -> attach promise: chrome.debugger.attach refuses a second attach
+const opener = new Map();      // targetId -> client that created the tab
 
 const DEFAULT_FILE = new URL('./default', import.meta.url);
 // A set default that is not connected stays the answer: agents get an error, not another account.
@@ -75,6 +76,7 @@ function dropTab(targetId) {
   tabs.delete(targetId);
   frontAllowed.delete(targetId);
   attaching.delete(targetId);
+  opener.delete(targetId);
   broadcast(t.profile, 'Target.targetDestroyed', { targetId });
 }
 
@@ -83,6 +85,20 @@ async function releaseIfUnused(targetId) {
   const t = tabs.get(targetId);
   attaching.delete(targetId);
   if (t) await extCall(t.profile, 'detach', { tabId: t.tabId }).catch(() => {});
+}
+
+// A pinned agent-browser session opens its own about:blank tab on attach; agents
+// then load pages with `tab new <url>`. Once one of a client's tabs leaves
+// about:blank, or the client goes, close that client's blanks. Other sessions
+// attach to every tab they discover but never bind to one, so they lose nothing.
+async function closeUnusedBlanks(client, keep) {
+  for (const [id, c] of opener) {
+    const t = tabs.get(id);
+    if (c !== client || id === keep || t?.url !== 'about:blank') continue;
+    log(`closing unused blank tab ${id} of ${t.profile}`);
+    await extCall(t.profile, 'close', { tabId: t.tabId }).catch(() => {});
+    dropTab(id);
+  }
 }
 
 // Browser-level methods agent-browser uses; anything else is refused.
@@ -109,6 +125,8 @@ async function browserCall(client, method, params) {
     case 'Target.createTarget': {
       const t = await extCall(profile, 'create', { url: params.url || 'about:blank' });
       upsertTab(profile, t);
+      opener.set(t.targetId, client);
+      if (params.url && params.url !== 'about:blank') await closeUnusedBlanks(client, t.targetId);
       return { targetId: t.targetId };
     }
     case 'Target.closeTarget': {
@@ -177,6 +195,7 @@ function onClient(ws, path) {
     const left = new Set();
     for (const [sid, s] of sessions) if (s.client === client) { sessions.delete(sid); left.add(s.targetId); }
     for (const id of left) await releaseIfUnused(id);
+    await closeUnusedBlanks(client);
   });
 }
 
@@ -209,8 +228,10 @@ function onExtension(ws) {
       const targetId = targetOfTab(profile, m.tabId);
       for (const [sid, s] of sessions) if (s.targetId === targetId) send(s.client.ws, { method: m.method, params: m.params, sessionId: sid });
     } else if (m.type === 'tab') {
-      if (m.event === 'removed') dropTab(targetOfTab(profile, m.tabId));
-      else upsertTab(profile, m.tab);
+      if (m.event === 'removed') return dropTab(targetOfTab(profile, m.tabId));
+      upsertTab(profile, m.tab);
+      const c = opener.get(m.tab.targetId);
+      if (c && m.tab.url !== 'about:blank') closeUnusedBlanks(c, m.tab.targetId);
     } else if (m.type === 'detached') {
       const targetId = targetOfTab(profile, m.tabId);
       attaching.delete(targetId);

@@ -329,6 +329,7 @@ Agents drive the user's own Chrome, in the profiles that have the lc-browser ext
 
 - `browser/extension` (lc-browser) runs in each such profile. It drives tabs with `chrome.debugger`, which needs no remote debugging, and exposes only the tabs in "agents" tab groups. Tabs agents open go there in the background, and so do popups they open. A tab dragged into the group is handed over. It never opens a window or brings one forward: in a profile with no window open, opening a tab fails.
 - `browser/relay.mjs` speaks CDP to agent-browser on `127.0.0.1:<port>` and forwards each command to the extension. It drops `Page.bringToFront`, `Target.activateTarget` and `Browser.close`.
+- A pinned agent-browser session opens an `about:blank` tab when it attaches. The relay closes a session's blank tabs once another tab of that session loads a page, and when the session disconnects.
 - Each profile with the extension is one browser, keyed by its Chrome account: `ws://127.0.0.1:<port>/devtools/browser/<account>`. A client on any other URL, as with `"cdp": "<port>"`, gets the default: the account set by `lc browser default <account>` (stored in `browser/default`), else the profile that connected first. A set default that is not connected answers with an error, never with another profile. A profile signed in to no account gets a key per connection.
 - `lc install`/`lc update` (macOS) runs the relay as LaunchAgent `com.lex-claude.browser-relay` (`KeepAlive`, log `~/Library/Logs/lex-claude/browser-relay.log`), writes the port into `browser/extension/config.js`, and sets `"cdp": "<port>"`, `"pinTab": true` in `~/.agent-browser/config.json`. Port: `LEX_CLAUDE_BROWSER_PORT`, default 9401.
 
@@ -340,7 +341,7 @@ lc browser default <account>   # profile agents use when they name none
 lc browser front <target id>   # bring an agent tab forward, on request only
 lc doctor                      # ok    browser relay on 9401, lc-browser in <account>, <account>, default <account>
 agent-browser --cdp ws://127.0.0.1:9401/devtools/browser/<account> open <url>   # one call in a named profile
-python3 tests/integration_browser.py   # throwaway Chrome + extension + relay + agent-browser
+python3 tests/integration_browser.py   # throwaway Chrome (started in the background) + extension + relay + agent-browser
 ```
 
 Two limits. While a tab is attached, Chrome shows its "started debugging this browser" bar. Background tabs render no frames, so a native click may not land: click with `eval`.

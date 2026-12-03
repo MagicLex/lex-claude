@@ -21,7 +21,7 @@ import unittest
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+CHROME_APP = "/Applications/Google Chrome.app"
 AB = shutil.which("agent-browser-bg") or shutil.which("agent-browser")
 
 
@@ -81,10 +81,10 @@ class Relay(unittest.TestCase):
         cls.cdp, cls.user_tabs, cls.accounts = [], set(), []
         for name in ("a", "b"):
             cdp = free_port()
-            cls.procs.append(subprocess.Popen(
-                [CHROME, f"--user-data-dir={tmp / name}", f"--remote-debugging-port={cdp}",
-                 "--enable-unsafe-extension-debugging", "--no-first-run", "--no-default-browser-check", "about:blank"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            # open -g starts Chrome in the background: the test never takes the screen.
+            subprocess.run(["open", "-g", "-n", "-a", CHROME_APP, "--args", f"--user-data-dir={tmp / name}",
+                            f"--remote-debugging-port={cdp}", "--enable-unsafe-extension-debugging",
+                            "--no-first-run", "--no-default-browser-check", "about:blank"], check=True)
             wait(lambda: get(f"http://127.0.0.1:{cdp}/json/version"), "Chrome")
             cls.user_tabs |= {t["id"] for t in get(f"http://127.0.0.1:{cdp}/json/list") if t["type"] == "page"}
             load = ("const W=require('ws');fetch(process.argv[1]).then(r=>r.json()).then(v=>{const w=new W(v.webSocketDebuggerUrl);"
@@ -104,8 +104,10 @@ class Relay(unittest.TestCase):
             subprocess.run([AB, "--session", s, "--cdp", cdp, "close"], capture_output=True, timeout=30)
         for p in cls.procs:
             p.terminate()
+        chromes = ["-f", "--", f"--user-data-dir={cls.tmp.name}/"]
+        subprocess.run(["pkill", *chromes])
         cls.web.shutdown()
-        time.sleep(1)
+        wait(lambda: subprocess.run(["pgrep", *chromes], capture_output=True).returncode == 1, "Chrome to exit", 15)
         cls.tmp.cleanup()
 
     def ab(self, session, *args, cdp=None):
@@ -134,6 +136,22 @@ class Relay(unittest.TestCase):
             seen = dict(zip(names, pool.map(run, names)))
         for name in names:
             self.assertEqual(seen[name], {f'"/{name}"'})
+
+    def blanks(self):
+        return sum(t["url"] == "about:blank" for t in get(f"http://127.0.0.1:{self.port}/json/list"))
+
+    def test_tab_new_closes_the_session_blank_tab(self):
+        before = self.blanks()
+        self.ab("lcb-blank", "tab", "new", f"{self.site}/blank")
+        self.assertEqual(self.ab("lcb-blank", "get", "title"), "lc page /blank")
+        wait(lambda: self.blanks() <= before, "the session blank tab to close", 15)
+
+    def test_closed_session_leaves_no_blank_tab(self):
+        before = self.blanks()
+        self.ab("lcb-idle", "tab", "list")
+        self.assertGreater(self.blanks(), before)
+        self.ab("lcb-idle", "close")
+        wait(lambda: self.blanks() <= before, "the session blank tab to close", 15)
 
     def test_tabs_outside_the_agents_group_are_hidden(self):
         self.ab("lcb-hidden", "tab", "new", f"{self.site}/hidden")
