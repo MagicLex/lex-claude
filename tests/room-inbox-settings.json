@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "bash /Users/lex/Documents/hopsworks/worktrees/lex-claude-room-inbox/room-inbox.sh", "timeout": 5}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "bash /Users/lex/Documents/hopsworks/worktrees/lex-claude-room-inbox/room-inbox.sh", "timeout": 5}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "bash /Users/lex/Documents/hopsworks/worktrees/lex-claude-room-inbox/room-inbox.sh", "timeout": 5}]}]
+  }
+}
