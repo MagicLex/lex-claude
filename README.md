@@ -427,7 +427,7 @@ Three escape hatches if you want to neutralise a piece without uninstalling.
 - `LEX_CLAUDE_YES=1`: equivalent to `lc install --yes`; skips the destructive-overwrite prompt. Use only when you've read the warning above and accept it.
 - `LEX_CLAUDE_NO_USAGE=1`: turns off usage logging (`lc usage` keeps reading the existing log but records nothing new). `LEX_CLAUDE_DISABLE=1` also stops it.
 - `LEX_CLAUDE_DIGEST_EVERY=0`: turns off the periodic rules digest (any other value sets the cadence in prompts, default 5). `LEX_CLAUDE_DISABLE=1` also stops it, along with the style and retry hooks.
-- `LEX_CLAUDE_HANDOFF_DISABLE=1`: turns off the token-triggered succession (the `Stop` hook fires nothing near the limit). `LEX_CLAUDE_DISABLE=1` also stops it.
+- `LEX_CLAUDE_HANDOFF_DISABLE=1`: turns off the token-triggered succession (the `Stop` hook fires nothing near the limit). `LEX_CLAUDE_DISABLE=1` also stops it. `lc handoff off` turns the trigger off for one repo: it writes `lc-handoff-off` in the repo's git common dir, so every worktree sees it and nothing is tracked. Sessions there run on native auto-compaction. `lc handoff on` removes it. An asked-for `/lc-succession` still runs.
 - `LEX_CLAUDE_COLDSTART_DISABLE=1`: turns off the `lc claude` pre-flight; the launcher hands over the seat without verifying identity/rules load first.
 - `LEX_CLAUDE_HANDOFF_TOKENS` (default 600000): Claude context-token threshold at which succession fires. `LEX_CLAUDE_SUCCESSION_MAX` (default 3): reroll cap. `LEX_CLAUDE_MASTER_MODEL` (default haiku): the drift-judge model.
 - `LEX_CODEX_HANDOFF_PERCENT` (default 95): Codex handoff threshold as a percentage of its native auto-compaction limit. The Claude token cap does not apply. The limit uses the reported window, model metadata, and `model_auto_compact_token_limit` from the Codex configuration. Unknown context does not trigger a handoff. `LEX_CODEX_MASTER_MODEL` selects the Codex judge model; unset uses Codex config. `LEX_CODEX_SUCCESSION_TIMEOUT` (default 180 seconds) bounds each Codex verification call. The Claude model pin is not used for Codex.
@@ -504,6 +504,7 @@ python3 tests/integration_digest.py
 python3 tests/integration_retry.py
 python3 tests/integration_roomtui.py
 python3 tests/integration_room_inbox.py
+python3 tests/integration_handoff.py
 ```
 
 ## Session flow

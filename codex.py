@@ -139,6 +139,13 @@ def disabled():
     return any(os.environ.get(key) == "1" for key in ("LEX_CLAUDE_DISABLE", "LEX_CLAUDE_HANDOFF_DISABLE"))
 
 
+def repo_handoff_off(cwd):
+    """`lc handoff off` marks the repo in its git common dir, so every worktree shares it."""
+    r = subprocess.run(["git", "-C", cwd or os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True, timeout=10)
+    return r.returncode == 0 and os.path.exists(os.path.join(r.stdout.strip(), "lc-handoff-off"))
+
+
 def hook(event):
     if disabled():
         return {}
@@ -155,7 +162,7 @@ def hook(event):
             saved = json.loads(lineage.read_text())
             text += f" Successor generation {saved['generation']}, predecessor {saved['parent']}."
         return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
-    if name not in ("PostToolUse", "Stop") or event.get("stop_hook_active"):
+    if name not in ("PostToolUse", "Stop") or event.get("stop_hook_active") or repo_handoff_off(event.get("cwd")):
         return {}
     path = Path(event["transcript_path"]) if event.get("transcript_path") else transcript(sid)
     data = usage(path)
