@@ -139,11 +139,11 @@ case "${1:-}" in
 
     mkdir -p "$LATCH_DIR" 2>/dev/null || exit 0
     find "$LATCH_DIR" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
-    [ -f "$LATCH_DIR/$session" ] && exit 0     # already fired this session
-
     tokens=$(context_tokens "$transcript")
     case "$tokens" in *[!0-9]*|"") exit 0 ;; esac
-    [ "$tokens" -ge "$threshold" ] 2>/dev/null || exit 0
+    # Below the threshold (a compaction shrank the context) the latch clears, so the next crossing fires again.
+    if [ "$tokens" -lt "$threshold" ] 2>/dev/null; then rm -f "$LATCH_DIR/$session" 2>/dev/null; exit 0; fi
+    [ -f "$LATCH_DIR/$session" ] && exit 0     # already fired at this crossing
 
     touch "$LATCH_DIR/$session" 2>/dev/null || true
     k=$(( tokens / 1000 )); tk=$(( threshold / 1000 ))
