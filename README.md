@@ -225,6 +225,53 @@ ID.sid   name<TAB>Claude session ID, one per line
 Names can hold spaces (a Codex session is named by its workspace title), so
 lists on one line are joined with `, `.
 
+### Room queue
+
+A paste into a Claude session that is running a tool call can cancel that call.
+`lc room` therefore reads the target's `status` in its session file. `idle` and
+`shell` get the paste. `busy` gets the message in
+`~/.claude/lex-claude/state/room/inbox/SESSION-ID/` (ids in lower case), but only
+when that session has run the `room-inbox.sh` hook once (`inbox/SESSION-ID/.armed`),
+so a session started before the hook existed never strands a message. Codex
+sessions always get the paste. The sender prints `queued for NAME (busy)`.
+
+- `room-inbox.sh` (hook on `PostToolUse`, `Stop` and `UserPromptSubmit`) hands the
+  queue to the model: as context after a tool call, as a Stop block at turn end
+  (the session handles it before it idles), or with the next prompt. It claims a
+  file by `mv` into `.taken/`, renames it `.shown` after printing, deletes shown
+  files and requeues unshown ones after 60 s, and delivers at most 10 files per
+  run. It does nothing for a subagent call (`agent_id` in the input), a retired
+  session or a session whose kind is not `interactive`. A successor also drains
+  its predecessor's inbox, `.taken/` and the `.pasting/` of a dead waiter.
+- One detached waiter per session (`room.sh __deliver SESSION-ID`, lock
+  `inbox/SESSION-ID/.waiter` holding its PID and start time) pastes the queue as
+  one ordered paste of up to 10 once the session is no longer `busy`. For a
+  `busy` session it pastes only when the session's transcript has not grown for
+  `ROOM_STALL_S` seconds (default 600). A failed paste puts the files back. It
+  exits when the queue is empty or the session is gone. Its decisions are one line
+  each in `state/room/waiter.log`.
+- The room guard: `room.sh` stamps the time of every paste into a Claude session
+  in `inbox/SESSION-ID/.pasted` (the last 20, epoch ms) before it pastes. When a
+  prompt starting with `[room ` follows a `[Request interrupted by user for tool
+  use]` row within 2 s after a stamp, the hook tells the session the cancel came
+  from the delivery.
+
+Switch off: `touch ~/.claude/lex-claude/state/room/.noqueue` makes every send
+paste as before; remove the file to turn the queue on. `prune` leaves the file
+and the `inbox/` root alone and removes only an idle session's empty inbox dir.
+
+Rollback: revert the commit that adds the three `room-inbox` entries in
+`wire_hook`, keep its `lex-claude/room-inbox` strip lines, and run `lc update`:
+every account's `settings.json` loses the hooks. `room-inbox.sh` stays in the tree,
+so a running session that still lists it gets a no-op. To undo at once, restore
+`settings.json.bak.TIMESTAMP` next to each account's `settings.json`.
+
+`lc doctor` checks that every absolute path in the wired hook commands exists.
+`lc update` wires `~/.claude/settings.json` and every `~/.claude-*/settings.json`.
+
+Test: `python3 tests/integration_room_inbox.py` (real cmux and processes in a
+temp HOME; the cases that paste need a running cmux).
+
 ### Lane
 
 `lc lane [TASK]` opens a new cmux workspace at the repo root running `lc claude`,
@@ -449,6 +496,7 @@ Run the digest and retry hooks against an isolated home:
 python3 tests/integration_digest.py
 python3 tests/integration_retry.py
 python3 tests/integration_roomtui.py
+python3 tests/integration_room_inbox.py
 ```
 
 ## Session flow
@@ -536,7 +584,9 @@ lex-claude/
 ├── usage.sh                     ← usage logger + `lc usage` report (debloat aid)
 ├── statusline-command.sh        ← managed statusline
 ├── move.sh                      ← `lc move`: resume live sessions on the other account
-├── room.sh                      ← `lc room` / `reply`: room messages, follow-ups, threads
+├── room.sh                      ← `lc room` / `reply`: room messages, follow-ups, threads, the busy-lane queue and its waiter
+├── room-inbox.sh                ← PostToolUse/Stop/UserPromptSubmit: delivers queued room messages
+├── room-lib.sh                  ← helpers shared by room.sh and room-inbox.sh
 ├── roomtui.py                   ← `lc room` full-screen view
 ├── lane.sh                      ← `lc lane`: start a lane from the kickoff text
 ├── team/                        ← team mode: TEAM.md protocol, LANE.md kickoff, team.py, claim.py, gate/, subagent-brief.py

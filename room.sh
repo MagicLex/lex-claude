@@ -8,6 +8,8 @@
 #   room.sh lanes                    live sessions of this repo, one name per line
 #   room.sh go NAME [ROOM]
 #   room.sh prune                    delete rooms older than KEEP_DAYS now
+#   room.sh __deliver SESSION_ID     the waiter room.sh starts itself
+#   room.sh __queue SESSION_ID SURFACE   queue stdin for a lane and start its waiter (the tests use it)
 #
 # A broadcast pastes MESSAGE, under a header naming it a room message, into the
 # cmux surface of every live session whose cwd is in this repo or one of its
@@ -25,11 +27,23 @@
 #   ID.to   names of the lanes the room reached, one per line
 #   ID.sid  "name<TAB>session ID" of those lanes, to find them after lc move renames them
 # A new room deletes rooms whose ID date is older than KEEP_DAYS, at most once a day.
+#
+# A paste into a Claude lane that is running a tool call can cancel that call.
+# A lane that is `busy` and has its room-inbox.sh hook armed gets the message in
+# ROOM_DIR/inbox/SID/ instead, and one detached waiter per lane (room.sh
+# __deliver SID) pastes the queue once the lane is idle or its transcript has been
+# still for ROOM_STALL_S seconds. The hook delivers the queue sooner, at the next
+# tool call, turn end or prompt. A file ROOM_DIR/.noqueue pastes everything at once.
 set -euo pipefail
 
 ROOM_DIR="${LEX_CLAUDE_ROOM_DIR:-$HOME/.claude/lex-claude/state/room}"
 LINEAGE_DIR="${LEX_CLAUDE_LINEAGE_DIR:-$HOME/.claude/lex-claude/state/lineage}"
 KEEP_DAYS="${LEX_CLAUDE_ROOM_KEEP_DAYS:-7}"
+INBOX_DIR="$ROOM_DIR/inbox"
+STALL_S="${ROOM_STALL_S:-600}"
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+SELF="$SELF_DIR/$(basename "$0")"
+. "$SELF_DIR/room-lib.sh"
 
 die() { echo "room: $*" >&2; exit 1; }
 
@@ -55,7 +69,26 @@ prune() {
   local cutoff; cutoff=$(date -v-"${KEEP_DAYS}"d +%Y%m%d)
   [ -d "$ROOM_DIR" ] || return 0
   (cd "$ROOM_DIR" && ls | awk -v c="$cutoff" '/^[0-9]{8}-[0-9]{6}-/ && substr($0, 1, 8) < c' | xargs rm -f)
+  prune_inboxes
   touch "$ROOM_DIR/.pruned"
+}
+
+# Remove the inbox dir of a session that no live session file names (ids
+# folded) once nothing in it was touched for KEEP_DAYS and no message is left.
+# The inbox root and .noqueue stay.
+prune_inboxes() {
+  [ -d "$INBOX_DIR" ] || return 0
+  local live d k
+  live=$(session_files | xargs jq -r '(.sessionId // "") | ascii_downcase' 2>/dev/null || true)
+  for d in "$INBOX_DIR"/*/; do
+    [ -d "$d" ] || continue
+    k=$(basename "$d")
+    printf '%s\n' "$live" | grep -qxF -- "$k" && continue
+    [ -z "$(find "$d" -name '*.msg*' 2>/dev/null | head -n1)" ] || continue
+    waiter_alive "${d%/}" && continue
+    [ -z "$(find "$d" -mtime -"$KEEP_DAYS" 2>/dev/null | head -n1)" ] || continue
+    rm -rf "${d%/}"
+  done
 }
 
 # The thread of a room: Lex's lines and the replies, in time order.
@@ -179,6 +212,155 @@ my_account() {
   done
 }
 
+# "file<TAB>pid<TAB>status<TAB>kind" of the live Claude session SID (any case),
+# else nothing. The session moves between accounts with lc move, so every
+# account's session files are read each time.
+session_of() {
+  local files; files=$(session_files)
+  [ -n "$files" ] || return 0
+  jq -r --arg s "$(sid_key "$1")" 'select((.sessionId // "" | ascii_downcase) == $s)
+    | [input_filename, (.pid // ""), (.status // ""), (.kind // "")] | @tsv' $files 2>/dev/null \
+    | while IFS=$'\t' read -r f pid status kind; do
+        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { printf '%s\t%s\t%s\t%s\n' "$f" "$pid" "$status" "$kind"; break; }
+      done
+  return 0
+}
+
+inbox_of() { printf '%s/%s' "$INBOX_DIR" "$(sid_key "$1")"; }
+
+# The paste times of a lane, epoch ms, the last 20 (the room guard in
+# room-inbox.sh matches a cancel against any of them).
+stamp_add() {
+  local f; f="$(inbox_of "$1")/.pasted"
+  mkdir -p "$(dirname "$f")" && printf '%s\n' "$2" >> "$f"
+  [ "$(wc -l < "$f")" -le 40 ] || { tail -n 20 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
+}
+stamp_del() {
+  local f; f="$(inbox_of "$1")/.pasted"
+  [ -f "$f" ] || return 0
+  grep -vxF -- "$2" "$f" > "$f.tmp" || true
+  mv "$f.tmp" "$f"
+}
+
+# Paste TEXT into SURFACE. For a Claude lane (SID) the time is stamped before the
+# paste, because the cancel it may cause lands within ms, and unstamped again if
+# the paste fails. On failure cmux's message is in $err.
+paste_to() {
+  local surface=$1 sid=$2 text=$3 stamp=""
+  if [ -n "$sid" ]; then stamp=$(now_ms); stamp_add "$sid" "$stamp"; fi
+  if err=$(printf '%s' "$text" | cmux paste --surface "$surface" --submit - 2>&1 >/dev/null); then return 0; fi
+  [ -z "$stamp" ] || stamp_del "$sid" "$stamp"
+  return 1
+}
+
+# "queue" for a Claude lane whose turn is running and whose hook is armed (it has
+# run room-inbox.sh, so something will deliver the file), else "paste".
+mode_for() {
+  [ -f "$ROOM_DIR/.noqueue" ] && { echo paste; return; }
+  [ -n "$1" ] || { echo paste; return; }
+  local status; status=$(session_of "$1" | cut -f3)
+  if [ "$status" = busy ] && [ -f "$(inbox_of "$1")/.armed" ]; then echo queue; else echo paste; fi
+}
+
+# Write TEXT to the lane's inbox (tmp name, then rename, so a reader never sees
+# half a file) and make sure one waiter runs for it.
+queue_msg() {
+  local sid=$1 surface=$2 text=$3 d f
+  d=$(inbox_of "$sid")
+  mkdir -p "$d" || return 1
+  printf '%s' "$surface" > "$d/.surface.tmp" && mv "$d/.surface.tmp" "$d/.surface" || return 1
+  f="$(now_ns)-$id-$$.msg"
+  printf '%s' "$text" > "$d/.tmp-$f" && mv "$d/.tmp-$f" "$d/$f" || return 1
+  start_waiter "$sid"
+}
+
+# One waiter per lane: the lock is the directory inbox/SID/.waiter (mkdir is
+# atomic) holding the waiter's PID and start time. The waiter is started detached
+# in its own session; macOS has no setsid binary, so python does it.
+start_waiter() {
+  local d lock; d=$(inbox_of "$1"); lock="$d/.waiter"
+  if ! mkdir "$lock" 2>/dev/null; then
+    waiter_alive "$d" && return 0
+    rm -rf "$lock"
+    mkdir "$lock" 2>/dev/null || return 0
+  fi
+  python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    bash "$SELF" __deliver "$1" </dev/null >>"$ROOM_DIR/waiter.log" 2>&1 &
+}
+
+# The waiter: for as long as files are queued for lane SID, paste them in one
+# batch when the lane is free, and say each decision in waiter.log.
+deliver_loop() {
+  local sid=$1 d lock info status acct transcript age files f n batch text surface fails=0 gone=0 hold=0 noted=""
+  d=$(inbox_of "$sid"); lock="$d/.waiter"
+  wlog() { printf '%s %s %s\n' "$(date '+%F %T')" "${sid:0:8}" "$*"; }
+  [ -d "$lock" ] || { wlog "no lock, exit"; return 0; }
+  proc_start $$ > "$lock/start"; echo $$ > "$lock/pid"
+  while :; do
+    [ "$(cat "$lock/pid" 2>/dev/null)" = "$$" ] || { wlog "lock lost, exit"; return 0; }
+    files=$(ls "$d"/*.msg 2>/dev/null | sort || true)
+    if [ -z "$files" ]; then
+      # Release, then read once more: a file queued while this waiter still held
+      # the lock saw it held and started none.
+      [ -z "${ROOM_RELEASE_PAUSE_S:-}" ] || sleep "$ROOM_RELEASE_PAUSE_S"   # holds the window open for the test
+      rm -rf "$lock"
+      files=$(ls "$d"/*.msg 2>/dev/null || true)
+      [ -n "$files" ] || { wlog "inbox empty, exit"; return 0; }
+      mkdir "$lock" 2>/dev/null || { wlog "queue refilled, another waiter holds the lock, exit"; return 0; }
+      proc_start $$ > "$lock/start"; echo $$ > "$lock/pid"
+      continue
+    fi
+    info=$(session_of "$sid")
+    if [ -z "$info" ]; then
+      gone=$((gone+1))
+      if [ "$gone" -ge 3 ]; then
+        wlog "lane gone, left $(printf '%s\n' "$files" | wc -l | tr -d ' ') queued for its successor"
+        rm -rf "$lock"; return 0
+      fi
+      sleep 1; continue
+    fi
+    gone=0
+    status=$(printf '%s' "$info" | cut -f3)
+    if [ "$status" = busy ]; then
+      acct=$(dirname "$(dirname "$(printf '%s' "$info" | cut -f1)")")
+      transcript=$(find "$acct/projects" -maxdepth 2 -iname "$(sid_key "$sid").jsonl" 2>/dev/null | head -n1)
+      if [ -z "$transcript" ]; then
+        [ -n "$noted" ] || wlog "busy, no transcript found, waiting for a hook"; noted=1
+        sleep 1; continue
+      fi
+      age=$(( $(date +%s) - $(mtime_s "$transcript") ))
+      if [ "$age" -lt "$STALL_S" ]; then sleep 1; continue; fi
+      wlog "busy with a transcript still for ${age}s, pasting"
+    fi
+    if [ "$hold" -gt 0 ]; then hold=$((hold-1)); sleep 1; continue; fi
+    surface=$(cat "$d/.surface" 2>/dev/null || true)
+    mkdir -p "$d/.pasting"
+    batch=""; text=""; n=0
+    for f in $(printf '%s\n' "$files" | head -n 10); do
+      touch "$f" 2>/dev/null
+      mv "$f" "$d/.pasting/" 2>/dev/null || continue
+      f="$d/.pasting/$(basename "$f")"
+      batch="$batch$f"$'\n'; n=$((n+1))
+      text="${text:+$text
+
+}$(cat "$f")"
+    done
+    [ "$n" -gt 0 ] || { sleep 1; continue; }
+    wlog "claimed $n"
+    if [ -n "$surface" ] && paste_to "$surface" "$sid" "$text"; then
+      printf '%s' "$batch" | while IFS= read -r f; do rm -f "$f"; done
+      wlog "pasted $n"
+      fails=0; noted=""
+      sleep 2   # the lane's status flips to busy a moment after the paste
+    else
+      printf '%s' "$batch" | while IFS= read -r f; do [ -n "$f" ] && mv "$f" "$d/" 2>/dev/null; done
+      fails=$((fails+1)); hold=$(( fails < 6 ? (1 << fails) : 30 ))
+      wlog "put back $n, paste failed ($(printf "%s" "${err:-no surface}" | tr "\n" " ")), retry in ${hold}s"
+    fi
+    sleep 1
+  done
+}
+
 cmd_say() {
   local to=() wait_min=5 id="" waited=0
   while [ $# -gt 0 ]; do
@@ -212,7 +394,7 @@ cmd_say() {
     : > "$ROOM_DIR/$id.log"
   fi
 
-  local sent=0 failed=0 sent_names="" failed_names="" sids="" pid cwd surface sid err lanes new=1 want="" t now gone_sids="" same=""
+  local sent=0 failed=0 sent_names="" failed_names="" sids="" pid cwd surface sid err payload lanes new=1 want="" t now gone_sids="" same=""
   [ -n "$root" ] || new=0
   if [ "$new" = 1 ]; then lanes=$(repo_lanes) || { rm -f "$ROOM_DIR/$id.log"; exit 1; }; else lanes=$(others) || exit 1; fi
   [ ${#to[@]} -eq 0 ] || want=$(printf '%s\n' "${to[@]}")
@@ -240,7 +422,11 @@ cmd_say() {
     # A Claude lane on the sender's own account is reached with SendMessage.
     if [ -n "$acct" ] && [ -f "$acct/sessions/$pid.json" ]; then same+="$name"$'\n'; continue; fi
     [ -n "$surface" ] || { echo "skip $name: no cmux surface"; failed_names+="$name"$'\n'; continue; }
-    if err=$(printf '%s\n\n%s' "$head" "$msg" | cmux paste --surface "$surface" --submit - 2>&1 >/dev/null); then
+    payload=$(printf '%s\n\n%s' "$head" "$msg")
+    if [ "$(mode_for "$sid")" = queue ] && queue_msg "$sid" "$surface" "$payload"; then
+      echo "queued for $name (busy)"
+      sent_names+="$name"$'\n'; sids+="$name"$'\t'"$sid"$'\n'; sent=$((sent+1))
+    elif paste_to "$surface" "$sid" "$payload"; then
       sent_names+="$name"$'\n'; sids+="$name"$'\t'"$sid"$'\n'; sent=$((sent+1))
     else
       echo "FAIL $name ($surface): $err"; failed=$((failed+1)); failed_names+="$name"$'\n'
@@ -374,5 +560,7 @@ case "${1:-}" in
   lanes) others_names=$(repo_lanes) || exit 1; printf '%s\n' "$others_names" | cut -f1 | sed '/^$/d' ;;
   go) shift; jump "${1:?usage: room.sh go NAME [ROOM]}" "${2:-}" ;;
   prune) prune ;;
+  __queue) id=queue; queue_msg "${2:?usage: room.sh __queue SESSION_ID SURFACE < TEXT}" "${3:?surface}" "$(cat)" ;;
+  __deliver) deliver_loop "${2:?usage: room.sh __deliver SESSION_ID}" ;;
   *) die "usage: room.sh room|reply|lanes|go|prune ..." ;;
 esac
