@@ -37,14 +37,15 @@ class Digest(unittest.TestCase):
         result = run(self.home, self.project, str(uuid.uuid4()))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("rules digest", result.stdout)
-        self.assertNotIn("Team rules", result.stdout)
+        self.assertNotIn("Team mode", result.stdout)
 
-    def test_project_with_team_rules(self):
-        (self.project / "docs").mkdir()
-        (self.project / "docs/TEAM.md").write_text("# Team\n")
+    def test_team_mode_repo(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.project, check=True)
+        (self.project / ".git/lc-team").mkdir()
+        (self.project / ".git/lc-team/on").touch()
         result = run(self.home, self.project, str(uuid.uuid4()))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Team rules: re-read", result.stdout)
+        self.assertIn("Team mode: re-read", result.stdout)
 
 
 if __name__ == "__main__":
