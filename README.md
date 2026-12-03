@@ -140,13 +140,13 @@ lc mcp fix [ACCOUNT]   # every account, or one
 
 Connectors belong to the claude.ai user, not the org. Their state is read from
 claude.ai (`/api/organizations/<org>/mcp/remote_servers_with_connection`) in
-the agent Chrome, so only for the user that window is logged in as. Other
+the agents' default Chrome profile, so only for the user it is logged in as. Other
 accounts fall back to `claude mcp list`, whose `ok` prints as `ok?`: in
 2.1.319 it showed Google Docs as connected for a user claude.ai shows as not
 connected. `auth` and `absent` are real gaps either way.
 
 `fix` adds missing local servers with `claude mcp add-json -s user` into the
-account's config. For connector gaps it checks the agent Chrome's claude.ai
+account's config. For connector gaps it checks that profile's claude.ai
 user. On the wrong user it asks for a log in as the account's email and polls
 until it matches. Then it lists the gaps to connect on
 `claude.ai/customize/connectors` and polls claude.ai until they are connected.
@@ -325,18 +325,21 @@ Run inside the venv where `hops` lives (uv targets the active env). Skill relink
 
 ### Browser for agents
 
-Agents drive the user's own Chrome, in one profile, with no "Allow remote debugging?" dialog:
+Agents drive the user's own Chrome, in the profiles that have the lc-browser extension, with no "Allow remote debugging?" dialog:
 
-- `browser/extension` (lc-browser) runs in that profile. It drives tabs with `chrome.debugger`, which needs no remote debugging, and exposes only the tabs in "agents" tab groups. Tabs agents open go there in the background, and so do popups they open. A tab dragged into the group is handed over.
+- `browser/extension` (lc-browser) runs in each such profile. It drives tabs with `chrome.debugger`, which needs no remote debugging, and exposes only the tabs in "agents" tab groups. Tabs agents open go there in the background, and so do popups they open. A tab dragged into the group is handed over. It never opens a window or brings one forward: in a profile with no window open, opening a tab fails.
 - `browser/relay.mjs` speaks CDP to agent-browser on `127.0.0.1:<port>` and forwards each command to the extension. It drops `Page.bringToFront`, `Target.activateTarget` and `Browser.close`.
+- Each profile with the extension is one browser, keyed by its Chrome account: `ws://127.0.0.1:<port>/devtools/browser/<account>`. A client on any other URL, as with `"cdp": "<port>"`, gets the default: the account set by `lc browser default <account>` (stored in `browser/default`), else the profile that connected first. A set default that is not connected answers with an error, never with another profile. A profile signed in to no account gets a key per connection.
 - `lc install`/`lc update` (macOS) runs the relay as LaunchAgent `com.lex-claude.browser-relay` (`KeepAlive`, log `~/Library/Logs/lex-claude/browser-relay.log`), writes the port into `browser/extension/config.js`, and sets `"cdp": "<port>"`, `"pinTab": true` in `~/.agent-browser/config.json`. Port: `LEX_CLAUDE_BROWSER_PORT`, default 9401.
 
-Install the extension once, in the profile agents may use: `chrome://extensions`, Developer mode on, Load unpacked, `~/.claude/lex-claude/browser/extension`. No other profile gets it. Every Claude account and Codex use the same relay: it has no claude.ai login.
+Install the extension in each profile agents may use: `chrome://extensions`, Developer mode on, Load unpacked, `~/.claude/lex-claude/browser/extension`. A profile without it stays out of reach. Every Claude account and Codex use the same relay: it has no claude.ai login.
 
 ```
-lc browser                     # {"port":9401,"relay":true,"extension":true,"account":"...","agent_tabs":2,"profiles":[{"profile":"Profile 2","name":"GiveLex","account":"...","agents":true}, ...]}
+lc browser                     # {"port":9401,"relay":true,"default":"<account>","connected":[{"account":"...","tabs":2,"ws":"ws://127.0.0.1:9401/devtools/browser/..."}],"profiles":[{"profile":"Profile 2","name":"GiveLex","account":"...","agents":true}, ...]}
+lc browser default <account>   # profile agents use when they name none
 lc browser front <target id>   # bring an agent tab forward, on request only
-lc doctor                      # ok    browser relay on 9401, extension connected (<account>)
+lc doctor                      # ok    browser relay on 9401, lc-browser in <account>, <account>, default <account>
+agent-browser --cdp ws://127.0.0.1:9401/devtools/browser/<account> open <url>   # one call in a named profile
 python3 tests/integration_browser.py   # throwaway Chrome + extension + relay + agent-browser
 ```
 

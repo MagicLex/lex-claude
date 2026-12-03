@@ -39,14 +39,11 @@ async function intoGroup(tab) {
 }
 
 async function create(url) {
-  let tab;
-  try {
-    tab = await chrome.tabs.create({ url, active: false });
-  } catch {
-    // No window open in this profile: open one without taking focus.
-    const win = await chrome.windows.create({ url, focused: false, state: 'minimized' });
-    tab = win.tabs[0];
+  // A new window would take the screen: with none open, agents get an error instead.
+  if (!(await chrome.windows.getAll({ windowTypes: ['normal'] })).length) {
+    throw new Error('no Chrome window open in this profile: ask Lex to open one');
   }
+  const tab = await chrome.tabs.create({ url, active: false });
   await intoGroup(tab);
   await loaded(tab.id);
   return page(tab.id);

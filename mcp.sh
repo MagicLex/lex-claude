@@ -4,7 +4,7 @@
 #   mcp.sh             report, per account: claude.ai user, each expected
 #                      connector, missing local servers. Exit 1 on any gap.
 #   mcp.sh fix [ACCT]  add missing local servers, then walk the connector gaps
-#                      in the agent Chrome, logged in as the account's user.
+#                      in the agents' Chrome profile, logged in as the account's user.
 #
 # Accounts: main is ~/.claude (config in ~/.claude.json), <name> is
 # ~/.claude-<name>. Connectors (Gmail, Drive, ...) belong to the claude.ai
@@ -12,7 +12,7 @@
 # its OAuth opens whatever claude.ai login the browser holds.
 #
 # Connector state comes from claude.ai (remote_servers_with_connection), read
-# in the agent Chrome, so only for the user that browser is logged in as.
+# in the agents' Chrome profile, so only for the user that profile is logged in as.
 # `claude mcp list` is the fallback for the other accounts: in 2.1.319 it
 # reported Google Docs "Connected" for a user claude.ai shows as not connected,
 # so its "ok" is printed as "ok?". Its "auth" and absent are real gaps.
@@ -110,7 +110,7 @@ report() {
     [ "$n" = 0 ] || echo "       $n connectors ok? (claude mcp list, unverified)"
     [ -n "$s" ] || [ "$n" != 0 ] || echo "       ok"
   done
-  [ -n "$who" ] || echo "agent Chrome not on claude.ai: no connector state verified on claude.ai"
+  [ -n "$who" ] || echo "agents' Chrome profile not on claude.ai: no connector state verified on claude.ai"
   return $rc
 }
 
@@ -125,7 +125,7 @@ clear_cache() {
 
 fix() {
   local a="$1" want got i g
-  open_tab || die "agent Chrome unreachable (lc doctor)"
+  open_tab || die "agents' Chrome profile unreachable (lc browser, lc doctor)"
   want=$(email "$a")
 
   while IFS= read -r name; do
@@ -135,7 +135,7 @@ fix() {
 
   got=$(browser_email)
   if [ "$got" != "$want" ]; then
-    echo "$a: agent Chrome is on claude.ai as '${got:-nobody}'. Log out and log in as $want in that window."
+    echo "$a: the agents' Chrome profile is on claude.ai as '${got:-nobody}'. Log out and log in as $want in that window."
     for ((i = 0; i < POLL_MAX; i++)); do
       sleep "$POLL_SECS"; got=$(browser_email)
       [ "$got" = "$want" ] && break
@@ -148,7 +148,7 @@ fix() {
 
   probe_api "$a"; g=$(gaps "$a")
   [ -n "$g" ] || { clear_cache "$a"; echo "$a: ok"; return 0; }
-  echo "$a: connect these on $CONNECTORS_URL (agent Chrome, as $want):"
+  echo "$a: connect these on $CONNECTORS_URL (agents' Chrome profile, as $want):"
   cut -f2,3 <<< "$g" | sed 's/^/  /'
   for ((i = 0; i < POLL_MAX; i++)); do
     sleep "$POLL_SECS"; probe_api "$a"

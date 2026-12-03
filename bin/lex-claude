@@ -102,8 +102,9 @@ Usage:
   lex-claude claim take|release|check|status|whoami|name ...    Claims on a team repo's shared resources (.claude/team.json).
   lex-claude gate file|wait|leash ...                           The team gate queue: file a request, wait for its verdict, run the leash.
   lex-claude mcp                                                Report each account's claude.ai user, expected connectors and local MCP servers (mcp.json).
-  lex-claude mcp fix [ACCOUNT]                                  Add missing local servers, then walk connector gaps in the agent Chrome as the right claude.ai user.
-  lex-claude browser                                            Print the browser relay as JSON: extension, agents' account, Chrome profiles and which one agents use.
+  lex-claude mcp fix [ACCOUNT]                                  Add missing local servers, then walk connector gaps in the agents' Chrome profile as the right claude.ai user.
+  lex-claude browser                                            Print the browser relay as JSON: connected profiles, the default, Chrome profiles.
+  lex-claude browser default <account>                          Set the profile agents use when they name none.
   lex-claude browser front <target id>                          Bring an agent tab forward (agents never do it on their own).
   lex-claude doctor             Sanity-check the install.
   lex-claude version            Print install version (commit count + date).
@@ -1332,12 +1333,13 @@ Available subcommands (run with `lc <cmd>`):
 - `claim take|release|check|status|whoami`    claims on the shared resources in .claude/team.json (`take R "<intent>" [--wait [min]] [--over ID]`)
 - `gate file ID|wait ID|leash`                file a gate request (body on stdin, quoted heredoc), wait for its verdict, run the leash
 - `mcp`                                       per account: claude.ai user, expected connectors, missing local MCP servers (mcp.json)
-- `mcp fix [ACCOUNT]`                         add missing local servers, walk connector gaps in the agent Chrome as the right claude.ai user
+- `mcp fix [ACCOUNT]`                         add missing local servers, walk connector gaps in the agents' Chrome profile as the right claude.ai user
 - `init zsh|bash`                             output shell completion
 - `init claude`                               print this command reference
 - `github-login [--token TOKEN]`              wire gh + git auth (no args = auto-detect: authed/env/device-flow/ssh; idempotent). Also sets git author when unset or pod default
 - `usage`                                     report which commands + skills get used (never-used = debloat candidates)
-- `browser`                                   relay + extension status, Chrome profiles, which one agents use (JSON)
+- `browser`                                   relay status, profiles with lc-browser, the default (JSON)
+- `browser default <account>`                 profile agents use when they name none
 - `browser front <target id>`                 bring an agent tab forward, only when Lex asks
 - `doctor`                                    sanity-check the install
 - `update`                                    pull latest + redeploy
@@ -1424,20 +1426,25 @@ cmd_browser() {
     "")
       local state="$CHROME_STATE"; [ -f "$state" ] || state=/dev/null
       jq -n --argjson port "$BROWSER_PORT" --argjson st "$status" --arg ext "$INSTALL_DIR/browser/extension" --slurpfile ls "$state" '
-        ($st.account // "") as $acct | {
-          port: $port, relay: ($st.relay != false), extension: ($st.extension // false), account: $st.account,
-          agent_tabs: ($st.tabs // 0), clients: ($st.clients // 0),
-          extension_dir: $ext,
+        ([$st.profiles[]?.account]) as $on | {
+          port: $port, relay: ($st.relay != false), default: $st.default, connected: ($st.profiles // []),
+          clients: ($st.clients // 0), extension_dir: $ext,
           profiles: [(($ls[0] // {}).profile.info_cache // {}) | to_entries[]
             | {profile: .key, name: .value.name, account: (.value.user_name // ""),
-               agents: ($acct != "" and (.value.user_name // "") == $acct)}]
+               agents: ((.value.user_name // "") as $a | $a != "" and ($on | index($a)) != null)}]
         }'
+      ;;
+    default)
+      [ $# -eq 2 ] || die "usage: lc browser default <account>"
+      printf '%s\n' "$2" > "$INSTALL_DIR/browser/default"
+      echo "$status" | jq -e --arg a "$2" '[.profiles[]?.account] | index($a)' >/dev/null \
+        || echo "warn  $2 has no lc-browser connected yet: agents get an error until it does" >&2
       ;;
     front)
       [ $# -eq 2 ] || die "usage: lc browser front <target id>"
       curl -sf --max-time 5 "http://127.0.0.1:$BROWSER_PORT/front/$2" >/dev/null || die "could not bring $2 forward: lc browser"
       ;;
-    *) die "usage: lc browser [front <target id>]" ;;
+    *) die "usage: lc browser [default <account> | front <target id>]" ;;
   esac
 }
 
@@ -1511,8 +1518,8 @@ cmd_doctor() {
   [ -f "$MODEL_FILE" ] && echo "ok    model pinned: $(cat "$MODEL_FILE")" || echo "ok    model: default"
   [ -f "$SKIP_FILE" ] && echo "ok    skip: on" || echo "ok    skip: off"
   if [ -f "$HOME/Library/LaunchAgents/$BROWSER_LABEL.plist" ]; then
-    case "$(curl -sf --max-time 2 "http://127.0.0.1:$BROWSER_PORT/status" | jq -r '.extension' 2>/dev/null)" in
-      true)  echo "ok    browser relay on $BROWSER_PORT, extension connected ($(cmd_browser | jq -r '.account // "no account"'))" ;;
+    case "$(curl -sf --max-time 2 "http://127.0.0.1:$BROWSER_PORT/status" | jq -r '(.profiles | length) > 0' 2>/dev/null)" in
+      true)  echo "ok    browser relay on $BROWSER_PORT, lc-browser in $(cmd_browser | jq -r '[.connected[].account] | join(", ")'), default $(cmd_browser | jq -r '.default')" ;;
       false) echo "warn  browser relay on $BROWSER_PORT, no extension connected: open Chrome on the profile that has lc-browser (lc browser)" ;;
       *)     echo "warn  browser relay not answering on $BROWSER_PORT. check: launchctl print gui/$(id -u)/$BROWSER_LABEL, ~/Library/Logs/lex-claude/browser-relay.log" ;;
     esac
