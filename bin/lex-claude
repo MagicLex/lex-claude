@@ -202,6 +202,11 @@ wire_browser() {
 </plist>
 EOF
 )" || return 1
+  # A running relay keeps its old code: restart it when relay.mjs changed.
+  local sum; sum=$(shasum "$dir/relay.mjs" | cut -d' ' -f1)
+  if [ "$(cat "$dir/.relay.sha" 2>/dev/null)" != "$sum" ]; then
+    launchctl kickstart -k "gui/$(id -u)/$BROWSER_LABEL" && printf '%s\n' "$sum" > "$dir/.relay.sha"
+  fi
 
   # The dedicated agent Chrome this replaces. Its data dir stays on disk.
   local old="$HOME/Library/LaunchAgents/com.lex-claude.agent-chrome.plist"

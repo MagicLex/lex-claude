@@ -11,3 +11,4 @@ usage.log
 browser/node_modules/
 browser/extension/config.js
 browser/default
+browser/.relay.sha
