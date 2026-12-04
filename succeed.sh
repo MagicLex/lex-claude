@@ -133,10 +133,7 @@ case "${1:-}" in
     retirement=$(printf '%s' "$input" | python3 "$SELF_DIR/retirement.py" hook claude) || exit 1
     if [ "$retirement" != "{}" ]; then printf '%s\n' "$retirement"; exit 0; fi
 
-    # Token trigger. `lc handoff off` turns it off for one repo and all its worktrees.
-    cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
-    common=$(git -C "${cwd:-$PWD}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-    [ -n "$common" ] && [ -e "$common/lc-handoff-off" ] && exit 0
+    # Token trigger.
     threshold="${LEX_CLAUDE_HANDOFF_TOKENS:-600000}"
     case "$threshold" in *[!0-9]*|"") exit 0 ;; esac
 

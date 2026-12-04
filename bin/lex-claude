@@ -98,7 +98,6 @@ Usage:
   lex-claude room [ID]                                          Full-screen room view: rooms, live threads, new message, answer a lane, jump to its tab. Without a terminal: list rooms, or print ID.
   lex-claude room [--to NAME]... [--wait MIN] [--in ID] MESSAGE Paste a room message into every live Claude and Codex session of this repo and print their replies. --in ID: follow-up to the lanes of room ID.
   lex-claude lane [--account NAME] [TASK | -]                   Start a Claude lane in a new cmux workspace with the lane kickoff as its first prompt (team/LANE.md in a team repo, else docs/LANE.md). -: the task from stdin.
-  lex-claude handoff [on|off]                                   Token-triggered succession for the repo here and all its worktrees (default on).
   lex-claude team [on|off|alert on|off|role R|who R|config KEY] Team mode for the repo here (team/TEAM.md): status, switch, red alert, session role.
   lex-claude claim take|release|check|status|whoami|name ...    Claims on a team repo's shared resources (.claude/team.json).
   lex-claude gate file|wait|leash ...                           The team gate queue: file a request, wait for its verdict, run the leash.
@@ -1373,7 +1372,6 @@ Available subcommands (run with `lc <cmd>`):
 - `room [ID]`                                 Lex's full-screen room view; without a terminal, list rooms or print ID
 - `room [--to NAME]... [--in ID] MESSAGE`     message live sessions of this repo on other accounts (same account: use SendMessage) (--in: follow-up in room ID); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
 - `lane [--account NAME] [TASK | -]`         start a new lane: cmux workspace + `lc claude` with the lane kickoff (team/LANE.md in a team repo, else docs/LANE.md), TASK filled in; `-` reads TASK from stdin (`lc lane - <<'EOF'`), so backticks in it stay text
-- `handoff [on|off]`                          token-triggered succession for this repo and its worktrees (off: sessions let native auto-compaction run)
 - `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|lead|lane`; `who ROLE`; `config KEY`
 - `claim take|release|check|status|whoami`    claims on the shared resources in .claude/team.json (`take R "<intent>" [--wait [min]] [--over ID]`)
 - `gate file ID|wait ID|leash`                file a gate request (body on stdin, quoted heredoc), wait for its verdict, run the leash
@@ -1591,19 +1589,6 @@ cmd_doctor() {
   [ $ok -eq 1 ] && echo "all good." || { echo "issues. run: lex-claude install"; exit 1; }
 }
 
-cmd_handoff() {
-  local common flag
-  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "handoff: not in a git repo"
-  flag="$common/lc-handoff-off"
-  case "${1:-}" in
-    on)  rm -f "$flag" ;;
-    off) touch "$flag" ;;
-    "")  ;;
-    *)   die "handoff [on|off]" ;;
-  esac
-  if [ -e "$flag" ]; then echo "handoff: off for $(dirname "$common")"; else echo "handoff: on"; fi
-}
-
 cmd_usage() {
   local script="$SELF_DIR/usage.sh"
   [ -x "$script" ] || script="$INSTALL_DIR/usage.sh"
@@ -1721,7 +1706,7 @@ cmd_claude() {
 }
 
 case "${1:-}" in
-  install|update|__deploy|identity|rules|model|lang|skip|version|github-login|awake|codex|claude|init|doctor|browser|usage|tokens|move|reply|room|lane|mcp|handoff|team|claim|gate|-v|--version|-h|-help|--help|help|"") ;;
+  install|update|__deploy|identity|rules|model|lang|skip|version|github-login|awake|codex|claude|init|doctor|browser|usage|tokens|move|reply|room|lane|mcp|team|claim|gate|-v|--version|-h|-help|--help|help|"") ;;
   *) auto_update "$@" ;;
 esac
 
@@ -1756,7 +1741,6 @@ case "${1:-}" in
   doctor)       shift; cmd_doctor "$@" ;;
   browser)      shift; cmd_browser "$@" ;;
   usage)        shift; cmd_usage "$@" ;;
-  handoff)      shift; cmd_handoff "$@" ;;
   tokens)
     shift
     codex_helper="$SELF_DIR/codex.py"

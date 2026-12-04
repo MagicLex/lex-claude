@@ -144,18 +144,6 @@ class CodexIntegration(unittest.TestCase):
             self.env.pop(switch)
         self.assertFalse((self.home / ".claude").exists())
 
-    def test_repo_switch_from_a_worktree(self):
-        repo, tree = self.home / "repo", self.home / "tree"
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
-                        "--allow-empty", "-m", "init"], check=True)
-        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(tree)], check=True)
-        (repo / ".git/lc-handoff-off").touch()
-        self.set_usage(count["payload"]["info"]["model_context_window"])
-        self.assertEqual(self.hook(cwd=str(tree)), {})
-        (repo / ".git/lc-handoff-off").unlink()
-        self.assertEqual(self.hook(cwd=str(tree))["decision"], "block")
-
     def test_no_session_guess_and_no_cross_session_trigger(self):
         self.env.pop("CODEX_THREAD_ID")
         result = self.call("tokens", success=False)
