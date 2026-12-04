@@ -36,6 +36,19 @@ context_tokens() {
 # Project transcript dir for a cwd (Claude Code slug: every non-alphanumeric -> "-").
 projects_dir() { printf '%s/projects/%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$(printf '%s' "$1" | sed 's#[^A-Za-z0-9]#-#g')"; }
 
+# The directory the calling session was launched in: the first cwd of its transcript.
+# The Bash tool's own cwd may have moved (a cd into a scratchpad to write the briefing),
+# and a successor started there loses the repo's identity and project memory.
+launch_dir() {
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" f d=""
+  sid=${sid//[^A-Za-z0-9-]/}
+  if [ -n "$sid" ]; then
+    f=$(ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$sid.jsonl" 2>/dev/null | head -1)
+    [ -n "$f" ] && d=$(head -n 200 "$f" | jq -Rr 'fromjson? | .cwd // empty' 2>/dev/null | head -1)
+  fi
+  if [ -n "$d" ] && [ -d "$d" ]; then printf '%s\n' "$d"; else printf '%s\n' "$PWD"; fi
+}
+
 # First prompt of a resumed CONTINUE-mode successor. A bare --resume opens at an
 # empty prompt and waits for the user; this turn starts the work. Plain text, no
 # quotes or $: it is embedded in the launcher's shell quoting.
@@ -123,6 +136,9 @@ case "${1:-}" in
     open_successor "$id" "$PWD" "" && echo "opened Codex successor in a new terminal window." \
       || echo "Could not auto-open; use the printed Codex resume command."
     ;;
+  launch-dir)
+    launch_dir
+    ;;
   check)
     input=$(cat)
     session=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
@@ -174,6 +190,8 @@ case "${1:-}" in
       grep -q '^Predecessor transcript: ' "$briefing_file" || { echo "succeed.sh run: briefing lacks the 'Predecessor transcript: <path>' line (lc-succession step 2)" >&2; exit 2; }
     fi
     [ -x "$MASTER" ] || { echo "succeed.sh run: master.sh not found/executable" >&2; exit 2; }
+    case "$briefing_file" in ""|/*) ;; *) briefing_file="$PWD/$briefing_file" ;; esac
+    cd "$(launch_dir)" || { echo "succeed.sh run: cannot cd to the launch dir" >&2; exit 2; }
 
     MAX="${LEX_CLAUDE_SUCCESSION_MAX:-3}"
     case "$MAX" in *[!0-9]*|"") MAX=3 ;; esac
@@ -254,7 +272,7 @@ approach, as if starting now. Do NOT modify any files yet."
     ;;
 
   *)
-    echo "usage: succeed.sh check | run [--open] [--briefing <file>]" >&2
+    echo "usage: succeed.sh check | launch-dir | run [--open] [--briefing <file>]" >&2
     exit 2
     ;;
 esac

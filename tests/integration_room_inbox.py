@@ -481,6 +481,22 @@ class Hook(Base):
         self.assertEqual((room.returncode, room.stdout), (0, ""))
         self.assertTrue(queued.exists(), "the file waits for the waiter")
 
+    def test_the_successor_starts_where_the_session_was_launched(self):
+        """succeed.sh launch-dir: the transcript's first cwd, not the shell's cwd."""
+        repo, scratch = self.home / "repo", self.home / "scratch"
+        repo.mkdir()
+        scratch.mkdir()
+        self.transcript(SID, [{"type": "user", "cwd": str(repo)}, {"type": "user", "cwd": str(scratch)}])
+        env = {**self.env, "CLAUDE_CONFIG_DIR": str(self.home / ".claude")}
+
+        def launch_dir(sid):
+            out = subprocess.run(["bash", str(ROOT / "succeed.sh"), "launch-dir"], cwd=scratch, text=True,
+                                 capture_output=True, env={**env, "CLAUDE_CODE_SESSION_ID": sid}, timeout=30)
+            return out.stdout.strip()
+
+        self.assertEqual(launch_dir(SID), str(repo))
+        self.assertEqual(launch_dir("no-such-session"), os.path.realpath(scratch), "no transcript: the shell's cwd")
+
 
 class Screen(unittest.TestCase):
     """The box check on full-width screens: the real capture, and variants of it (synthetic)."""

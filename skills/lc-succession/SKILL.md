@@ -88,7 +88,9 @@ Steps, in order:
    - Clean start: `bash ~/.claude/lex-claude/succeed.sh run --open`
    - Continue working: `bash ~/.claude/lex-claude/succeed.sh run --open --briefing <file>`
    The helper verifies identity and the opening move. Run detached and
-   report progress while verification runs.
+   report progress while verification runs. The successor starts in the
+   directory this session was launched in (`succeed.sh launch-dir`), whatever
+   the shell's cwd is.
 
 4. **Relay the outcome and stop.**
    - On `SUCCESSOR_OK`, relay the printed resume command and the launch result.
