@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""lc winddown on a scratch team repo and a scratch gate dir: arguments, who is
+left out, close verdicts matched by session id across renamed close ids and
+successors, and close refusing lanes without a PASS. Sends no room message and
+closes no workspace: the close cases that reach cmux only read its tree.
+
+  python3 tests/integration_winddown.py
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+TEAM_DIR = os.path.join(ROOT, "team")
+WINDDOWN = os.path.join(TEAM_DIR, "winddown.py")
+sys.path.insert(0, TEAM_DIR)
+import winddown  # noqa: E402
+
+A = "AAAAAAAA-1111-4111-8111-111111111111"
+B = "BBBBBBBB-2222-4222-8222-222222222222"
+C = "CCCCCCCC-3333-4333-8333-333333333333"
+D = "DDDDDDDD-4444-4444-8444-444444444444"
+E = "EEEEEEEE-5555-4555-8555-555555555555"
+E2 = "E2E2E2E2-6666-4666-8666-666666666666"
+M = "F0F0F0F0-7777-4777-8777-777777777777"
+
+
+def sh(*cmd, cwd, env=None):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60,
+                          env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL)
+
+
+def lane(name, sid, ws="00000000-0000-4000-8000-00000000dead"):
+    return {"name": name, "session": sid, "pid": 0, "cwd": "/x", "surface": "surface:0",
+            "workspace": ws, "workspace_ref": "workspace:0", "title": name, "via": "room", "closed": False}
+
+
+class Winddown(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.repo = os.path.join(self.tmp, "scratch")
+        os.makedirs(os.path.join(self.repo, ".claude"))
+        with open(os.path.join(self.repo, ".claude", "team.json"), "w") as f:
+            json.dump({"gateDir": os.path.join(self.tmp, "gate"), "resources": {}}, f)
+        for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A"],
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]):
+            self.assertEqual(sh(*cmd, cwd=self.repo).returncode, 0)
+        self.gate = os.path.join(self.tmp, "gate")
+        for d in ("queue", "done"):
+            os.makedirs(os.path.join(self.gate, d))
+        self.lineage = os.path.join(self.tmp, "lineage")
+        os.makedirs(self.lineage)
+        self.state = os.path.join(sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir",
+                                     cwd=self.repo).stdout.strip(), "lc-team")
+        os.makedirs(os.path.join(self.state, "roles"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def wd(self, *args):
+        return sh(sys.executable, WINDDOWN, *args, cwd=self.repo,
+                  env={"GATE_DIR": self.gate, "LEX_CLAUDE_LINEAGE_DIR": self.lineage})
+
+    def request(self, where, cid, sid):
+        with open(os.path.join(self.gate, where, cid + ".md"), "w") as f:
+            f.write(f"Lane: some-name {sid}\n\nRequests: x-1\n")
+
+    def verdicts(self, *lines):
+        with open(os.path.join(self.gate, "verdicts.md"), "w") as f:
+            f.write("".join(f"{line}\n\n- checked\n\n" for line in lines))
+
+    def record(self, *lanes):
+        with open(os.path.join(self.state, "winddown.json"), "w") as f:
+            json.dump({"lanes": list(lanes)}, f)
+
+    def role(self, sid, role):
+        with open(os.path.join(self.state, "roles", sid), "w") as f:
+            f.write(role + "\n")
+
+    def test_arguments(self):
+        for args, err in ((["--bogus"], "unknown argument --bogus"), (["--keep"], "unknown argument --keep"),
+                          (["--quote"], "unknown argument --quote"), (["status", "x"], "status takes no argument"),
+                          (["close"], "close NAME|--all"), (["close", "a", "b"], "close NAME|--all")):
+            r = self.wd(*args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn(err, r.stderr, args)
+        r = self.wd("--keep", "x")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("team mode is off", r.stderr)
+        self.assertIn("no wind-down recorded", self.wd("status").stdout)
+        r = self.wd("close", "nobody")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no recorded lane named nobody", r.stderr)
+        self.assertEqual(self.wd("--help").returncode, 0)
+
+    def test_message_carries_the_owner_quote_verbatim(self):
+        quote = 'Stop at "noon", then wait.'
+        text = winddown.message("memory-1", quote)
+        self.assertIn(f'Owner\'s line, relayed verbatim by memory-1: "{quote}"', text)
+        for part in ("Finish the item in flight", "open TODO line", "Release your claims",
+                     "close request", "Start no new work", "Reply in one line"):
+            self.assertIn(part, text)
+        self.assertNotIn("Owner", winddown.message("memory-1"))
+
+    def test_gate_memory_caller_keep_are_left_out(self):
+        self.role(A, "gate")
+        self.role(M, "memory")
+        self.role(C, "lead")
+        out = sh(sys.executable, "-c", "import winddown; print(' '.join(sorted(winddown.protected())))",
+                 cwd=self.repo, env={"PYTHONPATH": TEAM_DIR})
+        self.assertEqual(out.stdout.split(), sorted([A, M]))
+        rows = [{"name": n, "session": s, "surface": f"surface:{i}"} for i, (n, s) in enumerate(
+            [("gate-x", A), ("mem-x", M), ("me", B), ("kept", C), ("gate-x", D), ("lane-e", E), ("lane-f", E2)])]
+        rows.append({"name": "lane-g", "session": "G", "surface": "surface:9", "title": "hopsable-9 Memory lane"})
+        rows.append({"name": "lane-h", "session": "H", "surface": "surface:10", "title": "hopsable-10 gatekeeper docs"})
+        picked, left = winddown.select(rows, keep={"kept"}, skip_sessions={A, M, B},
+                                       skip_names={"gate-x", "mem-x"}, skip_surface="surface:6")
+        self.assertEqual([r["name"] for r in picked], ["lane-e", "lane-h"])
+        self.assertEqual(dict(left), {"gate-x": "shares a name with the gate or the memory lane", "mem-x": "gate, memory lane or caller",
+                                      "me": "gate, memory lane or caller", "kept": "--keep", "lane-f": "the gate's surface",
+                                      "lane-g": "workspace title names the gate or the memory lane"})
+        self.assertEqual([n for n, _ in left], ["gate-x", "mem-x", "me", "kept", "gate-x", "lane-f", "lane-g"])
+
+    def test_status_matches_verdicts_by_session_id(self):
+        # A: FIX then a PASS round under a renamed close id, lower case. B: Lane line only.
+        # C: filed, no verdict. D: nothing. E: its successor E2 filed and passed. Decoy: another lane's PASS.
+        self.request("done", "close-old-aaaaaaaa", A)
+        self.request("done", "close-renamed-aaaaaaaa-r2", A)
+        self.request("done", "close-b-review", B)
+        self.request("queue", "close-c-cccccccc", C)
+        self.request("done", "close-succ-E2E2E2E2", E2)
+        self.request("done", "close-other-12345678", "12345678-9999-4999-8999-999999999999")
+        self.verdicts("close-old-aaaaaaaa: FIX (mode: close)", "close-b-review: REJECT",
+                      "close-renamed-aaaaaaaa-r2: PASS (round 2)", "close-succ-E2E2E2E2: PASS",
+                      "close-other-12345678: PASS")
+        with open(os.path.join(self.lineage, E2), "w") as f:
+            f.write(f"2\t{E}")
+        self.record(lane("a", A), lane("b", B), lane("c", C), lane("d", D), lane("e", E))
+        out = self.wd("status")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = {line.split("\t")[0]: line.split("\t") for line in out.stdout.splitlines()}
+        self.assertEqual(got["a"][3], "close: done/close-old-aaaaaaaa, done/close-renamed-aaaaaaaa-r2")
+        self.assertEqual(got["a"][4], "verdict: close-renamed-aaaaaaaa-r2: PASS")
+        self.assertEqual(got["b"][4], "verdict: close-b-review: REJECT")
+        self.assertEqual(got["c"][3:5], ["close: queue/close-c-cccccccc", "verdict: -"])
+        self.assertEqual(got["d"][3:5], ["close: not filed", "verdict: -"])
+        self.assertEqual(got["e"][4], "verdict: close-succ-E2E2E2E2: PASS")
+        for v in got.values():
+            self.assertNotIn("12345678", "\t".join(v))
+            self.assertEqual(v[5], "not live")
+
+    def test_close_skips_lanes_without_pass(self):
+        self.request("done", "close-b-bbbbbbbb", B)
+        self.request("queue", "close-c-cccccccc", C)
+        self.verdicts("close-b-bbbbbbbb: FIX")
+        closed = {**lane("z", D), "closed": True}
+        self.record(lane("b", B), lane("c", C), lane("d", D, ws="11111111-0000-4000-8000-000000000000"), closed)
+        out = self.wd("close", "--all")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.splitlines(), [
+            "skip b: close verdict FIX, not PASS",
+            "skip c: close verdict none, not PASS",
+            "skip d: close verdict none, not PASS",
+            "skip z: already closed"])
+        with open(os.path.join(self.state, "winddown.json")) as f:
+            self.assertEqual([e["closed"] for e in json.load(f)["lanes"]], [False, False, False, True])
+
+    def test_close_skips_roles_even_with_pass(self):
+        # The cmux tree is read (no send): the recorded workspace does not exist.
+        self.role(M, "memory")
+        self.request("done", "close-m-f0f0f0f0", M)
+        self.request("done", "close-a-aaaaaaaa", A)
+        self.verdicts("close-m-f0f0f0f0: PASS", "close-a-aaaaaaaa: PASS")
+        self.record(lane("mem", M), lane("a", A))
+        out = self.wd("close", "--all", "--dry-run")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.splitlines(), [
+            "skip mem: holds the gate or memory role",
+            "skip a: recorded workspace workspace:0 is gone"])
+        out = self.wd("close", "a", "--dry-run")
+        self.assertEqual(out.stdout.splitlines(), ["skip a: recorded workspace workspace:0 is gone"])
+
+
+if __name__ == "__main__":
+    unittest.main()

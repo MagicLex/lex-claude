@@ -8,6 +8,8 @@
 #   room.sh lanes                    live sessions of this repo, one name per line
 #   room.sh go NAME [ROOM]
 #   room.sh prune                    delete rooms older than KEEP_DAYS now
+#   room.sh __live | __lanes         live sessions, all or this repo's minus the caller (live format); lc winddown reads them
+#   room.sh __sender                 the sender name a room message from here carries
 #   room.sh __deliver SESSION_ID     the waiter room.sh starts itself
 #   room.sh __queue SESSION_ID SURFACE   queue stdin for a lane and start its waiter (the tests use it)
 #   room.sh __start SESSION_ID       start the lane's waiter (the Stop hook calls it)
@@ -619,6 +621,9 @@ case "${1:-}" in
   lanes) others_names=$(repo_lanes) || exit 1; printf '%s\n' "$others_names" | cut -f1 | sed '/^$/d' ;;
   go) shift; jump "${1:?usage: room.sh go NAME [ROOM]}" "${2:-}" ;;
   prune) prune ;;
+  __live) live ;;
+  __lanes) repo_lanes ;;
+  __sender) sender ;;
   __queue) id=queue; queue_msg "${2:?usage: room.sh __queue SESSION_ID SURFACE < TEXT}" "${3:?surface}" "$(cat)" ;;
   __start) start_waiter "${2:?usage: room.sh __start SESSION_ID}" ;;
   __deliver) deliver_loop "${2:?usage: room.sh __deliver SESSION_ID}" ;;

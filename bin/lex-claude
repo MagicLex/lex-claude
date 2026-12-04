@@ -101,6 +101,7 @@ Usage:
   lex-claude team [on|off|alert on|off|role R|who R|config KEY] Team mode for the repo here (team/TEAM.md): status, switch, red alert, session role.
   lex-claude claim take|release|check|status|whoami|name ...    Claims on a team repo's shared resources (.claude/team.json).
   lex-claude gate file|wait|leash ...                           The team gate queue: file a request, wait for its verdict, run the leash.
+  lex-claude winddown [--keep NAME]... [--quote TEXT]           Tell every lane of this team repo except the gate, memory lane, caller and --keep to finish and file their close. status: close requests and verdicts. close NAME|--all: close lanes with a close PASS.
   lex-claude mcp                                                Report each account's claude.ai user, expected connectors and local MCP servers (mcp.json).
   lex-claude mcp fix [ACCOUNT]                                  Add missing local servers, then walk connector gaps in the agents' Chrome profile as the right claude.ai user.
   lex-claude browser                                            Print the browser relay as JSON: connected profiles, the default, Chrome profiles.
@@ -1375,6 +1376,7 @@ Available subcommands (run with `lc <cmd>`):
 - `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|lead|lane`; `who ROLE`; `config KEY`
 - `claim take|release|check|status|whoami`    claims on the shared resources in .claude/team.json (`take R "<intent>" [--wait [min]] [--over ID]`)
 - `gate file ID|wait ID|leash`                file a gate request (body on stdin, quoted heredoc), wait for its verdict, run the leash
+- `winddown [--keep NAME]... [--quote TEXT]`  wind lanes down (lead or memory lane): one room message to every lane but the gate, memory lane, caller and --keep; `status` shows each lane's close request, verdict and liveness; `close NAME|--all [--dry-run]` exits and closes only lanes with a close PASS
 - `mcp`                                       per account: claude.ai user, expected connectors, missing local MCP servers (mcp.json)
 - `mcp fix [ACCOUNT]`                         add missing local servers, walk connector gaps in the agents' Chrome profile as the right claude.ai user
 - `init zsh|bash`                             output shell completion
@@ -1706,7 +1708,7 @@ cmd_claude() {
 }
 
 case "${1:-}" in
-  install|update|__deploy|identity|rules|model|lang|skip|version|github-login|awake|codex|claude|init|doctor|browser|usage|tokens|move|reply|room|lane|mcp|team|claim|gate|-v|--version|-h|-help|--help|help|"") ;;
+  install|update|__deploy|identity|rules|model|lang|skip|version|github-login|awake|codex|claude|init|doctor|browser|usage|tokens|move|reply|room|lane|mcp|team|claim|gate|winddown|-v|--version|-h|-help|--help|help|"") ;;
   *) auto_update "$@" ;;
 esac
 
@@ -1774,6 +1776,11 @@ case "${1:-}" in
       file|wait|leash) sub=$1; shift; exec bash "$team_dir/gate/$sub.sh" "$@" ;;
       *) die "gate file <id> | wait <id> [seconds] | leash" ;;
     esac
+    ;;
+  winddown)
+    shift
+    team_dir="$SELF_DIR/team"; [ -d "$team_dir" ] || team_dir="$INSTALL_DIR/team"
+    exec python3 "$team_dir/winddown.py" "$@"
     ;;
   reply|room)
     sub=$1; shift

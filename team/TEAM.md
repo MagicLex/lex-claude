@@ -120,6 +120,7 @@ A finding blocks only when it names a concrete failure on a path the product run
 ## Closing
 
 - A finished lane drops their bracket from the TODO lines they leave open, then files `close-<name>-<first 8 of their session id>` with the gate, listing their request ids and the keys they moved. The gate checks that every id has a verdict, every PASS is on main, the lane holds no claim and no bracket, and their tickets are done or on an open TODO line. On PASS the gate tells the memory lane, who closes the lane and their cmux workspace and tells their lead. The lane sends `Stood down` and takes no other work.
+- For a wind-down the lead or the memory lane runs `lc winddown`, then `lc winddown status`, then `lc winddown close` for each lane with a close PASS.
 - A handover ends when the successor confirms they hold the predecessor's state, claims and open request ids; then the predecessor stands down.
 
 ## Subagent brief

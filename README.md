@@ -343,6 +343,24 @@ stdin), `lc gate wait <id>`, `lc gate leash`. Tests:
 `python3 tests/integration_claim.py`, run from a Claude or Codex session.
 `lc team off` switches back.
 
+`lc winddown [--keep NAME]... [--quote TEXT]` winds a team repo down before a
+focused session. One room message goes to every live lane except the gate, the
+memory lane (by role, the gate's surface, or a workspace title that says gate or
+memory), the caller and each `--keep` name: finish the item in flight, put
+later items back on open TODO lines, release claims, file the close request,
+start no new work, reply in one line. `--quote` adds the owner's line verbatim.
+A Claude lane on the caller's own account is listed to ring by SendMessage. The
+lanes reached are recorded in the git common dir's `lc-team/winddown.json`.
+`lc winddown status` shows, per lane, the close request (queue or done), its
+verdict line and whether the session is live. A close request counts by the
+session id on its `Lane:` line or the first 8 characters of the id in the close
+id, any case, so a renamed lane or its successor still matches.
+`lc winddown close NAME|--all [--dry-run]` closes only lanes whose close verdict
+is PASS: `/exit` and Enter, a wait for the process to end, then
+`cmux close-workspace --force` on the recorded workspace. It skips the gate, the
+memory lane, the caller, a lane without PASS, a busy prompt and a workspace that
+holds another live session, and says why. Test: `python3 tests/integration_winddown.py`.
+
 Transcript lookup and successor launches honor `CLAUDE_CONFIG_DIR`. The `lc`
 installer and identity commands manage the shared configuration in `~/.claude`.
 
@@ -373,6 +391,7 @@ lc lane [--account NAME] [TASK | -]                # start a lane with the kicko
 lc team [on|off]                                   # team mode for this repo; alert on|off, role R, who R, config KEY
 lc claim take|release|check|status|whoami          # claims on the resources in .claude/team.json
 lc gate file ID|wait ID|leash                      # the team gate queue
+lc winddown [--keep NAME]... [--quote TEXT]        # wind lanes down; status; close NAME|--all (close PASS only)
 lc mcp [fix [ACCOUNT]]                             # MCP connectors and local servers per account, from mcp.json
 lc usage                                           # report which commands + skills get used; never-used = debloat candidates
 lc doctor                                          # check symlinks, hook, skills, PATH (auto-fixes ~/.zshrc / ~/.bashrc)
@@ -614,7 +633,7 @@ lex-claude/
 ├── room-lib.sh                  ← helpers shared by room.sh and room-inbox.sh
 ├── roomtui.py                   ← `lc room` full-screen view
 ├── lane.sh                      ← `lc lane`: start a lane from the kickoff text
-├── team/                        ← team mode: TEAM.md protocol, LANE.md kickoff, team.py, claim.py, gate/, subagent-brief.py
+├── team/                        ← team mode: TEAM.md protocol, LANE.md kickoff, team.py, claim.py, gate/, winddown.py, subagent-brief.py
 ├── mcp.sh                       ← `lc mcp`: MCP connectors and servers per account
 ├── mcp.json                     ← expected connectors and local servers
 ├── RULES.md                     ← canonical shared rules
