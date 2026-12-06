@@ -150,7 +150,8 @@ case "${1:-}" in
     if [ "$retirement" != "{}" ]; then printf '%s\n' "$retirement"; exit 0; fi
 
     # Token trigger.
-    threshold="${LEX_CLAUDE_HANDOFF_TOKENS:-600000}"
+    # Below Claude Code's auto-compaction (about 368k on a 400k auto window), or compaction wins.
+    threshold="${LEX_CLAUDE_HANDOFF_TOKENS:-300000}"
     case "$threshold" in *[!0-9]*|"") exit 0 ;; esac
 
     mkdir -p "$LATCH_DIR" 2>/dev/null || exit 0

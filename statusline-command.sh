@@ -72,14 +72,9 @@ if [ -f "$LEX_MODEL_FILE" ]; then
 fi
 
 tok_info=""
-ctx_tokens=$(j '.context_window.used_tokens // empty')
-if [ -z "$ctx_tokens" ]; then
-    ctx_used=$(j '.context_window.used_percentage // empty')
-    if [ -n "$ctx_used" ]; then
-        total=$(j '.context_window.total_tokens // .context_window.window_size // 1000000')
-        ctx_tokens=$(awk -v u="$ctx_used" -v t="$total" 'BEGIN{printf "%d", u*t/100}')
-    fi
-fi
+# used_percentage is measured against the auto-compact window, not the model window: count tokens.
+ctx_tokens=$(j '.context_window.current_usage // empty
+    | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)')
 if [ -n "$ctx_tokens" ]; then
     threshold=${LEX_CLAUDE_DUMB_ZONE_TOKENS:-300000}
     k=$(awk -v t="$ctx_tokens" 'BEGIN{printf "%d", t/1000}')

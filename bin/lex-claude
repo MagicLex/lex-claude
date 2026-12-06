@@ -1418,7 +1418,7 @@ Notes:
 - Session flow: identity/rules loading is verified live by a "master" judge
   (master.sh), a neutral session spawned on demand. Cold start goes through 'lc claude', which pre-flights a fresh session
   against the master before handing over the seat (bounded reroll + self-heal on
-  failure). Near the token limit (LEX_CLAUDE_HANDOFF_TOKENS, default 600000) a
+  failure). Near the token limit (LEX_CLAUDE_HANDOFF_TOKENS, default 300000) a
   Stop hook (succeed.sh check) triggers the lc-succession skill: it spawns a
   fresh successor, the master verifies identity + project understanding, rerolls
   a fresh one on any failure, opens the verified one in a new terminal window
