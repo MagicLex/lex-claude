@@ -19,12 +19,12 @@
 # Anything the judge returns that is not parseable as that = fail (fail closed).
 # Exit 0 = pass, 1 = fail, 2 = usage/setup error.
 #
-# Needs jq. Model: LEX_CLAUDE_MASTER_MODEL (default haiku).
+# Needs jq. Model: LEX_CLAUDE_MASTER_MODEL (default sonnet: haiku misgrades multi-duty briefings).
 
 set -o pipefail
 command -v jq >/dev/null 2>&1 || { echo '{"pass":false,"reason":"jq missing"}'; exit 2; }
 
-MODEL="${LEX_CLAUDE_MASTER_MODEL:-haiku}"
+MODEL="${LEX_CLAUDE_MASTER_MODEL:-sonnet}"
 
 fail() { jq -n --arg r "$1" '{pass:false,reason:$r}'; exit 1; }
 
@@ -135,13 +135,24 @@ else
   briefing="$(cat "$briefing_file")"
   prompt=$(cat <<EOF
 You are a verifier deciding whether the SUBJECT can CONTINUE this work well. The
-BRIEFING (ground truth) describes the project and the next step; the SUBJECT was
-asked for its concrete first move, not a summary. Judge the MOVE.
+BRIEFING (ground truth) describes the project and the work in flight; the SUBJECT
+was asked for its concrete first move, not a summary. Judge the MOVE.
 
-PASS if: the opening move is specific, correct for the briefed next step, and
-consistent with the briefing (it shows the subject knows what to do and how).
+The briefing may name one next step, or hold several parallel duties (a lead or
+an incident role: lanes to brief, a gate to watch, traps to respect) with no
+single next step. In the second case any of those duties is a valid start.
+
+PASS if: the opening move is specific (it names the command, file, session or
+check it starts with), starts the briefed next step or one of the briefed duties,
+and contradicts nothing in the briefing (it breaks no trap or decision it states).
 FAIL if: it is vague or generic, just restates/summarises the briefing without a
-real step, targets the wrong thing, or contradicts the briefing.
+real step, targets work the briefing does not hold, or contradicts the briefing.
+Do not fail a move for leaving out briefed items it does not act on yet, or for
+the order it takes parallel duties in, unless the briefing itself sets that
+order: six lines cannot cover every duty. Lane or session names that differ from
+the briefing are not a contradiction when the move reads them live first
+(names change after start). A FAIL for a contradiction quotes the briefing line
+the move breaks; with no such line, the move passes.
 
 Respond with ONLY a JSON object, no prose, no markdown fences:
 {"pass": true|false, "reason": "<one short line>"}
