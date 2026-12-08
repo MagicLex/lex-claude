@@ -124,7 +124,7 @@ my_session() {
   local p=$$ f
   while [ "${p:-0}" -gt 1 ]; do
     for f in "$HOME"/.claude/sessions/"$p".json "$HOME"/.claude-*/sessions/"$p".json; do
-      [ -f "$f" ] && { jq -r '.name // empty' "$f"; return; }
+      [ -f "$f" ] && { jq -r '.name // empty' "$f" 2>/dev/null || echo "a lane"; return; }
     done
     p=$(ps -o ppid= -p "$p" | tr -d ' ')
   done
@@ -156,7 +156,7 @@ live() {
   titles=$(cmux --json tree --all | jq -r '.windows[].workspaces[] | .title as $t
     | .. | objects | select((.ref? // "") | startswith("surface:")) | "\(.ref)\t\($t)"')
   for f in $(session_files); do
-    IFS=$'\t' read -r pid cwd name kind sid < <(jq -r '[.pid // "", .cwd // "", .name // "?", .kind // "", .sessionId // ""] | @tsv' "$f")
+    IFS=$'\t' read -r pid cwd name kind sid < <(jq -r '[.pid // "", .cwd // "", .name // "?", .kind // "", .sessionId // ""] | @tsv' "$f" 2>/dev/null || true)
     [ -n "$pid" ] && [ "$kind" = interactive ] && kill -0 "$pid" 2>/dev/null || continue
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$pid" "$cwd" "$(printf '%s\n' "$surfaces" | awk -v p="$pid" '$1==p {print $2; exit}')" "$sid"
   done
@@ -210,7 +210,7 @@ sender() {
   local p=$$ f
   while [ "${p:-0}" -gt 1 ]; do
     for f in "$HOME"/.claude/sessions/"$p".json "$HOME"/.claude-*/sessions/"$p".json; do
-      [ -f "$f" ] && { jq -r '.name // "a lane"' "$f"; return; }
+      [ -f "$f" ] && { jq -r '.name // "a lane"' "$f" 2>/dev/null || echo "a lane"; return; }
     done
     [ "$(ps -o comm= -p "$p" | sed 's|.*/||')" = codex ] && { my_session; return; }
     p=$(ps -o ppid= -p "$p" | tr -d ' ')
