@@ -139,7 +139,9 @@ for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done)
   for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; sleep 1; fi
 
-  cmux send --surface "$surface" "$launch --resume $sid $(printf '%q' "$KICK")" >/dev/null
+  # Without --name the resumed session is named after its first prompt, and lc claim whoami then gives no lane.
+  nameflag=""; [ "$name" = "?" ] || nameflag="--name $(printf '%q' "$name") "
+  cmux send --surface "$surface" "$launch --resume $sid $nameflag$(printf '%q' "$KICK")" >/dev/null
   cmux send-key --surface "$surface" Enter >/dev/null
 
   # The target account asks for folder trust once per project. Accept it only
