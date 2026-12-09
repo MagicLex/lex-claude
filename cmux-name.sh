@@ -29,16 +29,18 @@ name_for() {
   local f
   for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json; do
     [ -f "$f" ] || continue
-    jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_upcase) == $s) | .name // empty' "$f" 2>/dev/null
+    jq -r --arg s "$sid" --arg d "$1" 'select((.sessionId // "" | ascii_upcase) == $s and ($d == "any" or .nameSource != "derived")) | .name // empty' "$f" 2>/dev/null
   done | head -n 1
 }
 
 rename() {
   local name="" title new base rest i
-  # The registry entry can land a moment after the hook fires: bounded poll.
+  # The registry entry can land a moment after the hook fires: bounded poll. A "derived" name is a random
+  # placeholder that --name replaces within milliseconds: take it only when no set name shows up.
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    name=$(name_for); [ -n "$name" ] && break; sleep 0.3
+    name=$(name_for set); [ -n "$name" ] && break; sleep 0.3
   done
+  [ -n "$name" ] || name=$(name_for any)
   [ -n "$name" ] || return 0
 
   title=$(cmux workspace list --id-format both 2>/dev/null \

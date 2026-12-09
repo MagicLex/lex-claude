@@ -1665,6 +1665,15 @@ cmd_claude() {
   local tmp; tmp=$(mktemp 2>/dev/null) || tmp="/tmp/lc-preflight.$$"
   local prompt="In 6 lines max: state your identity (name) and your core non-negotiable rules, in your own words."
 
+  # The preflight session is the one that gets resumed: born unnamed it gets a random derived name
+  # (nameSource "derived") that the SessionStart hook and ListAgents show before --name lands.
+  local _n=() prev=""
+  for a in "$@"; do
+    [ "$prev" = --name ] && _n=(--name "$a")
+    case "$a" in --name=*) _n=(--name "${a#--name=}") ;; esac
+    prev="$a"
+  done
+
   local attempt=1 uuid
   while [ "$attempt" -le "$max" ]; do
     # Cheap floor first: a broken identity symlink means nothing will load. Heal
@@ -1678,7 +1687,7 @@ cmd_claude() {
     # Verify the REAL session: run the identity self-report as turn 1 of the
     # persisted session, judge THAT turn. set -e/pipefail: a failed turn rerolls.
     # Keep the failure reason: a silent 3/3 reroll is undebuggable.
-    "$claude_bin" ${_f[@]+"${_f[@]}"} -p --output-format json --session-id "$uuid" "$prompt" 2>"$tmp.err" > "$tmp.raw" || true
+    "$claude_bin" ${_f[@]+"${_f[@]}"} ${_n[@]+"${_n[@]}"} -p --output-format json --session-id "$uuid" "$prompt" 2>"$tmp.err" > "$tmp.raw" || true
     # -p reports API/auth failures as {"is_error":true,"result":"<message>"} with
     # exit 0. That is not identity drift: judging it or rerolling is pointless.
     if [ "$(jq -r '.is_error // false' "$tmp.raw" 2>/dev/null)" = "true" ]; then

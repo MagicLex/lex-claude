@@ -48,12 +48,18 @@ else
 fi
 
 # A fixed --name: without it Claude Code renames the session after its start, and ListAgents,
-# lc claim whoami and the cmux title then disagree. Two hex digits, not a name a live session holds.
-taken=$(cat "$HOME"/.claude*/sessions/*.json 2>/dev/null | jq -r '.name // empty' 2>/dev/null)
-for _ in $(seq 1 50); do
-  lname="$(basename "$root")-$(openssl rand -hex 1)"
-  printf '%s\n' "$taken" | grep -qxF "$lname" || break
+# lc claim whoami and the cmux title then disagree. Two hex digits, not a name a live session holds
+# nor one a lane got earlier today (closed lanes still sit in TODO brackets and gate requests).
+used="$dir/names"; today=$(date +%Y%m%d)
+taken=$( { cat "$HOME"/.claude*/sessions/*.json 2>/dev/null | jq -r '.name // empty' 2>/dev/null
+           awk -v d="$today" '$1 == d { print $2 }' "$used" 2>/dev/null; } )
+lname=""
+for _ in $(seq 1 200); do
+  cand="$(basename "$root")-$(openssl rand -hex 1)"
+  printf '%s\n' "$taken" | grep -qxF "$cand" || { lname=$cand; break; }
 done
+[ -n "$lname" ] || die "no free lane name left today for $(basename "$root")"
+printf '%s %s\n' "$today" "$lname" >> "$used"
 {
   printf '#!/bin/bash\n'
   # A cmux started from a Claude session leaks the child-session marker into its shells.
