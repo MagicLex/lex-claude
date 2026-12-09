@@ -30,6 +30,39 @@ KICK="Moved to the other Claude account: the previous one hit its usage limit. B
 
 die() { echo "move: $*" >&2; exit 1; }
 
+# A session copied into another organization's account loses its name: Claude
+# Code 2.1.340 replaces it with the copied transcript's title one to three
+# minutes after the resume, over --name. This waiter, started detached per
+# moved session, types /rename once the lane is idle with an empty prompt.
+#   move.sh __rename SURFACE PID NAME CONFIG_DIR
+if [ "${1:-}" = __rename ]; then
+  . "$(dirname "$0")/room-lib.sh"
+  s=$2 pid=$3 name=$4 dir=$5
+  for _ in $(seq 1 240); do
+    kill -0 "$pid" 2>/dev/null || exit 0
+    f="$dir/sessions/$pid.json"
+    cur=$(jq -r '.name // empty' "$f" 2>/dev/null) || cur=""
+    if [ -n "$cur" ] && [ "$cur" != "$name" ] && [ "$(jq -r '.status // empty' "$f")" = idle ] && prompt_free "$s"; then
+      cmux send --surface "$s" "/rename $name" >/dev/null && cmux send-key --surface "$s" Enter >/dev/null
+      sleep 5
+      [ "$(jq -r '.name // empty' "$f" 2>/dev/null)" = "$name" ] && exit 0
+    fi
+    sleep 5
+  done
+  exit 0
+fi
+
+# Answer one choice of a dialog: move the cursor with key $3 to the line
+# matching $2, then Enter. --force: cmux refuses keys to a surface that shows a dialog.
+pick() {
+  local s=$1 want=$2 key=$3 n
+  for n in 0 1 2 3; do
+    cmux read-screen --surface "$s" --lines 12 2>/dev/null | grep -q "❯ $want" && { cmux send-key --force --surface "$s" Enter >/dev/null; return 0; }
+    cmux send-key --force --surface "$s" "$key" >/dev/null
+  done
+  return 1
+}
+
 to="" dry=0 restart=0 msg="" ids=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -60,6 +93,7 @@ fi
 [ -z "$msg" ] || KICK=$msg
 command -v jq >/dev/null || die "jq missing"
 command -v cmux >/dev/null || die "cmux missing: no surface to resume in"
+. "$(dirname "$0")/room-lib.sh"
 
 slug() { printf '%s' "$1" | sed 's#[^A-Za-z0-9]#-#g'; }
 
@@ -68,10 +102,19 @@ self=" "; p=$$
 while [ "${p:-0}" -gt 1 ]; do self="$self$p "; p=$(ps -o ppid= -p "$p" | tr -d ' '); done
 
 # pid -> surface ref, from cmux's process table. JSON, not --format tsv:
-# cmux 0.65.1 TSV drops the process rows.
-surfaces=$(cmux --json top --all --processes 2>/dev/null | jq -r '.. | objects
+# cmux 0.65.1 TSV drops the process rows. Its process rows also come back
+# empty for minutes at a time; the surface's tty stays, so it is the fallback.
+top=$(cmux --json top --all --processes 2>/dev/null || true)
+surfaces=$(printf '%s' "$top" | jq -r '.. | objects
   | select((.ref? // "") | startswith("surface:")) | .ref as $s
   | .processes[]? | .. | objects | select(.kind? == "process") | "\(.pid) \($s)"')
+ttys=$(printf '%s' "$top" | jq -r '.. | objects | select((.ref? // "") | startswith("surface:")) | select(.tty? != null) | "\(.tty) \(.ref)"')
+surface_of() {
+  local s t
+  s=$(printf '%s\n' "$surfaces" | awk -v p="$1" '$1==p {print $2; exit}')
+  [ -n "$s" ] || { t=$(ps -o tty= -p "$1" 2>/dev/null | tr -d ' '); [ -z "$t" ] || s=$(printf '%s\n' "$ttys" | awk -v t="$t" '$1==t {print $2; exit}'); }
+  printf '%s' "$s"
+}
 
 trusted() {  # trusted <config-dir> <cwd>: the cwd or a parent accepted the trust dialog
   local json="$1/.claude.json"; [ "$1" = "$MAIN_DIR" ] && json="$HOME/.claude.json"
@@ -117,7 +160,7 @@ for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done)
       [ "$named" = 1 ] || { echo "skip $name: team role $role, restarted only by id"; continue; } ;;
     esac
   fi
-  surface=$(printf '%s\n' "$surfaces" | awk -v p="$pid" '$1==p {print $2; exit}')
+  surface=$(surface_of "$pid")
   if [ -z "$surface" ]; then
     echo "skip $name: no cmux surface. Stop it, then run in $cwd: $launch --resume $sid"
     continue
@@ -146,7 +189,7 @@ for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done)
 
   # The target account asks for folder trust once per project. Accept it only
   # when the source account already trusts that folder.
-  ok=0
+  ok=0 copied=0
   for _ in $(seq 1 45); do
     screen=$(cmux read-screen --surface "$surface" --lines 40 2>/dev/null || true)
     if [ "$accept" = 1 ] && printf '%s' "$screen" | grep -q "Yes, I trust this folder"; then
@@ -154,11 +197,24 @@ for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done)
       cmux send-key --surface "$surface" Enter >/dev/null
       accept=0
     fi
+    # A target account in another organization asks to copy the session in.
+    if printf '%s' "$screen" | grep -q "Copy this session to"; then
+      pick "$surface" Continue Up || true; sleep 2; continue
+    elif printf '%s' "$screen" | grep -q "This session belongs to another account"; then
+      pick "$surface" "Copy to" Down && copied=1; sleep 2; continue
+    fi
     # A restart is done once a new live pid serves the session; the old file may linger.
-    if (for s in "$tgt"/sessions/*.json; do [ "$(jq -r '.sessionId // empty' "$s" 2>/dev/null | tr 'a-z' 'A-Z')" = "$id" ] && p2=$(jq -r '.pid // empty' "$s") && [ "$p2" != "$pid" ] && kill -0 "$p2" 2>/dev/null && exit 0; done; exit 1); then ok=1; break; fi
+    # A copied session runs under a new id, so its input box is the sign it is up.
+    # Either way the box must show: the dialogs can come after the session file.
+    if { [ "$copied" = 1 ] || (for s in "$tgt"/sessions/*.json; do [ "$(jq -r '.sessionId // empty' "$s" 2>/dev/null | tr 'a-z' 'A-Z')" = "$id" ] && p2=$(jq -r '.pid // empty' "$s") && [ "$p2" != "$pid" ] && kill -0 "$p2" 2>/dev/null && exit 0; done; exit 1); } && prompt_free "$surface"; then ok=1; break; fi
     sleep 2
   done
-  if [ "$ok" = 1 ]; then echo "$([ "$restart" = 1 ] && echo restarted || echo moved) $name ($sid) on $surface"; moved=$((moved+1))
+  if [ "$copied" = 1 ] && [ "$name" != "?" ]; then
+    t=$(printf '%s\n' "$ttys" | awk -v s="$surface" '$2==s {print $1; exit}')
+    p2=$(ps -t "$t" -o pid=,comm= 2>/dev/null | awk '$2 ~ /claude$/ {print $1; exit}')
+    [ -z "$p2" ] || nohup "$0" __rename "$surface" "$p2" "$name" "$tgt" >/dev/null 2>&1 &
+  fi
+  if [ "$ok" = 1 ]; then echo "$([ "$restart" = 1 ] && echo restarted || echo moved) $name ($sid$([ "$copied" = 1 ] && echo ", copied: new session id") ) on $surface"; moved=$((moved+1))
   else echo "FAIL $name ($sid): not running under $tgt after 90s; check $surface"; fi
 done
 [ "$dry" = 1 ] || echo "$moved session(s) $([ "$restart" = 1 ] && echo restarted || echo "moved to $to")."
