@@ -47,14 +47,21 @@ else
     "$root/docs/LANE.md" > "$dir/$id.prompt"
 fi
 
+# A fixed --name: without it Claude Code renames the session after its start, and ListAgents,
+# lc claim whoami and the cmux title then disagree. Two hex digits, not a name a live session holds.
+taken=$(cat "$HOME"/.claude*/sessions/*.json 2>/dev/null | jq -r '.name // empty' 2>/dev/null)
+for _ in $(seq 1 50); do
+  lname="$(basename "$root")-$(openssl rand -hex 1)"
+  printf '%s\n' "$taken" | grep -qxF "$lname" || break
+done
 {
   printf '#!/bin/bash\n'
   # A cmux started from a Claude session leaks the child-session marker into its shells.
   printf 'unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION\n'
   if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then printf 'export CLAUDE_CONFIG_DIR=%q\n' "$CLAUDE_CONFIG_DIR"; else printf 'unset CLAUDE_CONFIG_DIR\n'; fi
-  printf 'cd %q && exec /bin/zsh -lic %q\n' "$root" "lc claude \"\$(cat $(printf '%q' "$dir/$id.prompt"))\""
+  printf 'cd %q && exec /bin/zsh -lic %q\n' "$root" "lc claude --name $lname \"\$(cat $(printf '%q' "$dir/$id.prompt"))\""
 } > "$dir/$id.launch"
 chmod +x "$dir/$id.launch"
 
 CMUX_QUIET=1 bash "$(dirname "$0")/cmux-open.sh" "$root" lane "$task" "$dir/$id.launch" >/dev/null
-echo "lane started in $(basename "$root"): $task"
+echo "lane $lname started in $(basename "$root"): $task"
