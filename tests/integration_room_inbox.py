@@ -515,6 +515,12 @@ class Screen(unittest.TestCase):
     def test_footer_lines_below_the_box_are_ignored(self):
         self.assertEqual(self.verdict(screen(tasks=True)), (0, ""))
 
+    def test_a_session_name_in_the_top_rule_is_free(self):
+        lines = screen().split("\n")
+        top = next(i for i, l in enumerate(lines) if l and set(l) == {RULE})
+        lines[top] = RULE * 150 + " hopsable-40 " + RULE
+        self.assertEqual(self.verdict("\n".join(lines)), (0, ""))
+
     def test_typed_text_and_a_greyed_suggestion_are_not_free(self):
         for box in (GLYPH + "half a sentence", GLYPH + "run the tests", "\u276f x"):
             self.assertEqual(self.verdict(screen(box=box)), (1, "text in the box"), box)

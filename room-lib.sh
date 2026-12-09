@@ -44,7 +44,8 @@ prompt_free() {
 import os, re, sys
 
 lines = os.environ["SCREEN"].splitlines()
-rules = [i for i, l in enumerate(lines) if len(l.rstrip()) >= 20 and set(l.rstrip()) == {"─"}]
+# A named session shows its name inside the top rule: "──── hopsable-40 ─".
+rules = [i for i, l in enumerate(lines) if l.count("─") >= 20 and re.fullmatch(r"─+( .* ─+)?", l.rstrip())]
 if len(rules) < 2:
     print("no input box on the screen")
     sys.exit(1)

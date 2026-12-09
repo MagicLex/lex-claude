@@ -124,7 +124,9 @@ target's `projects/`, so both accounts append to one file. The old process is st
 `--resume <id>` is typed into the same cmux surface with a kickoff prompt.
 Folder trust is accepted only where the source account already trusts the
 folder. Background agents, shells and monitors do not survive the move.
-Sessions outside cmux are skipped with a printed resume command.
+Sessions move in parallel, each waiting up to 5 minutes for its resume.
+A session with no cmux surface, or a surface that is gone, is left running
+and gets a printed resume command.
 `--dry-run` lists what would move.
 
 ### MCP servers per account

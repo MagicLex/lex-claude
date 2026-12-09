@@ -129,43 +129,51 @@ for d in "$MAIN_DIR" "$ALT_DIR" "$HOME"/.claude-*; do
   case " ${srcs[*]-} " in *" $d "*) ;; *) srcs+=("$d") ;; esac
 done
 
-moved=0
-for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done); do
-  [ -f "$f" ] || continue
-  # Claude Code can leave a stray byte after a rewrite; skip that file, keep moving the rest.
-  jq -e . "$f" >/dev/null 2>&1 || { echo "skip $f: not valid JSON, run again once it is rewritten"; continue; }
+tty_of() { printf '%s\n' "$ttys" | awk -v s="$1" '$2==s {print $1; exit}'; }
+claude_on() { [ -n "$1" ] && ps -t "$1" -o pid=,comm= 2>/dev/null | awk '$2 ~ /claude$/ {print $1; exit}'; }
+
+# One session, start to end. Runs as its own background job, so it never
+# exits the script: every failure prints one line and returns.
+move_one() {
+  local f=$1 src tgt launch pid id cwd name pdir jsonl sid status named common role surface tdir accept nameflag ok copied screen t p2
   src="${f%/sessions/*}"
   if [ "$restart" = 1 ]; then tgt=$src; else tgt=$dst; fi
   launch=$(launch_for "$tgt")
-  pid=$(jq -r '.pid // empty' "$f"); id=$(jq -r '.sessionId // empty' "$f" | tr 'a-z' 'A-Z')
-  cwd=$(jq -r '.cwd // empty' "$f"); name=$(jq -r '.name // "?"' "$f")
-  [ -n "$pid" ] && [ -n "$id" ] && [ -n "$cwd" ] && kill -0 "$pid" 2>/dev/null || continue
-  case "$self" in *" $pid "*) continue ;; esac
+  # The file can vanish between the listing and the read: the session ended.
+  pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || return 0
+  id=$(jq -r '.sessionId // empty' "$f" 2>/dev/null | tr 'a-z' 'A-Z') || return 0
+  cwd=$(jq -r '.cwd // empty' "$f" 2>/dev/null) || return 0
+  name=$(jq -r '.name // "?"' "$f" 2>/dev/null) || return 0
+  [ -n "$pid" ] && [ -n "$id" ] && [ -n "$cwd" ] && kill -0 "$pid" 2>/dev/null || return 0
+  case "$self" in *" $pid "*) return 0 ;; esac
   if [ ${#ids[@]} -gt 0 ]; then
-    case " ${ids[*]} " in *" $id "*) ;; *) continue ;; esac
+    case " ${ids[*]} " in *" $id "*) ;; *) return 0 ;; esac
   fi
   pdir="$src/projects/$(slug "$cwd")"
   jsonl=$(ls "$pdir" 2>/dev/null | grep -ix "$id.jsonl" | head -1) || true
-  [ -n "$jsonl" ] || { echo "skip $name: no transcript under $pdir"; continue; }
+  [ -n "$jsonl" ] || { echo "skip $name: no transcript under $pdir"; return 0; }
   sid="${jsonl%.jsonl}"   # on-disk case, as --resume expects
-  status=$(jq -r '.status // "?"' "$f")
+  status=$(jq -r '.status // "?"' "$f" 2>/dev/null) || status="?"
+  named=0; case " ${ids[*]-} " in *" $id "*) named=1 ;; esac
   if [ "$restart" = 1 ]; then
     # A restart ends the process: a busy one would lose its tool call and subagents part-way.
     # "shell": the turn ended but a background shell of its own still runs; restarted only when named by id.
-    named=0; case " ${ids[*]-} " in *" $id "*) named=1 ;; esac
-    case "$status:$named" in idle:*|shell:1) ;; *) echo "skip $name: $status"; continue ;; esac
+    case "$status:$named" in idle:*|shell:1) ;; *) echo "skip $name: $status"; return 0 ;; esac
     common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
     role=$(cat "$common/lc-team/roles/$id" 2>/dev/null || true)
     case "$role" in gate|memory)
-      [ "$named" = 1 ] || { echo "skip $name: team role $role, restarted only by id"; continue; } ;;
+      [ "$named" = 1 ] || { echo "skip $name: team role $role, restarted only by id"; return 0; } ;;
     esac
   fi
   surface=$(surface_of "$pid")
   if [ -z "$surface" ]; then
     echo "skip $name: no cmux surface. Stop it, then run in $cwd: $launch --resume $sid"
-    continue
+    return 0
   fi
-  if [ "$dry" = 1 ]; then echo "would $([ "$restart" = 1 ] && echo restart || echo move) $name ($sid, $status) on $surface"; continue; fi
+  if [ "$dry" = 1 ]; then echo "would $([ "$restart" = 1 ] && echo restart || echo move) $name ($sid, $status) on $surface"; return 0; fi
+  # Check the surface before the kill: a stopped session with no surface to resume in is lost.
+  cmux read-screen --surface "$surface" --lines 1 >/dev/null 2>&1 || {
+    echo "skip $name: $surface not found. Stop it, then run in $cwd: $launch --resume $sid"; return 0; }
 
   tdir="$tgt/projects/$(slug "$cwd")"; mkdir -p "$tdir"
   [ -e "$tdir/$jsonl" ] || ln -s "$pdir/$jsonl" "$tdir/$jsonl"
@@ -176,7 +184,7 @@ for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done)
 
   # Read again right before the kill: the session may have taken a new turn since.
   if [ "$restart" = 1 ]; then
-    case "$(jq -r '.status // "?"' "$f"):$named" in idle:*|shell:1) ;; *) echo "skip $name: busy again"; continue ;; esac
+    case "$(jq -r '.status // "?"' "$f" 2>/dev/null):$named" in idle:*|shell:1) ;; *) echo "skip $name: busy again"; return 0 ;; esac
   fi
   kill -TERM "$pid" 2>/dev/null || true
   for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
@@ -184,17 +192,21 @@ for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done)
 
   # Without --name the resumed session is named after its first prompt, and lc claim whoami then gives no lane.
   nameflag=""; [ "$name" = "?" ] || nameflag="--name $(printf '%q' "$name") "
-  cmux send --surface "$surface" "$launch --resume $sid $nameflag$(printf '%q' "$KICK")" >/dev/null
-  cmux send-key --surface "$surface" Enter >/dev/null
+  if ! { cmux send --force --surface "$surface" "$launch --resume $sid $nameflag$(printf '%q' "$KICK")" >/dev/null &&
+         cmux send-key --force --surface "$surface" Enter >/dev/null; }; then
+    echo "FAIL $name ($sid): stopped, resume not typed. Run in $cwd: $launch --resume $sid"; return 0
+  fi
 
   # The target account asks for folder trust once per project. Accept it only
-  # when the source account already trusts that folder.
+  # when the source account already trusts that folder. A large transcript
+  # takes minutes to load: wait up to 5 minutes.
+  t=$(tty_of "$surface")
   ok=0 copied=0
-  for _ in $(seq 1 45); do
+  for _ in $(seq 1 150); do
     screen=$(cmux read-screen --surface "$surface" --lines 40 2>/dev/null || true)
     if [ "$accept" = 1 ] && printf '%s' "$screen" | grep -q "Yes, I trust this folder"; then
-      cmux send-key --surface "$surface" Down >/dev/null
-      cmux send-key --surface "$surface" Enter >/dev/null
+      cmux send-key --force --surface "$surface" Down >/dev/null
+      cmux send-key --force --surface "$surface" Enter >/dev/null
       accept=0
     fi
     # A target account in another organization asks to copy the session in.
@@ -203,18 +215,37 @@ for f in $(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done)
     elif printf '%s' "$screen" | grep -q "This session belongs to another account"; then
       pick "$surface" "Copy to" Down && copied=1; sleep 2; continue
     fi
-    # A restart is done once a new live pid serves the session; the old file may linger.
-    # A copied session runs under a new id, so its input box is the sign it is up.
-    # Either way the box must show: the dialogs can come after the session file.
-    if { [ "$copied" = 1 ] || (for s in "$tgt"/sessions/*.json; do [ "$(jq -r '.sessionId // empty' "$s" 2>/dev/null | tr 'a-z' 'A-Z')" = "$id" ] && p2=$(jq -r '.pid // empty' "$s") && [ "$p2" != "$pid" ] && kill -0 "$p2" 2>/dev/null && exit 0; done; exit 1); } && prompt_free "$surface"; then ok=1; break; fi
+    printf '%s' "$screen" | grep -q "Copied to " && copied=1
+    # Up once a new claude process runs on the surface's tty with its input box
+    # showing (the dialogs can come after the process). Without a tty, a session
+    # file of the target account under this id stands in.
+    if [ -n "$t" ]; then p2=$(claude_on "$t")
+    else p2=$(for s in "$tgt"/sessions/*.json; do [ "$(jq -r '.sessionId // empty' "$s" 2>/dev/null | tr 'a-z' 'A-Z')" = "$id" ] && jq -r '.pid // empty' "$s" 2>/dev/null; done | head -1)
+    fi
+    if [ -n "$p2" ] && [ "$p2" != "$pid" ] && kill -0 "$p2" 2>/dev/null && prompt_free "$surface"; then ok=1; break; fi
     sleep 2
   done
-  if [ "$copied" = 1 ] && [ "$name" != "?" ]; then
-    t=$(printf '%s\n' "$ttys" | awk -v s="$surface" '$2==s {print $1; exit}')
-    p2=$(ps -t "$t" -o pid=,comm= 2>/dev/null | awk '$2 ~ /claude$/ {print $1; exit}')
-    [ -z "$p2" ] || nohup "$0" __rename "$surface" "$p2" "$name" "$tgt" >/dev/null 2>&1 &
+  if [ "$copied" = 1 ] && [ "$name" != "?" ] && [ -n "${p2:-}" ]; then
+    nohup "$0" __rename "$surface" "$p2" "$name" "$tgt" >/dev/null 2>&1 &
   fi
-  if [ "$ok" = 1 ]; then echo "$([ "$restart" = 1 ] && echo restarted || echo moved) $name ($sid$([ "$copied" = 1 ] && echo ", copied: new session id") ) on $surface"; moved=$((moved+1))
-  else echo "FAIL $name ($sid): not running under $tgt after 90s; check $surface"; fi
+  if [ "$ok" = 1 ]; then echo "$([ "$restart" = 1 ] && echo restarted || echo moved) $name ($sid$([ "$copied" = 1 ] && echo ", copied: new session id")) on $surface"
+  else echo "FAIL $name ($sid): no live session on $surface after 5 minutes; check it"; fi
+}
+
+files=$(for d in "${srcs[@]-}"; do ls "$d"/sessions/*.json 2>/dev/null; done || true)
+jobs_out=$(mktemp -d)
+i=0
+for f in $files; do
+  [ -f "$f" ] || continue
+  # Claude Code can leave a stray byte after a rewrite; skip that file, keep moving the rest.
+  jq -e . "$f" >/dev/null 2>&1 || { echo "skip $f: not valid JSON, run again once it is rewritten"; continue; }
+  if [ "$dry" = 1 ]; then move_one "$f"; continue; fi
+  # Each session moves in its own job: a slow resume does not hold the others back.
+  i=$((i+1)); (move_one "$f" | tee "$jobs_out/$i") &
 done
-[ "$dry" = 1 ] || echo "$moved session(s) $([ "$restart" = 1 ] && echo restarted || echo "moved to $to")."
+wait
+if [ "$dry" = 0 ]; then
+  moved=$(cat "$jobs_out"/* 2>/dev/null | grep -cE '^(moved|restarted) ' || true)
+  echo "$moved session(s) $([ "$restart" = 1 ] && echo restarted || echo "moved to $to")."
+fi
+rm -rf "$jobs_out"
