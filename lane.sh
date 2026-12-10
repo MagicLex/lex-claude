@@ -52,7 +52,7 @@ fi
 # nor one a lane got earlier today (closed lanes still sit in TODO brackets and gate requests).
 used="$dir/names"; today=$(date +%Y%m%d)
 taken=$( { cat "$HOME"/.claude*/sessions/*.json 2>/dev/null | jq -r '.name // empty' 2>/dev/null
-           awk -v d="$today" '$1 == d { print $2 }' "$used" 2>/dev/null; } )
+           awk -v d="$today" '$1 == d { print $2 }' "$used" 2>/dev/null || true; } )
 lname=""
 for _ in $(seq 1 200); do
   cand="$(basename "$root")-$(openssl rand -hex 1)"
