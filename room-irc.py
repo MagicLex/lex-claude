@@ -3,6 +3,7 @@
 
   room-irc.py serve                    launchd runs this: starts ngircd, holds one nick per live session
   room-irc.py say [#chan] TEXT         post as the session this runs under (default #general)
+  room-irc.py ring [#chan] TEXT        the record of a ring room.sh delivered: logged, wakes nobody
   room-irc.py read [#chan] [-n N]      the last N lines of a channel (default #general, 50)
   room-irc.py join|part #chan          this session joins or leaves a channel
   room-irc.py hook SESSION_ID          new lines for a lane, for room-inbox.sh's additionalContext
@@ -351,12 +352,14 @@ class Bridge:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
             c = await self.client(req["key"], req["name"])
             chan = req.get("chan", "#general")
-            if req["op"] == "say":
+            if req["op"] in ("say", "ring"):
                 self.join(c, chan)
+                # A ring's record is only logged: room.sh already delivered the ring, so it wakes nobody.
+                keep = record if req["op"] == "ring" else self.said
                 for part in req["text"].splitlines():
                     for i in range(0, len(part), 380):
                         c.send(f"PRIVMSG {chan} :{part[i:i + 380]}")
-                        self.said(chan, c.nick, part[i:i + 380])
+                        keep(chan, c.nick, part[i:i + 380])
             elif req["op"] == "join":
                 self.join(c, chan)
             elif req["op"] == "part":
@@ -464,14 +467,14 @@ def chan_and_rest(args):
     return "#general", args
 
 
-def cmd_say(args):
+def cmd_say(args, ring=False):
     chan, rest = chan_and_rest(args)
     text = " ".join(rest).strip()
     if not text:
         die("usage: lc say [#chan] TEXT")
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
-    out = call("say", chan, text)
+    out = call("ring" if ring else "say", chan, text)
     print(f"said in {chan} as {out['nick']}")
 
 
@@ -505,7 +508,8 @@ def cmd_hook(args):
     rows = []
     for chan in sorted(set(mine["chans"]) | {"#gate"}):
         for ts, nick, text in lines(chan, seen):
-            if nick == mine["nick"]:
+            # "> lanes: text" is the record of a ring (room.sh): its lanes got the ring itself.
+            if nick == mine["nick"] or text.startswith("> "):
                 continue
             named = mentions(text, mine["nick"])
             if named or (chan != "#gate" and (text.startswith(CALLS) or (nick == "Lex" and not first))):
@@ -578,8 +582,8 @@ def main(argv):
     cmd, args = (argv[0] if argv else ""), argv[1:]
     if cmd == "serve":
         serve()
-    elif cmd == "say":
-        cmd_say(args)
+    elif cmd in ("say", "ring"):
+        cmd_say(args, cmd == "ring")
     elif cmd == "read":
         cmd_read(args)
     elif cmd in ("join", "part") and args and chan_ok(args[0].lower()):

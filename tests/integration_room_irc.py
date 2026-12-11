@@ -203,6 +203,18 @@ class Room(unittest.TestCase):
         self.assertTrue(wait_for(lambda: f"wake {idle}: #general" in self.bridge_out()))
         time.sleep(2)
         self.assertEqual(self.bridge_out().count("wake "), 1, self.bridge_out())
+        # The record of a ring names the lane room.sh already rang: it is logged, wakes nobody again
+        # and is left out of that lane's hook.
+        r = self.lc("ring", "#gate", f"> {idle}: gate: some-id: PASS", sender="t-leash")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"\tt-leash\t> {idle}: gate: some-id: PASS\n", self.log("gate"))
+        self.say_as(self.names[1], f"Need: {idle} a second ask")
+        self.assertTrue(wait_for(lambda: self.bridge_out().count("wake ") == 2))
+        time.sleep(2)
+        self.assertEqual(self.bridge_out().count("wake "), 2, self.bridge_out())
+        hook = self.lc("hook", self.sids[idle]).stdout
+        self.assertIn("a second ask", hook)
+        self.assertNotIn("some-id", hook)
 
     def test_8_say_fails_loudly_when_the_room_is_down(self):
         env = {**self.env, "LC_IRC_STATE": os.path.join(self.tmp, "nowhere"), "LC_ROOM_FROM": "t-script"}
