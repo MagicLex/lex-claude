@@ -841,7 +841,7 @@ CLIENT = [
     # A click on a name in a message's header brings that lane's cmux tab to the front.
     "/set weechat.look.mouse on",
     "/mouse enable",
-    '/key bindctxt mouse "@chat(irc.room.*):button1" "hsignal:room_go"',
+    "/key bindctxt mouse @chat(irc.room.*):button1 hsignal:room_go",
     '/trigger addreplace room_go hsignal room_go "${{_chat_line_tags}} =~ slack_hdr" "" "/exec -bg -nosh python3 {here}/room-irc.py go ${{_chat_word}}"',
     "/save",
     "/connect room",
