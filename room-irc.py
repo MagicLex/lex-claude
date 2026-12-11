@@ -13,10 +13,12 @@
   room-irc.py hook SESSION_ID          new lines for a lane, for room-inbox.sh's additionalContext
   room-irc.py up|down|status           install and start, or stop, the launchd job
   room-irc.py client                   weechat on the room, set up for it (the owner's view)
+  room-irc.py go NAME                  bring that lane's cmux tab to the front
 
 A line opens with a verb (Using:, Waiting:, Released:, Taking:, Landed:, Need:, any "Word:") and the
 word after it is its topic. Using: and Waiting: give the speaker that status on the topic, Released:
-clears it and tells the lanes waiting for it. A channel is a view: #general (talk and asks), #using,
+clears it and tells the lanes waiting for it. Need: Lex <question> is an ask to the owner: it goes to
+#lex, notifies them and holds the lane ("needs lex") until the owner answers it by name. A channel is a view: #general (talk and asks), #using,
 #work, #gate, one per topic in use (#dev0), #lead-<name>, and any a lane or Lex adds (lc irc view).
 #room takes the same settings typed as text.
 
@@ -53,6 +55,7 @@ STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-clau
 PORT = int(os.environ.get("LC_IRC_PORT") or 6667)
 SOCK = os.path.join(STATE, "bridge.sock")
 SESSIONS = os.environ.get("LC_IRC_SESSIONS") or os.path.expanduser("~/.claude*/sessions/*.json")
+OWNER = os.environ.get("LC_IRC_OWNER") or "Lex"  # the owner's nick in the room
 LABEL = "com.lex-claude.room-irc"
 PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
 LOG_MAX = 1 << 20
@@ -77,6 +80,7 @@ TOPICS = {
     "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
     "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
+    "#lex": "Asks to the owner. Need: Lex <question> puts the lane on hold here until Lex answers it by name.",
     "#room": "Control. Type: who [topic] | views | view #chan word... | unview #chan | verbs | verb Name: using|waiting|clear|none | help",
 }
 # A verb is the call a line opens with; the word after it is the line's topic ("Using: dev0 ..." is about dev0).
@@ -183,6 +187,17 @@ def role_of(sid, cwd):
         except OSError:
             pass
     return ""
+
+
+async def notify(title, text):
+    """A desktop notification, best effort."""
+    script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+    try:
+        p = await asyncio.create_subprocess_exec("osascript", "-e", script, title, text[:200],
+                                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await p.wait()
+    except OSError:
+        pass
 
 
 def parse(text, verbs):
@@ -445,6 +460,10 @@ class Bridge:
         """Where a line goes, after its verb changed the speaker's status: (home, mirrors, a note for the speaker)."""
         verb, topic = parse(text, self.verbs)
         effect, note = self.verbs.get(verb, ""), ""
+        if verb == "Need:" and topic == OWNER.lower():
+            # An ask to the owner: the lane is on hold ("needs lex") until the owner answers it by name.
+            effect, chan = "needs", chan or "#lex"
+            asyncio.ensure_future(notify(f"{c.nick} needs {OWNER}", text))
         room = "#" + topic
         if effect and topic:
             mine = self.state.setdefault(c.key, {})
@@ -468,11 +487,24 @@ class Bridge:
         mirrors = [v for v, words in self.views.items() if v != home and (verb in words or topic in words) and verb]
         if effect and topic and chan_ok(room) and room != home and room not in mirrors:
             mirrors.append(room)
+        if "@" + OWNER.lower() in text.lower() and home != "#lex" and "#lex" not in mirrors:
+            # A line addressed to the owner from anywhere also shows in #lex.
+            mirrors.append("#lex")
+            asyncio.ensure_future(notify(f"{c.nick} to {OWNER}", text))
         return home, mirrors, note
 
     def said(self, chan, nick, text):
         text = record(chan, nick, text)
-        everyone = nick == "Lex" and "@all" in text
+        everyone = nick == OWNER and "@all" in text
+        if nick == OWNER:
+            # The owner's line that names a lane on hold for them is the answer: the hold ends.
+            for key, topics in list(self.state.items()):
+                c = self.clients.get(key)
+                if c and OWNER.lower() in topics and mentions(text, c.nick):
+                    topics.pop(OWNER.lower())
+                    if not topics:
+                        self.state.pop(key)
+                    self.save()
         for c in list(self.clients.values()):
             if c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
                 continue
@@ -783,7 +815,7 @@ def cmd_up():
 # weechat set up for the room: one server, the channels, joins and channel details hidden, and a
 # message shown as a blank line, the name and time, then the text at full width.
 CLIENT = [
-    "/server add room 127.0.0.1/{port} -notls -nicks={owner} -autoconnect -autojoin=#general,#using,#work,#gate,#room",
+    "/server add room 127.0.0.1/{port} -notls -nicks={owner} -autoconnect -autojoin=#lex,#general,#using,#work,#gate,#room",
     "/set irc.look.server_buffer merge_with_core",
     "/filter addreplace joinquit * irc_join,irc_part,irc_quit,irc_nick *",
     "/filter addreplace roominfo * irc_329,irc_333,irc_366,irc_353 *",
@@ -806,6 +838,11 @@ CLIENT = [
     '/^\\[\\[[^]]*\\]\\].//message" '
     '"/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape \\t ;/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape '
     '\\t${{info:nick_color,${{tg_tag_nick}}}}${{color:bold}}${{tg_tag_nick}}${{color:reset}}  ${{tg_message_nocolor}}${{color:darkgray}}${{date:%H:%M}}"',
+    # A click on a name in a message's header brings that lane's cmux tab to the front.
+    "/set weechat.look.mouse on",
+    "/mouse enable",
+    '/key bindctxt mouse "@chat(irc.room.*):button1" "hsignal:room_go"',
+    '/trigger addreplace room_go hsignal room_go "${{_chat_line_tags}} =~ slack_hdr" "" "/exec -bg -nosh python3 {here}/room-irc.py go ${{_chat_word}}"',
     "/save",
     "/connect room",
 ]
@@ -825,11 +862,32 @@ def cmd_client():
             if fifo:
                 with open(fifo, "w") as f:
                     for line in CLIENT:
-                        f.write("*" + line.format(port=PORT, owner=os.environ.get("LC_IRC_OWNER", "Lex"), home=os.path.expanduser("~")) + "\n")
+                        f.write("*" + line.format(port=PORT, owner=OWNER, home=os.path.expanduser("~"), here=HERE) + "\n")
                 break
             time.sleep(0.2)
         os._exit(0)
     os.execv(weechat, ["weechat"])
+
+
+def cmd_go(args):
+    """Bring the cmux tab of a lane to the front: the owner's click on a name in lc irc client."""
+    want = sanitize(args[0].strip("@,:;.()"))
+    live = subprocess.run(["bash", os.path.join(HERE, "room.sh"), "__live"], capture_output=True, text=True).stdout
+    surface = next((r[3] for r in (row.split("\t") for row in live.splitlines()) if len(r) > 3 and r[3] and sanitize(r[0]) == want), "")
+    if not surface:
+        die(f"no live lane named {want} in cmux")
+    tree = json.loads(subprocess.run(["cmux", "--json", "tree", "--all"], capture_output=True, text=True).stdout)
+    for w in tree["windows"]:
+        for ws in w["workspaces"]:
+            for pane in ws["panes"]:
+                if surface in pane.get("surface_refs", []):
+                    if "--dry" not in args:
+                        for cmd in (["focus-window", "--window", w["ref"]], ["select-workspace", "--workspace", ws["ref"], "--window", w["ref"]],
+                                    ["focus-pane", "--pane", pane["ref"], "--workspace", ws["ref"], "--window", w["ref"]]):
+                            subprocess.run(["cmux", *cmd], capture_output=True)
+                    print(f"{want}: {ws['title']} ({ws['ref']})")
+                    return
+    die(f"surface {surface} of {want} is not in the cmux tree")
 
 
 def cmd_down():
@@ -862,6 +920,8 @@ def main(argv):
         print(call("cmd", "", " ".join(argv))["info"])
     elif cmd in ("join", "part") and args and chan_ok(args[0].lower()):
         print(f"{cmd} {args[0].lower()} as {call(cmd, args[0].lower())['nick']}")
+    elif cmd == "go" and args:
+        cmd_go(args)
     elif cmd == "hook" and args:
         cmd_hook(args)
     elif cmd in ("up", "down", "status", "client"):

@@ -182,6 +182,7 @@ A channel is a view of the lines:
 #gate        Filed: and the verdict rings
 #TOPIC       one per topic with a status (#dev0): its lines, and the talk of the lanes on it
 #lead-NAME   a lead and their lanes, opened by the first lc irc join #lead-NAME
+#lex         asks to the owner: Need: Lex <question>; the lane shows "needs lex" until Lex answers it by name; a line with @Lex is mirrored here
 #room        control: the commands below typed as text (who dev0, view #infra dev0 Landed:)
 ```
 
@@ -221,13 +222,14 @@ everything. A line is addressed to a lane by its nick, by its role (`@lead`, `@l
 topic it has a status on (`@dev0`). An idle lane is woken only by a line addressed to it, by the release of a topic
 it waits for, or by `@all` from Lex; a session with the gate role is never woken.
 
-`lc irc client` starts weechat set up for the room: the channels, joins hidden, and a message
+`lc irc client` starts weechat set up for the room; a click on a name in a message's header brings
+that lane's cmux tab to the front (`lc irc go NAME`; with the mouse on, select text with Option held): the channels, joins hidden, and a message
 shown as a blank line, the name and time, then the text at full width. A speaker's role and
 statuses open the line as `[[lead|using dev0]] `; the client shows them as blocks between the name and the time. The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 It writes these settings into weechat's command pipe:
 
 ```
-/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#using,#work,#gate,#room
+/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#lex,#general,#using,#work,#gate,#room
 /connect room
 /filter add joinquit * irc_join,irc_part,irc_quit,irc_nick *
 /filter add roominfo * irc_329,irc_333,irc_366,irc_353 *

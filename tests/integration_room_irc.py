@@ -328,6 +328,20 @@ class Room(unittest.TestCase):
         self.assertNotIn("for @leads to read", got_plain)
         self.assertIn(":[[lead]] ", self.wire(lambda: self.say_as(lead, "a lead's line")))
 
+    def test_9f_an_ask_to_the_owner_holds_the_lane_until_the_owner_answers(self):
+        asker = self.names[2]
+        out = self.ask(asker, "say", "Need: Lex may the cluster restart now?", "")
+        self.assertEqual(out["chan"], "#lex")
+        self.assertIn(f"\t{asker}\tNeed: Lex may the cluster restart now?\n", self.log("lex"))
+        self.assertIn(f"lex: needs {asker} (", self.lc("who", "lex", sender="t-script").stdout)
+        self.assertIn("|needs lex]] ", self.wire(lambda: self.say_as(asker, "still here")).replace("[[needs lex]] ", "|needs lex]] "))
+        self.say_as(self.names[1], "Filed: some-id cannot pass without @Lex", chan="#gate")
+        self.assertIn(f"m\t{self.names[1]}\tFiled: some-id cannot pass without @Lex\n", self.log("lex"))
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(f"NICK Lex\r\nUSER lex 0 * :Lex\r\nJOIN #lex\r\nPRIVMSG #lex :{asker} yes, go\r\n".encode())
+        self.assertTrue(wait_for(lambda: "needs" not in self.lc("who", "lex", sender="t-script").stdout))
+        c.close()
+
     def wire(self, act):
         c = socket.create_connection(("127.0.0.1", self.port))
         c.sendall(f"NICK w{uuid.uuid4().hex[:6]}\r\nUSER w 0 * :w\r\nJOIN #general\r\n".encode())
