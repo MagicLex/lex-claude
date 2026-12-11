@@ -65,7 +65,11 @@ GONE_S = 600
 HOOK_FLOOR_S = 60
 HOOK_LINES = 40
 HOOK_CHARS = 300
+CONTEXT_LINES = 3  # the lines before a talk line that go with it, each cut at CONTEXT_CHARS
+CONTEXT_CHARS = 200
+CONTEXT_S = 900
 PIECE = 380
+MORE = "\u2060"  # word joiner, zero width: opens every piece of a message after its first
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._~+/-]{20,}"
@@ -267,6 +271,17 @@ def lines(chan, after=0):
         return
 
 
+def before(chan, ts=None):
+    """The lines said in a channel in the CONTEXT_S before ts (now when None), oldest first, mirrors and ring records left out."""
+    end = ts or time.time_ns() + 1
+    return [r for r in lines(chan, end - CONTEXT_S * 10**9) if r[0] < end and not r[3]]
+
+
+def short(text, n=CONTEXT_CHARS):
+    text = " ".join(text.split())
+    return text[:n] + ("…" if len(text) > n else "")
+
+
 def mentions(text, nick, role="", topics=()):
     """Whether a line is addressed to a lane: by its nick, by its role (@lead, @leads, @memory) or by a
     topic it has a status on (@dev0)."""
@@ -374,7 +389,7 @@ class Bridge:
             "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
         data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
                     "subs": self.subs.get(k, SUBS)} for k, c in self.clients.items()}
-        self.write("nicks.json", {**data, "_verbs": sorted(self.verbs), "_who": self.who()})
+        self.write("nicks.json", {**data, "_verbs": sorted(self.verbs), "_who": self.who(), "_owner": OWNER})
 
     def who(self, topic="", but=""):
         """One line per topic: who uses it and who waits for it."""
@@ -511,6 +526,17 @@ class Bridge:
         text = record(chan, nick, text)
         everyone = nick == OWNER and "@all" in text
         if nick == OWNER:
+            # The owner's line is shown at each lane's next step, not at its next minute.
+            old = time.time() - HOOK_FLOOR_S - 1
+            for f in glob.glob(os.path.join(STATE, "seen", "*")):
+                os.utime(f, (old, old))
+            lanes = [c for c in self.clients.values() if c.cwd]
+            if not everyone and not any(mentions(text, c.nick, c.role, self.state.get(c.key, {})) for c in lanes):
+                # It names nobody: it answers the lane that spoke before it.
+                said = [r for r in before(chan) if r[1] != OWNER]
+                for c in lanes:
+                    if said and c.nick == said[-1][1] and c.status == "idle":
+                        asyncio.ensure_future(self.wake(c, chan, nick, text))
             # The owner's line that names a lane on hold for them is the answer: the hold ends.
             for key, topics in list(self.state.items()):
                 c = self.clients.get(key)
@@ -529,9 +555,12 @@ class Bridge:
         if c.role == "gate":
             return
         print(f"wake {c.nick}: {chan} {nick}", flush=True)
+        said = [r for r in before(chan) if r[2] != text][-CONTEXT_LINES:]
+        earlier = "".join(f"\n{time.strftime('%H:%M', time.localtime(ts / 1e9))} {who}: {short(row)}" for ts, who, row, _ in said)
+        earlier = f"\n\nThe lines before it in {chan}:{earlier}" if earlier else ""
         env = {**os.environ, "LC_ROOM_FROM": nick, "LC_ROOM_NOLOG": "1"}
         p = await asyncio.create_subprocess_exec(
-            "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", f"{chan} {nick}: {text}",
+            "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", f"{chan} {nick}: {text}{earlier}",
             cwd=c.cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         await p.wait()
 
@@ -590,13 +619,13 @@ class Bridge:
                 for target in mirrors:
                     self.logger.join(target)
                 # An IRC line is 512 bytes and holds no line break: a message goes out line by line, a long
-                # line in pieces cut at a space. Every piece after the first opens with "… ", which
-                # lc irc client shows as the same message. The log holds the message whole.
+                # line in pieces cut at a space. Every piece after the first opens with MORE, which no client
+                # shows and lc irc client reads to give the piece no header. The log holds the message whole.
                 pieces = [p for row in text.split("\n") for p in (textwrap.wrap(row, PIECE, break_long_words=True, break_on_hyphens=False) or [""])]
                 pills = self.pills(c)
                 for target in [home, *mirrors]:
                     for n, piece in enumerate(pieces):
-                        c.send(f"PRIVMSG {target} :{pills + paint(piece) if n == 0 else '… ' + paint(piece)}")
+                        c.send(f"PRIVMSG {target} :{pills + paint(piece) if n == 0 else MORE + paint(piece)}")
                 for target in mirrors:
                     record(target, c.nick, text, "m")
                 if ring:
@@ -757,22 +786,40 @@ def cmd_hook(args):
         seen = time.time_ns() - 3 * 3600 * 10**9
     subs, topics = set(mine.get("subs", SUBS)), set(mine.get("topics", []))
     views = set(VIEWS) | {"#general", "#room"}
-    rows = []
+    owner = every.get("_owner", OWNER)
+    lanes = [v for k, v in every.items() if not k.startswith("_")]
+    rows, extra = [], {}
     for chan in sorted(set(mine["chans"]) | views):
-        for ts, nick, text, flag in lines(chan, seen):
-            # Its own lines, the record of a ring (its lanes got the ring) and mirrors are left out.
-            if nick == mine["nick"] or flag:
+        said = [r for r in lines(chan, seen - CONTEXT_S * 10**9) if not r[3]]
+        for i, (ts, nick, text, _) in enumerate(said):
+            # Its own lines are left out; so are the record of a ring (its lanes got the ring) and mirrors.
+            if ts <= seen or nick == mine["nick"]:
                 continue
             verb, topic = parse(text, every.get("_verbs", list(VERBS)))
-            if mentions(text, mine["nick"], mine.get("role", ""), topics) or "@all" in text:
-                rows.append((ts, chan, nick, text))
+            earlier = [r for r in said[:i] if r[1] != owner]
+            answers_me = (nick == owner and "@all" not in text and earlier and earlier[-1][1] == mine["nick"]
+                          and not any(mentions(text, v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes))
+            if mentions(text, mine["nick"], mine.get("role", ""), topics) or "@all" in text or answers_me:
+                rows.append((ts, chan, nick, text + (f" [{owner} names nobody: this answers your line before it]" if answers_me else "")))
             elif verb:
                 # A verb line is shown to the lanes subscribed to its verb or topic, or with a status on its topic.
                 if verb in subs or topic in subs or topic in topics:
                     rows.append((ts, chan, nick, text))
+                continue
             elif not first and chan not in views - {"#general"}:
                 # Talk: #general, and the channels this lane joined (a lead's, a topic's).
                 rows.append((ts, chan, nick, text))
+            else:
+                continue
+            if verb:
+                continue
+            # Talk comes with the verb lines said just before it that this lane was not shown, so it can be followed.
+            for r in said[max(0, i - CONTEXT_LINES):i]:
+                v, t = parse(r[2], every.get("_verbs", list(VERBS)))
+                if r[1] != mine["nick"] and v and not (v in subs or t in subs or t in topics) and not mentions(r[2], mine["nick"], mine.get("role", ""), topics):
+                    extra[(r[0], chan)] = (r[0], chan, r[1], short(r[2]) + " [earlier line, for context]")
+    shown = {(r[0], r[1]) for r in rows}
+    rows += [r for key, r in extra.items() if key not in shown]
     rows.sort()
     try:
         with open(seen_path, "w") as f:
@@ -846,8 +893,10 @@ CLIENT = [
     "/bar add spacer window bottom 1 0 spacer_blank",
     "/bar set spacer priority 400",
     # A line that names the owner gets a yellow bar before its header and its text, and "for you" in the header.
-    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*/${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}/prefix /^….?//message"',
-    '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^… " '
+    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*/${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}/prefix"',
+    "/set weechat.color.chat_highlight default",
+    "/set weechat.color.chat_highlight_bg default",
+    '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^\u2060" '
     # The pills "[[a|b]] " that open a line: kept apart in tg_message_nocolor as coloured blocks, cut from the message.
     '"/^([^[]|\\[[^[]).*$//tg_message_nocolor /^\\[\\[([^]]*)\\]\\].*$/${{re:1}}/tg_message_nocolor '
     '/\\|/${{esc:\\x20}}${{color:reset}}${{esc:\\x20}}${{color:black,cyan}}${{esc:\\x20}}/tg_message_nocolor '

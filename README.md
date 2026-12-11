@@ -248,8 +248,8 @@ It writes these settings into weechat's command pipe:
 ```
 
 The filters hide joins, quits and channel details. The two triggers lay a message out as
-a blank line, the name and time on a line, then the text at full width; a long line arrives in
-pieces that open with `… ` and get no header. The highlight line stops a path under the home
+a blank line, the name and time on a line, then the text at full width; a message of several lines, or a long line, arrives in
+pieces that open with a zero-width mark and get no header of their own. The highlight line stops a path under the home
 directory from counting as a mention of the nick. In `#gate`, `gate` says each verdict as
 `→ LANE: ID: PASS.` with the verdict word coloured.
 

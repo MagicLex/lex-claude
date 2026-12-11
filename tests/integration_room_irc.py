@@ -207,7 +207,7 @@ class Room(unittest.TestCase):
         self.assertIn("#work", r.stdout)
         self.assertIn("Taking: the sidebar bug", r.stdout)
         self.assertNotIn("bookkeeping", r.stdout)
-        self.assertNotIn("Using: hopsabl2", r.stdout)
+        self.assertIn("Using: hopsabl2 the test user, filming [earlier line, for context]", r.stdout)
 
     def test_7_only_a_named_idle_lane_is_woken_never_the_gate(self):
         idle, gate, busy = f"t{TAG}-idle", f"t{TAG}-gate", self.names[2]
@@ -242,7 +242,7 @@ class Room(unittest.TestCase):
             got += c.recv(65536)
         said = [l.split(" :", 1)[1] for l in got.decode().splitlines() if " PRIVMSG #general :" in l and "t-long" in l]
         self.assertTrue(all(len(l) < 420 for l in said))
-        self.assertTrue(all(l.startswith("… ") for l in said[1:]))
+        self.assertTrue(all(l.startswith("\u2060") for l in said[1:]))
         self.assertTrue(all(l.endswith("word") for l in said))
         c.close()
 
@@ -347,11 +347,29 @@ class Room(unittest.TestCase):
         got = self.wire(lambda: self.lc("say", "#general", "Need: someone on three items. (1) the first. (2) the **second**. (3) the third.", sender="t-list"))
         said = [l.split(" :", 1)[1] for l in got.splitlines() if "t-list!" in l and " PRIVMSG " in l]
         self.assertEqual(len(said), 4)
-        self.assertTrue(said[1].startswith("… (1) the first."))
+        self.assertTrue(said[1].startswith("\u2060(1) the first."))
         self.assertIn("\x02second\x02", said[2])
         self.assertIn("\tt-list\tNeed: someone on three items.\\n(1) the first.\\n(2) the **second**.\\n(3) the third.\n", self.log())
         self.assertEqual(self.lc("say", "#general", "two lines\n- a bullet", sender="t-list").returncode, 0)
         self.assertIn("t-list: two lines\n    - a bullet", self.lc("read").stdout)
+
+    def test_9h_talk_comes_with_the_lines_before_it_and_the_owner_is_read_at_once(self):
+        a, b, reader = self.names[0] if self.names[0] in self.sids else self.names[1], self.names[3], self.names[5]
+        self.lc("hook", self.sids[reader])
+        os.utime(os.path.join(self.state, "seen", self.sids[reader]), (time.time() - 61, time.time() - 61))
+        self.lc("hook", self.sids[reader])
+        self.say_as(b, "Using: dev6 a build that yields to the 32 GB one; say so and I hold")
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(b"NICK Lex\r\nUSER lex 0 * :Lex\r\nJOIN #general\r\nPRIVMSG #general :wdym say so\r\n")
+        self.assertTrue(wait_for(lambda: "\tLex\twdym say so\n" in self.log()))
+        time.sleep(0.5)
+        # Inside the minute: the owner's line is shown all the same, with the line it follows.
+        got = self.lc("hook", self.sids[reader]).stdout
+        self.assertIn("Lex: wdym say so", got)
+        self.assertIn("say so and I hold [earlier line, for context]", got)
+        os.utime(os.path.join(self.state, "seen", self.sids[b]), (time.time() - 61, time.time() - 61))
+        self.assertIn("this answers your line before it", self.lc("hook", self.sids[b]).stdout)
+        c.close()
 
     def wire(self, act):
         c = socket.create_connection(("127.0.0.1", self.port))
