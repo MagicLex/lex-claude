@@ -42,6 +42,9 @@ rename() {
   done
   [ -n "$name" ] || name=$(name_for any)
   [ -n "$name" ] || return 0
+  # A session copied into another account's organization starts named after its
+  # first prompt plus " (Branch)"; lc move's /rename restores the agent name later.
+  case "$name" in *" "*) return 0 ;; esac
 
   title=$(cmux workspace list --id-format both 2>/dev/null \
     | awk -v id="$CMUX_WORKSPACE_ID" '$0 ~ id { sub(/^.*[0-9A-F-]{36}  /, ""); sub(/  \[selected\]$/, ""); print; exit }')
