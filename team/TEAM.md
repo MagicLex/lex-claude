@@ -32,7 +32,7 @@ A message that does one of these opens with its call, followed by its subject on
 | Call | Use |
 |---|---|
 | `Heard: <order restated>` | Acknowledges every owner order and every request from another session, restated in one line, before acting. A wrong restatement is corrected at once. |
-| `Using: <resource> <intent>` | Before work on a shared resource, claimed or light. Sent to every live session; no answer awaited. |
+| `Using: <resource> <intent>` | Before work on a shared resource, claimed or light. Said in the room (`lc say`), which every lane reads; no answer awaited. |
 | `Taking: <work>` | The lane takes a piece of work. |
 | `Filed: <request id>` | A gate request is filed. |
 | `Landed: <sha> <work>` | Work is on main. |
@@ -42,7 +42,7 @@ A message that does one of these opens with its call, followed by its subject on
 
 ## Talking
 
-- Sessions talk with `SendMessage`; `ListAgents` finds them (names change on handoff). A lane tells the session their work touches directly, not only their lead or the memory lane.
+- The room (`lc say`, read back with `lc irc read`) carries what every lane should see: `Using:`, `Taking:`, `Landed:`, `Need:` and talk. A lane reads the room's lines in their context and answers there. Two sessions talk with `SendMessage`; `ListAgents` finds them (names change on handoff). With the room down, a room line goes to every live session by `SendMessage`. A lane tells the session their work touches directly, not only their lead or the memory lane.
 - A lane waiting on another session's turn asks once with `notify_when_idle: true` and waits for the notice; they never poll or send "done?". The notice only means a turn ended: the waiter reads the real state (`git cherry`, the claim, the verdict) and subscribes again only once that session is busy. A subscription expires after 12 h without a notice; the waiter reads the state then too.
 - A rejected or interrupted tool call is no pause: the permission layer's fixed wording does not show that the owner denied it. A cancel the room guard names as a delivery's (its "Room guard:" line on the room message): the lane reads the state the cancelled command left, then finishes or undoes it. Any other rejected call the lane does not retry or hand to another session, and goes on with their other work. A lane that thinks they are paused asks the owner once and takes open work until the owner answers.
 - An owner line one session relays to another is handover context, attributed to the relaying session. It becomes a standing rule only when the owner asks for it.
@@ -71,8 +71,8 @@ The gate reviews every change. The mode only decides whether the review comes be
 
 ## Claims
 
-- Shared resources have one holder at a time. The repo lists them in `.claude/team.json`. `lc claim take <resource> "<intent>"` before work on one, from any directory of the repo, then `Using:` to every live session. A claim already held wins: `take --wait [minutes]` waits for it. `lc claim status` shows every claim.
-- A light run (a test, probe objects, no deploy, restart or config change) takes no claim: only the `Using:` line.
+- Shared resources have one holder at a time. The repo lists them in `.claude/team.json`. `lc claim take <resource> "<intent>"` before work on one, from any directory of the repo: it says the `Using:` line in the room itself. A claim already held wins: `take --wait [minutes]` waits for it. `lc claim status` shows every claim.
+- A light run (a test, probe objects, no deploy, restart or config change) takes no claim: only the `Using:` line, said with `lc say`.
 - The holder releases with `lc claim release <resource>` once their checks pass or their rollback is done. On a handoff they keep the claim and name the resource and their session id in the brief; the successor takes it with `--over <session id>` once the predecessor has exited, after checking the resource's real state. After an account move, the holder runs their take again at once.
 - A claim whose holder process is gone is stale and blocks everyone until a takeover. It is checked with the lane holding it and the resource's real state first.
 - Destructive operations take an explicit list, printed and dry-run with the same command first, a dump of what they remove kept as the rollback, under the claim, through the codebase's own client call or a gate-passed statement. Cleanup on the laptop (worktrees, build output, caches) needs no gate and no claim: remove by exact path, never a dirty worktree or one a live lane uses; keep every branch ref, give a detached HEAD a `keep/<worktree>` branch first, and run no gc or prune.

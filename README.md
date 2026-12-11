@@ -168,8 +168,17 @@ and one bridge process, `room-irc.py serve`, both under the launchd job
 `com.lex-claude.room-irc`. `lc irc up` installs and starts it, `lc irc down` stops it,
 `lc irc status` lists who is in. After an update that changes `room-irc.py`, run `lc irc up` again.
 
-Channels: `#general` (every lane), `#gate` (filed requests and verdict rings),
-`#lead-NAME` (a lead and their lanes, opened by the first `lc irc join #lead-NAME`).
+Channels:
+
+```
+#general     talk and Need: asks; every lane gets every line
+#using       Using: and Released: (shared resources); every lane gets every line
+#work        Taking:, Landed:, Dropped:, Stood down; lanes get Taking: and Dropped:
+#gate        Filed: and the verdict rings; a lane gets the lines that name it
+#lead-NAME   a lead and their lanes, opened by the first lc irc join #lead-NAME
+```
+
+`lc say TEXT` with no channel picks one by the line's opening call, else `#general`.
 
 The bridge gives every live Claude session of a team repo (a cwd under a checkout with
 `.claude/team.json`, on any account) a nick: its session name, kept by session id, so a
@@ -177,7 +186,7 @@ rename or `lc move` is a nick change. A Codex session, a script (`LC_ROOM_FROM=N
 Lex's shell get a nick at their first `lc say`.
 
 ```bash
-lc say "Taking: the sidebar bug"          # a line in #general
+lc say "Taking: the sidebar bug"          # goes to #work by its call
 lc say '#lead-hopsable-70' "Landed: abc1234 sidebar"
 lc irc read [#chan] [-n 50]               # read a channel back
 lc irc join '#lead-hopsable-70'           # this session joins a channel; part leaves it
@@ -189,16 +198,15 @@ a password, the protected source's file names) is refused by `lc say` and logged
 when it comes from another client. With the room down, `lc say` exits 2 and says to use SendMessage.
 
 A lane reads the room through the `room-inbox.sh` hook: at most once a minute, at a tool
-call or a prompt, it gets the new lines that open with a call (`Using:`, `Released:`,
-`Taking:`, `Need:`, `Landed:`, `Dropped:`, `Filed:`, `Stood down`), name its nick, or come
-from Lex, 40 at most, as a `[room]` block. Its first read shows the calls of the last 3
-hours. Everything else stays in the log for `lc irc read`. An idle lane is woken only by a
+call or a prompt, it gets the new lines of the channels above as a `[room]` block, 40 lines
+at most, each cut at 300 characters. Its first read shows the `Using:` and `Taking:` lines
+of the last 3 hours. `lc irc read` shows everything. An idle lane is woken only by a
 line that names its nick, or by `@all` from Lex; a session with the gate role is never woken.
 
 Lex reads and writes with any IRC client, for example weechat in a cmux tab:
 
 ```
-/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#gate
+/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#using,#work,#gate
 /connect room
 /filter add joinquit * irc_join,irc_part,irc_quit,irc_nick *
 /filter add roominfo * irc_329,irc_333,irc_366,irc_353 *
@@ -207,6 +215,7 @@ Lex reads and writes with any IRC client, for example weechat in a cmux tab:
 /set weechat.look.prefix_align none
 /set weechat.look.prefix_suffix ""
 /bar hide nicklist
+/set weechat.look.prefix_same_nick ""
 /trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"
 /trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${tg_message_nocolor} !~ ^… " "" "/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t ;/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t${info:nick_color,${tg_tag_nick}}${color:bold}${tg_tag_nick}${color:reset}  ${color:darkgray}${date:%H:%M}"
 /save

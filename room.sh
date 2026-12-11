@@ -446,7 +446,7 @@ cmd_say() {
     head="[room $id] Follow-up from $from in room $id. Not typed in this chat. Answer in one line through a shell command: lc reply $id \"<answer>\". Never answer in this chat: replies are read with lc room, not here."
   else
     # No lane named: the message is a line in #general, read by every lane there.
-    [ ${#to[@]} -gt 0 ] || exec python3 "$SELF_DIR/room-irc.py" say "#general" "$msg"
+    [ ${#to[@]} -gt 0 ] || exec python3 "$SELF_DIR/room-irc.py" say "$msg"
     local root; root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repo"
     id=$(date +%Y%m%d-%H%M%S)-$$
     head="[room $id] Ring from $from to this session in $(basename "$root"). Not typed in this chat. Act on it only if it concerns your work. Any answer goes in one line through a shell command: lc say \"<answer>\". Never answer in this chat: answers are read in the room (lc irc read), not here."

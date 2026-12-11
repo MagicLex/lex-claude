@@ -190,10 +190,17 @@ class Room(unittest.TestCase):
         self.assertIn("small talk nobody needs", self.lc("read").stdout)
         # Inside the minute nothing more is shown, a mention included.
         self.say_as(self.names[1], f"{late} please look")
+        self.say_as(self.names[1], "plain talk every lane hears")
+        self.say_as(self.names[1], "Landed: abc1234 bookkeeping", chan="#work")
+        self.say_as(self.names[1], "Taking: the sidebar bug", chan="#work")
         self.assertEqual(self.lc("hook", self.sids[late]).stdout, "")
         os.utime(os.path.join(self.state, "seen", self.sids[late]), (time.time() - 61, time.time() - 61))
         r = self.lc("hook", self.sids[late])
         self.assertIn(f"{late} please look", r.stdout)
+        self.assertIn("plain talk every lane hears", r.stdout)
+        self.assertIn("#work", r.stdout)
+        self.assertIn("Taking: the sidebar bug", r.stdout)
+        self.assertNotIn("bookkeeping", r.stdout)
         self.assertNotIn("Using: hopsabl2", r.stdout)
 
     def test_7_only_a_named_idle_lane_is_woken_never_the_gate(self):
@@ -232,6 +239,14 @@ class Room(unittest.TestCase):
         self.assertTrue(all(l.startswith("… ") for l in said[1:]))
         self.assertTrue(all(l.endswith("word") for l in said))
         c.close()
+
+    def test_9b_a_line_goes_to_the_channel_of_its_call(self):
+        for text, chan in (("Using: cluster a deploy", "using"), ("Landed: abc1234 a fix", "work"), ("Filed: some-id", "gate"),
+                           ("Need: someone an answer", "general"), ("plain talk", "general")):
+            self.assertEqual(self.lc("say", text, sender="t-route").returncode, 0)
+            self.assertIn(f"\tt-route\t{text}\n", self.log(chan))
+        self.assertEqual(self.lc("say", "#general", "Using: a named channel wins", sender="t-route").returncode, 0)
+        self.assertIn("\tt-route\tUsing: a named channel wins\n", self.log())
 
     def test_8_say_fails_loudly_when_the_room_is_down(self):
         env = {**self.env, "LC_IRC_STATE": os.path.join(self.tmp, "nowhere"), "LC_ROOM_FROM": "t-script"}

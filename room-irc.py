@@ -2,14 +2,16 @@
 """The lanes' room: a local IRC server (ngircd) and the bridge that puts every session in it.
 
   room-irc.py serve                    launchd runs this: starts ngircd, holds one nick per live session
-  room-irc.py say [#chan] TEXT         post as the session this runs under (default #general)
+  room-irc.py say [#chan] TEXT         post as the session this runs under (channel by the opening call, else #general)
   room-irc.py ring [#chan] TEXT        the record of a ring room.sh delivered: logged, wakes nobody
   room-irc.py read [#chan] [-n N]      the last N lines of a channel (default #general, 50)
   room-irc.py join|part #chan          this session joins or leaves a channel
   room-irc.py hook SESSION_ID          new lines for a lane, for room-inbox.sh's additionalContext
   room-irc.py up|down|status           install and start, or stop, the launchd job
 
-Channels: #general (every lane), #gate (gate queue and verdicts), #lead-<name> (a lead's lanes).
+Channels: #general (talk and asks), #using (shared resources), #work (taken, landed, dropped),
+#gate (filed requests and verdicts), #lead-<name> (a lead's lanes). lc say with no channel
+picks one by the line's opening call (ROUTE), else #general.
 The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
 
 The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
@@ -19,8 +21,8 @@ scripts and Lex's shell get a nick at their first say. State in ~/.claude/lex-cl
   nicks.json      session id -> nick, name and channels, for the hook
   seen/<sid>      the last line a lane's hook showed
 
-A lane's hook shows only lines that open with a call (Using:, Need:, ...), name its nick, or
-come from Lex. An idle lane is woken (lc room --to) only by a line that names its nick, or by
+A lane's hook shows it every line of #general, #using and its lead channels, the Taking: and
+Dropped: lines of #work, and any line that names its nick. An idle lane is woken (lc room --to) only by a line that names its nick, or by
 Lex's @all; the gate is never woken from here (team/TEAM.md, Gate queue).
 """
 
@@ -51,7 +53,6 @@ HOOK_FLOOR_S = 60
 HOOK_LINES = 40
 HOOK_CHARS = 300
 PIECE = 380
-CALLS = ("Using:", "Released:", "Taking:", "Need:", "Landed:", "Dropped:", "Filed:", "Stood down")
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._~+/-]{20,}"
@@ -62,9 +63,16 @@ VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
 VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
-    "#general": "Lanes' calls. Using/Released: a shared resource. Taking: work. Landed: on main. Need: an ask. Name a lane to wake them, @all for all.",
+    "#general": "Talk and asks. Every lane reads every line here. Need: <lane> wakes that lane, @all wakes every lane.",
+    "#using": "Shared resources. Using: a lane works on it now. Released: free again. Every lane reads these.",
+    "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
 }
+# The channel a line goes to when lc say names none, by its opening call; any other line goes to #general.
+ROUTE = {"Using:": "#using", "Released:": "#using", "Taking:": "#work", "Landed:": "#work", "Dropped:": "#work", "Stood down": "#work", "Filed:": "#gate"}
+# What a lane's hook shows it besides the lines that name it: all of #general, #using and its lead
+# channels, and from #work the calls that stop two lanes doing one piece of work.
+WORK_SHOWN = ("Taking:", "Dropped:")
 CONF = """[Global]
 Name = room.local
 Info = lex-claude lanes
@@ -290,7 +298,7 @@ class Bridge:
             c = Client(self, key, name)
             await c.connect(sanitize(name))
             self.clients[key] = c
-            for chan in {"#general"} | self.joins.get(key, set()):
+            for chan in {"#general", "#using", "#work"} | self.joins.get(key, set()):
                 self.join(c, chan)
             self.save()
         elif name and name != c.name:
@@ -493,7 +501,7 @@ def chan_and_rest(args):
         if not chan_ok(chan):
             die(f"bad channel {args[0]}: # then a-z, 0-9, - or _")
         return chan, args[1:]
-    return "#general", args
+    return "", args
 
 
 def cmd_say(args, ring=False):
@@ -503,12 +511,14 @@ def cmd_say(args, ring=False):
         die("usage: lc say [#chan] TEXT")
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
+    chan = chan or next((c for word, c in ROUTE.items() if text.startswith(word)), "#general")
     out = call("ring" if ring else "say", chan, text)
     print(f"said in {chan} as {out['nick']}")
 
 
 def cmd_read(args):
     chan, rest = chan_and_rest(args)
+    chan = chan or "#general"
     n = int(rest[1]) if len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() else 50
     for ts, nick, text, _ in list(lines(chan))[-n:]:
         print(f"{time.strftime('%m-%d %H:%M', time.localtime(ts / 1e9))} {nick}: {text}")
@@ -532,7 +542,7 @@ def cmd_hook(args):
         return
     first = seen is None
     if first:
-        # A lane's first read: the calls of the last 3 hours, so it sees what is in use.
+        # A lane's first read: the Using: and Taking: lines of the last 3 hours, so it sees what is in use and taken.
         seen = time.time_ns() - 3 * 3600 * 10**9
     rows = []
     for chan in sorted(set(mine["chans"]) | {"#gate"}):
@@ -540,8 +550,8 @@ def cmd_hook(args):
             # The record of a ring: its lanes got the ring itself.
             if nick == mine["nick"] or ring:
                 continue
-            named = mentions(text, mine["nick"])
-            if named or (chan != "#gate" and (text.startswith(CALLS) or (nick == "Lex" and not first))):
+            shown = chan != "#gate" and (chan != "#work" or text.startswith(WORK_SHOWN))
+            if mentions(text, mine["nick"]) or (shown and not first) or (first and text.startswith(("Using:", "Taking:"))):
                 rows.append((ts, chan, nick, text))
     rows.sort()
     try:
