@@ -15,7 +15,7 @@ The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client o
 The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
 .claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex sessions,
 scripts and Lex's shell get a nick at their first say. State in ~/.claude/lex-claude/state/irc:
-  <channel>.log   "epoch ns<TAB>nick<TAB>text", newest LOG_MAX bytes
+  <channel>.log   "epoch ns<TAB>nick<TAB>text", newest LOG_MAX bytes; "r" after the time marks a ring's record
   nicks.json      session id -> nick, name and channels, for the hook
   seen/<sid>      the last line a lane's hook showed
 
@@ -48,14 +48,21 @@ SCAN_S = 5
 GONE_S = 600
 HOOK_FLOOR_S = 60
 HOOK_LINES = 40
+HOOK_CHARS = 300
 CALLS = ("Using:", "Released:", "Taking:", "Need:", "Landed:", "Dropped:", "Filed:", "Stood down")
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._~+/-]{20,}"
     r"|(?i:password|passwd|secret|api[_-]?key|token)\s*[=:]\s*\S{8,}|subscription[\w.-]*\.tsx?"
 )
+# Colours for IRC clients only (mIRC codes); the logs and the hook keep plain text.
 VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
-VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}  # mIRC colours: green, orange, red
+VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
+CALL_COLOR = {"Using:": "08", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
+TOPICS = {
+    "#general": "What the lanes are doing. Using:/Released: a shared resource, Taking: work, Landed: on main, Need: an ask to a lane, Stood down: finished. Name a lane to wake them, @all for every lane.",
+    "#gate": "The review queue. Filed: <id> = a lane asks for a review. gate: -> <lane>: <id>: PASS, FIX or REJECT = the verdict, sent to that lane.",
+}
 CONF = """[Global]
 Name = room.local
 Info = lex-claude lanes
@@ -146,13 +153,23 @@ def is_gate(sid, cwd):
     return False
 
 
-def record(chan, nick, text):
-    """Append one line to the channel log; a line that looks like a secret is logged as refused."""
+def paint(text):
+    """The line as IRC clients show it: its opening call word bold and coloured, a verdict word coloured."""
+    for call, colour in CALL_COLOR.items():
+        if text.startswith(call):
+            text = f"\x02\x03{colour}{call}\x03\x02{text[len(call):]}"
+            break
+    return VERDICT.sub(lambda m: f"\x02\x03{VERDICT_COLOR[m.group()]}{m.group()}\x03\x02", text)
+
+
+def record(chan, nick, text, ring=False):
+    """Append one line to the channel log; a line that looks like a secret is logged as refused.
+    The record of a ring (room.sh) has "r" after its time, so the hook can leave it out."""
     if SECRET.search(text):
         text = "[refused: the line looked like a secret]"
     path = log_path(chan)
     with open(path, "a") as f:
-        f.write(f"{time.time_ns()}\t{nick}\t{text}\n")
+        f.write(f"{time.time_ns()}{'r' if ring else ''}\t{nick}\t{text}\n")
     if os.path.getsize(path) > LOG_MAX:
         with open(path, "rb") as f:
             f.seek(-LOG_MAX // 2, 2)
@@ -168,8 +185,9 @@ def lines(chan, after=0):
         with open(log_path(chan)) as f:
             for row in f:
                 p = row.rstrip("\n").split("\t", 2)
-                if len(p) == 3 and p[0].isdigit() and int(p[0]) > after:
-                    yield int(p[0]), p[1], p[2]
+                ts = p[0].rstrip("r")
+                if len(p) == 3 and ts.isdigit() and int(ts) > after:
+                    yield int(ts), p[1], p[2], p[0].endswith("r")
     except OSError:
         return
 
@@ -357,14 +375,15 @@ class Bridge:
             if req["op"] in ("say", "ring"):
                 self.join(c, chan)
                 # A ring's record is only logged: room.sh already delivered the ring, so it wakes nobody.
-                keep = record if req["op"] == "ring" else self.said
+                ring = req["op"] == "ring"
                 for part in req["text"].splitlines():
                     for i in range(0, len(part), 380):
                         piece = part[i:i + 380]
-                        # A verdict word is coloured for IRC clients only; the log keeps plain text.
-                        shown = VERDICT.sub(lambda m: f"\x03{VERDICT_COLOR[m.group()]}{m.group()}\x03", piece) if req["op"] == "ring" else piece
-                        c.send(f"PRIVMSG {chan} :{shown}")
-                        keep(chan, c.nick, piece)
+                        c.send(f"PRIVMSG {chan} :{paint(piece)}")
+                        if ring:
+                            record(chan, c.nick, piece, True)
+                        else:
+                            self.said(chan, c.nick, piece)
             elif req["op"] == "join":
                 self.join(c, chan)
             elif req["op"] == "part":
@@ -390,8 +409,9 @@ class Bridge:
                 await asyncio.sleep(0.2)
         else:
             die(f"ngircd did not answer on 127.0.0.1:{PORT}")
-        for chan in ("#general", "#gate"):
+        for chan, topic in TOPICS.items():
             self.logger.join(chan)
+            self.logger.send(f"TOPIC {chan} :{topic}")
         if os.path.exists(SOCK):
             os.remove(SOCK)
         await asyncio.start_unix_server(self.handle, SOCK)
@@ -486,7 +506,7 @@ def cmd_say(args, ring=False):
 def cmd_read(args):
     chan, rest = chan_and_rest(args)
     n = int(rest[1]) if len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() else 50
-    for ts, nick, text in list(lines(chan))[-n:]:
+    for ts, nick, text, _ in list(lines(chan))[-n:]:
         print(f"{time.strftime('%m-%d %H:%M', time.localtime(ts / 1e9))} {nick}: {text}")
 
 
@@ -512,9 +532,9 @@ def cmd_hook(args):
         seen = time.time_ns() - 3 * 3600 * 10**9
     rows = []
     for chan in sorted(set(mine["chans"]) | {"#gate"}):
-        for ts, nick, text in lines(chan, seen):
-            # "→ lanes: text" is the record of a ring (room.sh): its lanes got the ring itself.
-            if nick == mine["nick"] or text.startswith("→ "):
+        for ts, nick, text, ring in lines(chan, seen):
+            # The record of a ring: its lanes got the ring itself.
+            if nick == mine["nick"] or ring:
                 continue
             named = mentions(text, mine["nick"])
             if named or (chan != "#gate" and (text.startswith(CALLS) or (nick == "Lex" and not first))):
@@ -529,7 +549,9 @@ def cmd_hook(args):
         return
     head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Read back: lc irc read [#chan]."
     more = f"\n({len(rows) - HOOK_LINES} older lines not shown: lc irc read)" if len(rows) > HOOK_LINES else ""
-    body = "\n".join(f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text}" for ts, chan, nick, text in rows[-HOOK_LINES:])
+    body = "\n".join(
+        f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}"
+        for ts, chan, nick, text in rows[-HOOK_LINES:])
     print(f"{head}\n{body}{more}")
 
 

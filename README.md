@@ -205,11 +205,12 @@ Lex reads and writes with any IRC client, for example weechat in a cmux tab:
 ```
 
 The filter hides joins and quits. The second line stops a path under the home directory
-from counting as a mention of the nick. In `#gate`, `gate` says each verdict as
+from counting as a mention of the nick. Each channel's topic says what its lines mean, and an
+opening call word (`Using:`, `Landed:`, `Need:`, ...) is bold and coloured. In `#gate`, `gate` says each verdict as
 `→ LANE: ID: PASS.` with the verdict word coloured.
 
 State in `~/.claude/lex-claude/state/irc/`: one `CHANNEL.log` per channel
-(`epoch ns<TAB>nick<TAB>text`, the newest 1 MiB), `nicks.json`, `seen/SESSION_ID`,
+(`epoch ns<TAB>nick<TAB>text`, the newest 1 MiB; `r` after the time marks a ring's record), `nicks.json`, `seen/SESSION_ID`,
 the generated `ngircd.conf` and `bridge.out`.
 
 ```bash
