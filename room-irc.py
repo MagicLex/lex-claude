@@ -213,8 +213,21 @@ def parse(text, verbs):
     return verb, topic
 
 
+def layout(text):
+    """A message's lines. A list written on one line, "(1) a (2) b" or "1. a 2. b", gets a line per item."""
+    text = "\n".join(row.rstrip() for row in text.strip().splitlines())
+    for mark in (r"\((\d)\) ", r"(\d)\. (?=[A-Z])"):
+        found = [m.group(1) for m in re.finditer(r"(?<!\S)" + mark, text)]
+        if found[:2] == ["1", "2"]:
+            text = re.sub(r"[ \t]+(?=" + mark + ")", "\n", text)
+    return text
+
+
 def paint(text):
-    """The line as IRC clients show it: its opening call word bold and coloured, a verdict word coloured."""
+    """The line as IRC clients show it: its opening call word bold and coloured, a verdict word coloured,
+    **bold** bold and `code` coloured."""
+    text = re.sub(r"\*\*([^*]+)\*\*", "\x02\\1\x02", text)
+    text = re.sub(r"`([^`]+)`", "\x0311\\1\x03", text)
     for call, colour in CALL_COLOR.items():
         if text.startswith(call):
             text = f"\x02\x03{colour}{call}\x03\x02{text[len(call):]}"
@@ -230,7 +243,7 @@ def record(chan, nick, text, flag=""):
         text = "[refused: the line looked like a secret]"
     path = log_path(chan)
     with open(path, "a") as f:
-        f.write(f"{time.time_ns()}{flag}\t{nick}\t{text}\n")
+        f.write(f"{time.time_ns()}{flag}\t{nick}\t{text.replace(chr(10), '\\n')}\n")
     if os.path.getsize(path) > LOG_MAX:
         with open(path, "rb") as f:
             f.seek(-LOG_MAX // 2, 2)
@@ -248,7 +261,7 @@ def lines(chan, after=0):
                 p = row.rstrip("\n").split("\t", 2)
                 ts = p[0].rstrip("rm")
                 if len(p) == 3 and ts.isdigit() and int(ts) > after:
-                    yield int(ts), p[1], p[2], p[0][len(ts):]
+                    yield int(ts), p[1], p[2].replace("\\n", "\n"), p[0][len(ts):]
     except OSError:
         return
 
@@ -568,25 +581,27 @@ class Bridge:
             elif req["op"] in ("say", "ring"):
                 # A ring's record is only logged: room.sh already delivered the ring, so it wakes nobody.
                 ring = req["op"] == "ring"
-                for part in req["text"].splitlines():
-                    home, mirrors, note = (chan or "#general", [], "") if ring else self.place(c, chan, part)
-                    info = "\n".join(filter(None, [info, note]))
-                    self.join(c, home)
-                    for target in mirrors:
-                        self.logger.join(target)
-                    # An IRC line is 512 bytes: a long one goes out in pieces cut at a space, the later
-                    # ones opening with "… " (a client can show them as one message). The log holds it whole.
-                    pieces = textwrap.wrap(part, PIECE, break_long_words=True, break_on_hyphens=False) or [""]
-                    pills = self.pills(c)
-                    for target in [home, *mirrors]:
-                        for n, piece in enumerate(pieces):
-                            c.send(f"PRIVMSG {target} :{pills + paint(piece) if n == 0 else '… ' + piece}")
-                    for target in mirrors:
-                        record(target, c.nick, part, "m")
-                    if ring:
-                        record(home, c.nick, part, "r")
-                    else:
-                        self.said(home, c.nick, part)
+                # One message: its lines stay together, a list written on one line is broken into its items.
+                text = layout(req["text"])
+                home, mirrors, note = (chan or "#general", [], "") if ring else self.place(c, chan, text)
+                info = note
+                self.join(c, home)
+                for target in mirrors:
+                    self.logger.join(target)
+                # An IRC line is 512 bytes and holds no line break: a message goes out line by line, a long
+                # line in pieces cut at a space. Every piece after the first opens with "… ", which
+                # lc irc client shows as the same message. The log holds the message whole.
+                pieces = [p for row in text.split("\n") for p in (textwrap.wrap(row, PIECE, break_long_words=True, break_on_hyphens=False) or [""])]
+                pills = self.pills(c)
+                for target in [home, *mirrors]:
+                    for n, piece in enumerate(pieces):
+                        c.send(f"PRIVMSG {target} :{pills + paint(piece) if n == 0 else '… ' + paint(piece)}")
+                for target in mirrors:
+                    record(target, c.nick, text, "m")
+                if ring:
+                    record(home, c.nick, text, "r")
+                else:
+                    self.said(home, c.nick, text)
                 chan = home
             elif req["op"] == "join":
                 self.join(c, chan)
@@ -712,7 +727,7 @@ def cmd_read(args):
     chan = chan or "#general"
     n = int(rest[1]) if len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() else 50
     for ts, nick, text, _ in list(lines(chan))[-n:]:
-        print(f"{time.strftime('%m-%d %H:%M', time.localtime(ts / 1e9))} {nick}: {text}")
+        print(f"{time.strftime('%m-%d %H:%M', time.localtime(ts / 1e9))} {nick}: " + text.replace("\n", "\n    "))
 
 
 def cmd_hook(args):
@@ -830,7 +845,7 @@ CLIENT = [
     "/bar add spacer window bottom 1 0 spacer_blank",
     "/bar set spacer priority 400",
     # A line that names the owner gets a yellow bar before its header and its text, and "for you" in the header.
-    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*/${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}/prefix"',
+    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*/${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}/prefix /^….?//message"',
     '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^… " '
     # The pills "[[a|b]] " that open a line: kept apart in tg_message_nocolor as coloured blocks, cut from the message.
     '"/^([^[]|\\[[^[]).*$//tg_message_nocolor /^\\[\\[([^]]*)\\]\\].*$/${{re:1}}/tg_message_nocolor '
@@ -846,9 +861,33 @@ CLIENT = [
     "/mouse enable",
     "/key bindctxt mouse @chat(irc.room.*):button1 hsignal:room_go",
     '/trigger addreplace room_go hsignal room_go "${{_chat_line_tags}} =~ slack_hdr" "" "/exec -bg -nosh python3 {here}/room-irc.py go ${{_chat_word}}"',
+    # Tab completes @name, @leads and @all (the script lc irc client writes, AT_SCRIPT).
+    '/set weechat.completion.default_template "%(nicks)|%(irc_channels)|%(room_at)"',
+    '/set weechat.completion.nick_completer ""',
+    "/script load room_at.py",
     "/save",
     "/connect room",
 ]
+
+
+AT_SCRIPT = '''import weechat
+
+weechat.register("room_at", "lex-claude", "1", "MIT", "Tab completes @name in the lanes' room", "", "")
+
+
+def room_at(data, item, buffer, completion):
+    nicks = weechat.infolist_get("nicklist", buffer, "")
+    while weechat.infolist_next(nicks):
+        if weechat.infolist_string(nicks, "type") == "nick":
+            weechat.completion_list_add(completion, "@" + weechat.infolist_string(nicks, "name"), 0, weechat.WEECHAT_LIST_POS_SORT)
+    weechat.infolist_free(nicks)
+    for group in ("all", "leads", "memory"):
+        weechat.completion_list_add(completion, "@" + group, 0, weechat.WEECHAT_LIST_POS_SORT)
+    return weechat.WEECHAT_RC_OK
+
+
+weechat.hook_completion("room_at", "@names of the lanes' room", "room_at", "")
+'''
 
 
 def cmd_client():
@@ -856,6 +895,10 @@ def cmd_client():
     weechat = shutil.which("weechat")
     if not weechat:
         die("weechat missing: brew install weechat")
+    scripts = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "weechat", "python", "autoload")
+    os.makedirs(scripts, exist_ok=True)
+    with open(os.path.join(scripts, "room_at.py"), "w") as f:
+        f.write(AT_SCRIPT)
     if os.fork() == 0:
         pid = os.getppid()
         dirs = [os.path.join(os.environ["XDG_RUNTIME_DIR"], "weechat")] if os.environ.get("XDG_RUNTIME_DIR") else []

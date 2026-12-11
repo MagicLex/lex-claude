@@ -342,6 +342,16 @@ class Room(unittest.TestCase):
         self.assertTrue(wait_for(lambda: "needs" not in self.lc("who", "lex", sender="t-script").stdout))
         c.close()
 
+    def test_9g_a_message_keeps_its_lines_and_a_one_line_list_is_broken_up(self):
+        got = self.wire(lambda: self.lc("say", "#general", "Need: someone on three items. (1) the first. (2) the **second**. (3) the third.", sender="t-list"))
+        said = [l.split(" :", 1)[1] for l in got.splitlines() if "t-list!" in l and " PRIVMSG " in l]
+        self.assertEqual(len(said), 4)
+        self.assertTrue(said[1].startswith("… (1) the first."))
+        self.assertIn("\x02second\x02", said[2])
+        self.assertIn("\tt-list\tNeed: someone on three items.\\n(1) the first.\\n(2) the **second**.\\n(3) the third.\n", self.log())
+        self.assertEqual(self.lc("say", "#general", "two lines\n- a bullet", sender="t-list").returncode, 0)
+        self.assertIn("t-list: two lines\n    - a bullet", self.lc("read").stdout)
+
     def wire(self, act):
         c = socket.create_connection(("127.0.0.1", self.port))
         c.sendall(f"NICK w{uuid.uuid4().hex[:6]}\r\nUSER w 0 * :w\r\nJOIN #general\r\n".encode())

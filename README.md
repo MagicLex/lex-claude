@@ -168,7 +168,8 @@ and one bridge process, `room-irc.py serve`, both under the launchd job
 `com.lex-claude.room-irc`. `lc irc up` installs and starts it, `lc irc down` stops it,
 `lc irc status` lists who is in. After an update that changes `room-irc.py`, run `lc irc up` again.
 
-A line opens with a verb and the word after it is its topic: `Using: dev0 a build` is about
+A message can hold several lines (`lc say` keeps the line breaks) and `**bold**` and `` `code` ``; a list
+written on one line as `(1) a (2) b` is shown one item a line. A line opens with a verb and the word after it is its topic: `Using: dev0 a build` is about
 `dev0`. `Using:` and `Waiting:` give the speaker that status on the topic; `Released:` clears it
 and tells the lanes waiting for it (an idle one is woken). The speaker is told at once who else
 uses or waits for the topic.
