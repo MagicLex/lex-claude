@@ -554,8 +554,13 @@ def cmd_up():
 """)
     uid = os.getuid()
     launchctl("bootout", f"gui/{uid}/{LABEL}")
-    r = launchctl("bootstrap", f"gui/{uid}", PLIST)
-    if r.returncode:
+    # bootout returns before the old job is gone, and bootstrap fails (error 5) until it is.
+    for _ in range(50):
+        r = launchctl("bootstrap", f"gui/{uid}", PLIST)
+        if r.returncode == 0:
+            break
+        time.sleep(0.2)
+    else:
         die(f"launchctl bootstrap failed: {r.stderr.strip()}")
     for _ in range(50):
         if os.path.exists(SOCK):
