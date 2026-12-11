@@ -235,6 +235,8 @@ It writes these settings into weechat's command pipe:
 /set weechat.look.prefix_align none
 /set weechat.look.prefix_suffix ""
 /bar hide nicklist
+/bar add spacer window bottom 1 0 spacer_blank
+/bar set spacer priority 400
 /set weechat.look.prefix_same_nick ""
 /trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"
 /trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${tg_message_nocolor} !~ ^… " "" "/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t ;/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t${info:nick_color,${tg_tag_nick}}${color:bold}${tg_tag_nick}${color:reset}  ${color:darkgray}${date:%H:%M}"

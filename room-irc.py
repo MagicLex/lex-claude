@@ -787,6 +787,9 @@ CLIENT = [
     '/set weechat.look.prefix_same_nick ""',
     "/set weechat.look.buffer_notify_default message",
     "/bar hide nicklist",
+    # An empty row between the last message and the status bar.
+    "/bar add spacer window bottom 1 0 spacer_blank",
+    "/bar set spacer priority 400",
     '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"',
     '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^… " "" '
     '"/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape \\t ;/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape '
