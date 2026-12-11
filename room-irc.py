@@ -508,8 +508,8 @@ def cmd_hook(args):
     rows = []
     for chan in sorted(set(mine["chans"]) | {"#gate"}):
         for ts, nick, text in lines(chan, seen):
-            # "> lanes: text" is the record of a ring (room.sh): its lanes got the ring itself.
-            if nick == mine["nick"] or text.startswith("> "):
+            # "[ring] > lanes: text" is the record of a ring (room.sh): its lanes got the ring itself.
+            if nick == mine["nick"] or text.startswith("[ring] "):
                 continue
             named = mentions(text, mine["nick"])
             if named or (chan != "#gate" and (text.startswith(CALLS) or (nick == "Lex" and not first))):

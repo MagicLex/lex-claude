@@ -505,7 +505,7 @@ cmd_say() {
     # A ring's record is one line in the room: #gate for the leash's verdict and
     # queue rings, else #general. The bridge sets LC_ROOM_NOLOG for its own wakes.
     local chan="#general"; case "$msg" in gate:*) chan="#gate" ;; esac
-    [ -n "${LC_ROOM_NOLOG:-}" ] || [ "$sent" -eq 0 ] || LC_ROOM_FROM="$from" python3 "$SELF_DIR/room-irc.py" ring "$chan" "> $joined: $(printf '%s' "$msg" | tr '\n\t' '  ')" </dev/null >/dev/null \
+    [ -n "${LC_ROOM_NOLOG:-}" ] || [ "$sent" -eq 0 ] || LC_ROOM_FROM="$from" python3 "$SELF_DIR/room-irc.py" ring "$chan" "[ring] > $joined: $(printf '%s' "$msg" | tr '\n\t' '  ')" </dev/null >/dev/null \
       || echo "room: the ring was delivered, its line in $chan was not written" >&2
   elif [ -f "$ROOM_DIR/$id.sid" ]; then
     # Write renamed lanes and successors back, so the room shows who holds

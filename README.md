@@ -214,7 +214,7 @@ python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratc
 
 `lc room --to NAME [--to NAME]... MESSAGE` rings live sessions of the current repo: the
 message is pasted into each session's cmux surface under a `[room ID] Ring from SENDER`
-header and wakes an idle one. It prints `sent to NAME. N failed.` and leaves one line in
+header and wakes an idle one. It prints `sent to NAME. N failed.` and leaves one `[ring]` line in
 `#general`, or in `#gate` for a message that opens with `gate:`. The session answers with
 `lc say`. A Claude session is named by its session name, a Codex session by its cmux
 workspace title. SENDER is `LC_ROOM_FROM` when set, else the Claude or Codex lane the

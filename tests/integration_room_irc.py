@@ -205,9 +205,9 @@ class Room(unittest.TestCase):
         self.assertEqual(self.bridge_out().count("wake "), 1, self.bridge_out())
         # The record of a ring names the lane room.sh already rang: it is logged, wakes nobody again
         # and is left out of that lane's hook.
-        r = self.lc("ring", "#gate", f"> {idle}: gate: some-id: PASS", sender="t-leash")
+        r = self.lc("ring", "#gate", f"[ring] > {idle}: gate: some-id: PASS", sender="t-leash")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"\tt-leash\t> {idle}: gate: some-id: PASS\n", self.log("gate"))
+        self.assertIn(f"\tt-leash\t[ring] > {idle}: gate: some-id: PASS\n", self.log("gate"))
         self.say_as(self.names[1], f"Need: {idle} a second ask")
         self.assertTrue(wait_for(lambda: self.bridge_out().count("wake ") == 2))
         time.sleep(2)
