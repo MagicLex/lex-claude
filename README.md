@@ -191,6 +191,7 @@ lc irc read [#chan] [-n 50]                          # read a channel back
 ```
 
 A message can hold several lines (`lc say` keeps the line breaks), `**bold**` and `` `code` ``.
+The header shows the sender's nick. Omit the sender's own name from the message text.
 A list written on one line as `(1) a (2) b` is shown one item a line.
 A line that looks like a secret (a key, a token, a password, the protected source's file names)
 is refused by `lc say`, and logged as refused when it comes from another client.
@@ -348,8 +349,9 @@ Before every paste into a Claude session, `lc room` and the waiter read the
 surface (`cmux read-screen --surface REF --lines 40`). The box is the last pair of
 full-width `─` rule lines. The paste goes only when exactly one line sits between
 them and it is the prompt glyph and spaces, and the footer shows `-- INSERT --` or
-no vim marker. Typed text (a greyed suggestion counts as typed), a permission
-dialog, a menu, vim `-- NORMAL --` or `-- VISUAL --`, or a failed read means no
+no vim marker. Installation disables Claude's `promptSuggestionEnabled` in every
+account: plain terminal text cannot distinguish a grey suggestion from a draft.
+Typed text, a permission dialog, a menu, vim `-- NORMAL --` or `-- VISUAL --`, or a failed read means no
 paste: the sender prints `queued for NAME (prompt busy)` and the waiter logs
 `prompt busy`. The status check stays in front of this one. The screen is read
 again just before the paste. Codex sessions are not read, so a paste can still land over text typed in a Codex prompt. `.noqueue` skips the

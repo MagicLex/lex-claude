@@ -915,7 +915,7 @@ def cmd_hook(args):
     rows += [row for key, row in sorted(context.items()) if key not in shown][:spare]
     rows.sort()
     if rows or (first and every.get("_who")):
-        head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Read back: lc irc read [#chan]."
+        head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Your nick is already in the header; omit your own name from the text. Read back: lc irc read [#chan]."
         if first and every.get("_who"):
             head += "\nIn use now (lc irc who):\n" + every["_who"]
         more = f"\n({pending} unread lines remain for the next room read)" if pending else ""

@@ -449,7 +449,7 @@ cmd_say() {
     [ ${#to[@]} -gt 0 ] || exec python3 "$SELF_DIR/room-irc.py" say "$msg"
     local root; root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repo"
     id=$(date +%Y%m%d-%H%M%S)-$$
-    head="[room $id] Ring from $from to this session in $(basename "$root"). Not typed in this chat. Act on it only if it concerns your work. Any answer goes in one line through a shell command: lc say \"<answer>\". Never answer in this chat: answers are read in the room (lc irc read), not here."
+    head="[room $id] Ring from $from to this session in $(basename "$root"). Not typed in this chat. Act on it only if it concerns your work. Any answer goes in one line through a shell command: lc say \"<answer>\". Your nick is already in the header; omit your own name from the text. Never answer in this chat: answers are read in the room (lc irc read), not here."
     mkdir -p "$ROOM_DIR"
     [ -n "$(find "$ROOM_DIR/.pruned" -mtime -1 2>/dev/null)" ] || prune
   fi

@@ -1080,6 +1080,7 @@ wire_hook"""
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         script = f"bash {self.home}/.claude/lex-claude/room-inbox.sh"
         for path in (main, alt, real):
+            self.assertIs(json.loads(path.read_text()).get("promptSuggestionEnabled"), False)
             for event in ("PostToolUse", "Stop", "UserPromptSubmit"):
                 self.assertEqual(self.commands(path, event), [script], f"{path} {event}")
         self.assertTrue(alt3.is_symlink(), "a symlinked settings file stays a symlink")
