@@ -142,6 +142,54 @@ class Room(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("\tCodex___Admin_UX\thello from codex\n", self.log())
 
+    def test_2b_codex_threads_join_and_receive_their_own_inbox(self):
+        sid, other = str(uuid.uuid4()), str(uuid.uuid4())
+        env = {**self.env, "CODEX_THREAD_ID": sid}
+
+        def command(*args, environment=env):
+            return subprocess.run([sys.executable, IRC, *args], env=environment,
+                                  capture_output=True, text=True, timeout=10)
+
+        def hook(**fields):
+            event = {"hook_event_name": "UserPromptSubmit", "session_id": sid, **fields}
+            received = subprocess.run([sys.executable, os.path.join(ROOT, "codex.py"), "hook"],
+                                      env={**env, "CODEX_THREAD_ID": other}, input=json.dumps(event),
+                                      capture_output=True, text=True, timeout=10)
+            self.assertEqual(received.returncode, 0, received.stderr)
+            return json.loads(received.stdout)
+
+        self.assertEqual(hook(), {})
+        joined = command("join", "#codex-test")
+        self.assertEqual(joined.returncode, 0, joined.stderr)
+        key = "codex-" + sid
+        self.assertIn(key, self.nicks())
+        nick = self.nicks()[key]["nick"]
+        self.assertEqual(command("join", "#general", environment={**env, "CODEX_THREAD_ID": other}).returncode, 0)
+        self.assertNotEqual(nick, self.nicks()["codex-" + other]["nick"])
+        self.assertEqual(command("poll").returncode, 0)
+        self.assertEqual(command("say", "#codex-test", "my own Codex line").returncode, 0)
+        self.say_as(self.names[1], f"{nick} this is for this thread", "#codex-test")
+        seen = os.path.join(self.state, "seen", key)
+        os.utime(seen, (time.time() - 61, time.time() - 61))
+        context = hook()["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("this is for this thread", context)
+        self.assertNotIn("my own Codex line", context)
+        self.assertEqual(command("poll").stdout, "")
+
+        self.bridge.terminate()
+        self.bridge.wait(10)
+        self.assertEqual(hook(), {})
+        type(self).bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=self.env,
+                                            stdout=self.out, stderr=subprocess.STDOUT)
+        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(self.state, "bridge.sock"))))
+        self.assertEqual(command("poll").returncode, 0)
+        self.assertIn("#codex-test", self.nicks()[key]["chans"])
+        self.assertEqual(command("leave").returncode, 0)
+        self.assertNotIn(key, self.nicks())
+        self.assertFalse(os.path.exists(os.path.join(self.state, "codex", sid + ".json")))
+        self.assertEqual(hook(), {})
+        self.assertEqual(command("leave", environment={**env, "CODEX_THREAD_ID": other}).returncode, 0)
+
     def test_3_secret_is_refused_and_not_logged(self):
         r = self.lc("say", "the key is sk-abcdefghijklmnopqrstuvwx", sender="t-script")
         self.assertEqual(r.returncode, 3)

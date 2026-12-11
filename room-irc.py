@@ -6,6 +6,7 @@
   room-irc.py ring [#chan] TEXT        the record of a ring room.sh delivered: logged, wakes nobody
   room-irc.py read [#chan] [-n N]      the last N lines of a channel (default #general, 50)
   room-irc.py join|part #chan          this session joins or leaves a channel
+  room-irc.py poll|leave              read this session's new lines, or leave the room
   room-irc.py who [TOPIC]              who uses and who waits for what
   room-irc.py sub|unsub WORD...        this session's hook also shows lines with that verb or topic; subs lists them
   room-irc.py view #chan WORD...       a channel that shows the lines with those verbs or topics; unview, views
@@ -25,8 +26,9 @@ clears it and tells the lanes waiting for it. Need: Lex <question> is an ask to 
 The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
 
 The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
-.claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex sessions,
-scripts and Lex's shell get a nick at their first say. State in ~/.claude/lex-claude/state/irc:
+.claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex threads
+join by CODEX_THREAD_ID; scripts and Lex's shell get a nick at their first say.
+State in ~/.claude/lex-claude/state/irc:
   <channel>.log   "epoch ns<TAB>nick<TAB>text", newest LOG_MAX bytes; "r" after the time marks a ring's record
   nicks.json      session id -> nick, name, channels, topics and subscriptions, for the hook
   room.json       statuses, subscriptions, added verbs and views
@@ -49,6 +51,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
@@ -604,6 +607,8 @@ class Bridge:
     async def handle(self, reader, writer):
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            if req["key"] not in self.clients and req.get("chans") is not None:
+                self.joins[req["key"]] = {chan for chan in req["chans"] if chan_ok(chan)}
             c = await self.client(req["key"], req["name"])
             chan, info = req.get("chan") or "", ""
             if req["op"] == "cmd":
@@ -639,9 +644,15 @@ class Bridge:
                 c.send(f"PART {chan}")
                 c.chans.discard(chan)
                 self.joins.get(c.key, set()).discard(chan)
-            await c.writer.drain()
+            elif req["op"] == "leave":
+                self.quit(c)
+                self.joins.pop(c.key, None)
+            elif req["op"] != "poll":
+                raise ValueError("unknown room operation")
+            if req["op"] != "leave":
+                await c.writer.drain()
             self.save()
-            out = {"ok": True, "nick": c.nick, "chan": chan, "info": info}
+            out = {"ok": True, "nick": c.nick, "chan": chan, "chans": sorted(c.chans), "info": info}
         except Exception as e:  # the caller gets the reason, the bridge keeps serving
             out = {"ok": False, "err": f"{type(e).__name__}: {e}"}
         writer.write((json.dumps(out) + "\n").encode())
@@ -701,6 +712,9 @@ def me():
     if os.environ.get("LC_ROOM_FROM"):
         name = os.environ["LC_ROOM_FROM"]
         return "from-" + sanitize(name), name
+    if os.environ.get("CODEX_THREAD_ID"):
+        sid = str(uuid.UUID(os.environ["CODEX_THREAD_ID"]))
+        return "codex-" + sid, "codex-" + sid[-12:]
     by_pid = {d["pid"]: d for d in sessions()}
     pid = os.getpid()
     while pid > 1:
@@ -719,16 +733,36 @@ def me():
 def call(op, chan, text=""):
     import socket
     key, name = me()
+    membership = os.path.join(STATE, "codex", key[6:] + ".json") if key.startswith("codex-") else None
+    req = {"op": op, "key": key, "name": name, "chan": chan, "text": text}
+    if membership:
+        try:
+            with open(membership) as f:
+                req["chans"] = json.load(f)["chans"]
+        except (OSError, ValueError, KeyError):
+            pass
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(30)
     try:
         s.connect(SOCK)
-        s.sendall((json.dumps({"op": op, "key": key, "name": name, "chan": chan, "text": text}) + "\n").encode())
+        s.sendall((json.dumps(req) + "\n").encode())
         out = json.loads(s.makefile().readline() or "{}")
     except (OSError, ValueError) as e:
         die(f"irc down ({e}): nothing was sent. Use SendMessage; start it with lc irc up", 2)
     if not out.get("ok"):
         die(f"not sent: {out.get('err')}", 2)
+    if membership:
+        if op == "leave":
+            try:
+                os.remove(membership)
+            except FileNotFoundError:
+                pass
+        else:
+            os.makedirs(os.path.dirname(membership), exist_ok=True)
+            tmp = membership + f".{os.getpid()}.tmp"
+            with open(tmp, "w") as f:
+                json.dump({"chans": out.get("chans", ["#general", "#using", "#work"])}, f)
+            os.replace(tmp, membership)
     return out
 
 
@@ -1016,6 +1050,11 @@ def main(argv):
         print(call("cmd", "", " ".join(argv))["info"])
     elif cmd in ("join", "part") and args and chan_ok(args[0].lower()):
         print(f"{cmd} {args[0].lower()} as {call(cmd, args[0].lower())['nick']}")
+    elif cmd == "poll":
+        call("poll", "")
+        cmd_hook([me()[0]])
+    elif cmd == "leave":
+        print(f"left as {call('leave', '')['nick']}")
     elif cmd == "go" and args:
         cmd_go(args)
     elif cmd == "hook" and args:

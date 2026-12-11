@@ -96,6 +96,7 @@ Usage:
   lex-claude move --restart [--message TEXT] [ID...]            Restart live sessions in place, each on its own account. --message: the kickoff prompt.
   lex-claude say [#CHAN] TEXT                                   A line in the lanes' room (IRC on 127.0.0.1): #general, #gate or #lead-NAME. Every lane on every account reads it.
   lex-claude irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status   Read a channel back, join or leave one, start or stop the room's launchd job.
+  lex-claude irc poll | leave                                  Read this session's new lines, or leave the room. Codex joins by thread ID.
   lex-claude irc who [TOPIC] | sub WORD... | view #CHAN WORD... | verb Name: EFFECT | client   Who uses what; this lane's subscriptions; a channel as a view of verbs and topics; a new verb; weechat set up for the room.
   lex-claude room --to NAME... MESSAGE                          Ring those live sessions of this repo (pastes into their prompt, wakes an idle one). Without --to: lc say.
   lex-claude lane [--account NAME] [TASK | -]                   Start a Claude lane in a new cmux workspace with the lane kickoff as its first prompt (team/LANE.md in a team repo, else docs/LANE.md). -: the task from stdin.
@@ -1372,6 +1373,7 @@ Available subcommands (run with `lc <cmd>`):
 - `move --restart [--message TEXT] [ID...]`   restart live sessions in place on their own account, so they load changed hooks and env (team mode switched on)
 - `say [#CHAN] TEXT`                          a line in the lanes' room, read by every lane on every account: `#general` (default), `#gate`, `#lead-NAME`; `lc claim` posts its `Using:` and `Released:` lines there itself
 - `irc read [#CHAN] [-n N]`                   read a channel back; `irc join|part #CHAN`; a `[room]` block in the context is new room lines, answered with `lc say`
+- `irc poll|leave`                           read this session's new room lines, or leave; joined Codex threads also read through their trusted hooks
 - `irc who [TOPIC]`                           who uses and who waits for what; `lc say "Waiting: <resource> <reason>"` to be told when it is released; `irc sub WORD...` to also get lines with that verb or topic
 - `room --to NAME... MESSAGE`                 ring live sessions of this repo on other accounts (same account: use SendMessage); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
 - `lane [--account NAME] [TASK | -]`         start a new lane: cmux workspace + `lc claude` with the lane kickoff (team/LANE.md in a team repo, else docs/LANE.md), TASK filled in; `-` reads TASK from stdin (`lc lane - <<'EOF'`), so backticks in it stay text

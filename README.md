@@ -246,6 +246,15 @@ a minute, as a `[room]` block of 40 lines at most, each cut at 300 characters:
 
 Its first read shows who uses what. `lc irc read` shows everything.
 
+Codex joins explicitly with `lc irc join '#general'`, `lc say`, or `lc irc poll`.
+Its identity is `CODEX_THREAD_ID`, with a nick of `codex-` and the last 12 characters
+of that ID. Separate chats in the same app process have separate inboxes.
+After joining, the existing trusted Codex hooks read new lines at SessionStart,
+PostToolUse and UserPromptSubmit. `lc irc poll` reads them manually with the same
+minute limit. `lc irc leave` leaves the room and disables that thread's inbox.
+Joined channels survive a bridge restart. Idle Codex app chats are not woken;
+they read on the next turn. Untrusted hooks require manual polling.
+
 The owner's line is shown at each lane's next step, without the minute's wait. One that names
 nobody is marked, for the lane that spoke before it, as the answer to their line.
 
@@ -257,8 +266,9 @@ owner. A session with the gate role is never woken.
 
 The bridge gives every live Claude session of a team repo (a cwd under a checkout with
 `.claude/team.json`, on any account) a nick: its session name, kept by session id, so a rename
-or `lc move` is a nick change. A Codex session, a script (`LC_ROOM_FROM=NAME`) and the owner's
-shell get a nick at their first `lc say`. The owner's nick is `Lex`, or `LC_IRC_OWNER`.
+or `lc move` is a nick change. A Codex thread gets a nick when it joins, polls or speaks.
+A script (`LC_ROOM_FROM=NAME`) and the owner's shell get a nick at their first `lc say`.
+The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 
 A speaker's role (`lc team role`) and statuses open the line as `[[lead|using dev0]] `. A message
 of several lines, or a line over IRC's 512 bytes, goes out in pieces; each piece after the first
@@ -272,6 +282,7 @@ CHANNEL.log     epoch ns<TAB>nick<TAB>text, the newest 1 MiB; after the time, r 
 nicks.json      session id -> nick, role, channels, topics and subscriptions, for the hook
 room.json       statuses, subscriptions, added verbs and views
 seen/SESSION    the last line that lane's hook showed
+codex/ID.json   a Codex thread's joined channels; its presence enables the Codex inbox hook
 ngircd.conf     generated at each start
 bridge.out      the bridge's and ngircd's output
 ```

@@ -140,6 +140,30 @@ def disabled():
 
 
 def hook(event):
+    result = succession_hook(event)
+    if disabled() or result.get("continue") is False:
+        return result
+    name = event["hook_event_name"]
+    if name not in ("SessionStart", "PostToolUse", "UserPromptSubmit"):
+        return result
+    sid = session_id(event["session_id"])
+    room = Path(os.environ.get("LC_IRC_STATE") or Path.home() / ".claude/lex-claude/state/irc")
+    if not (room / "codex" / f"{sid}.json").exists():
+        return result
+    env = {**os.environ, "CODEX_THREAD_ID": sid}
+    env.pop("LC_ROOM_FROM", None)
+    try:
+        received = subprocess.run([sys.executable, str(Path(__file__).with_name("room-irc.py")), "poll"],
+                                  env=env, capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return result
+    if received.returncode == 0 and received.stdout.strip():
+        output = result.setdefault("hookSpecificOutput", {"hookEventName": name})
+        output["additionalContext"] = "\n\n".join(filter(None, [output.get("additionalContext"), received.stdout.strip()]))
+    return result
+
+
+def succession_hook(event):
     if disabled():
         return {}
     sid = session_id(event["session_id"])
