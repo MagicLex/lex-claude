@@ -58,7 +58,7 @@ import sys
 import time
 import uuid
 
-from room_events import Events, PAGE_SIZE, event_id, matches
+from room_events import Events, PAGE_SIZE, event_id, matches, publish_role
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
@@ -193,7 +193,7 @@ _common = {}
 _role_errors = {}
 
 
-def role_of(sid, cwd):
+def role_of(sid, cwd, snapshot=True):
     """The team role (gate, memory, lead, lane) lc team role recorded for a session, else ""."""
     if not _common.get(cwd) or not os.path.isdir(_common[cwd]):
         try:
@@ -207,16 +207,44 @@ def role_of(sid, cwd):
             if _role_errors.get(cwd) != error:
                 print(f"room roles unavailable at {cwd}: {error}", file=sys.stderr, flush=True)
                 _role_errors[cwd] = error
-            return ""
+            return "" if snapshot else None
         _role_errors.pop(cwd, None)
         _common[cwd] = common
     for name in (sid, sid.upper()):
         try:
             with open(os.path.join(_common[cwd], "lc-team", "roles", name)) as f:
-                return f.read().strip()
-        except OSError:
+                role = f.read().strip()
+            _role_errors.pop(cwd, None)
+            return role
+        except FileNotFoundError:
             pass
+        except OSError as e:
+            if snapshot:
+                try:
+                    with open(os.path.join(STATE, "roles", sid.lower() + ".json")) as f:
+                        cached = json.load(f)
+                    if cached.get("source") == _common[cwd] and cached.get("role") in ("", "lane", "lead", "memory", "gate"):
+                        _role_errors.pop(cwd, None)
+                        return cached["role"]
+                except (OSError, ValueError):
+                    pass
+            if _role_errors.get(cwd) != str(e):
+                print(f"room role read failed at {cwd}: {e}", file=sys.stderr, flush=True)
+                _role_errors[cwd] = str(e)
+            return "" if snapshot else None
     return ""
+
+
+def refresh_roles(sid=""):
+    for session in sessions():
+        if sid and session["sessionId"] != sid or not alive(session["pid"]):
+            continue
+        cwd = session.get("cwd") or ""
+        if not cwd or not team_root(cwd):
+            continue
+        role = role_of(session["sessionId"], cwd, snapshot=False)
+        if role is not None:
+            publish_role(STATE, session["sessionId"], _common[cwd], role)
 
 
 async def notify(title, text):
@@ -855,7 +883,7 @@ class Bridge:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
             if req["op"] == "health":
                 await self.logger.ping()
-                writer.write(b'{"ok": true}\n')
+                writer.write((json.dumps({"ok": True, "role_roots": _common, "role_errors": _role_errors}) + "\n").encode())
                 await writer.drain()
                 writer.close()
                 return
@@ -1073,6 +1101,7 @@ def hook_lines(args, events):
             seen = int(f.read().strip() or 0)
     except (OSError, ValueError):
         seen = None
+    refresh_roles(sid)
     try:
         with open(os.path.join(STATE, "nicks.json")) as f:
             mine = json.load(f)[sid]
@@ -1392,6 +1421,8 @@ def main(argv):
         cmd_go(args)
     elif cmd == "hook" and args:
         cmd_hook(args)
+    elif cmd == "roles-sync":
+        refresh_roles(args[0].lower() if args else "")
     elif cmd in ("up", "down", "status", "client"):
         {"up": cmd_up, "down": cmd_down, "status": cmd_status, "client": cmd_client}[cmd]()
     else:

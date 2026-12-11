@@ -337,11 +337,17 @@ CHANNEL.log     epoch ns<TAB>nick<TAB>text, the newest 1 MiB; after the time, r 
 nicks.json      session id -> nick, role, channels, topics and subscriptions, for the hook
 room.json       statuses, subscriptions, added verbs and views
 events.sqlite3  durable full messages, request owners and hook receipts (SQLite WAL)
+roles/ID.json   session-published team role, source directory and refresh time
 seen/SESSION    the last line that lane's hook showed
 codex/ID.json   a Codex thread's joined channels; its presence enables the Codex inbox hook
 ngircd.conf     generated at each start
 bridge.out      the bridge's and ngircd's output
 ```
+
+The bridge reads team roles from the repo. When the OS denies the background process that read,
+it uses the session's role snapshot. `lc team role` updates the snapshot with the source file;
+room hooks refresh it from the source, including removal of a role. `lc irc roles-sync` refreshes
+all live sessions from a terminal with repo access. Snapshots are matched to the session and repo.
 
 #### The owner's client
 

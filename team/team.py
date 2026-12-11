@@ -29,6 +29,8 @@ MARKER = "<!-- The hook prepends everything below this comment"
 ROLES = ("gate", "memory", "lead", "lane")
 sys.path.insert(0, HERE)
 import claim  # noqa: E402
+sys.path.insert(0, os.path.dirname(HERE))
+from room_events import publish_role
 
 
 def die(msg, code=1):
@@ -154,6 +156,11 @@ def main(argv):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(args[0] + "\n")
+        room_state = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
+        try:
+            publish_role(room_state, sid, os.path.dirname(d), args[0])
+        except OSError as e:
+            print(f"team role saved; room snapshot unavailable: {e}", file=sys.stderr)
         print(f"role: {args[0]}")
         return 0
     if cmd == "who":

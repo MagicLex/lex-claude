@@ -9,6 +9,18 @@ import time
 PAGE_SIZE = 1000
 
 
+def publish_role(directory, sid, source, role):
+    sid = sid.lower()
+    if not re.fullmatch(r"[a-z0-9_-]+", sid) or role not in ("", "lane", "lead", "memory", "gate"):
+        raise ValueError("invalid room role snapshot")
+    path = os.path.join(directory, "roles", sid + ".json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + f".{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump({"source": source, "role": role, "updated_ns": time.time_ns()}, f)
+    os.replace(tmp, path)
+
+
 def event_id(value):
     return "e" + format(value, "x")
 

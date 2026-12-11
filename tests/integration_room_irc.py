@@ -328,6 +328,24 @@ class Room(unittest.TestCase):
         self.assertEqual(received, [f"owner-burst-{i:02d}" for i in range(45)])
         self.assertEqual(self.lc("hook", self.sids[reader], "--force").stdout, "")
 
+    def test_j_role_snapshot_survives_real_read_denial_and_reconciles(self):
+        reader = self.new_reader()
+        sid = self.sids[reader]
+        path = os.path.join(self.repo, ".git", "lc-team", "roles", sid.upper())
+        for role in ("lead", "memory", ""):
+            with open(path, "w") as f:
+                f.write(role + "\n")
+            self.assertEqual(self.lc("roles-sync", sid).returncode, 0)
+            os.chmod(path, 0)
+            try:
+                self.assertFalse(os.access(path, os.R_OK), "this integration test needs an unprivileged user")
+                self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("role") == role))
+                self.assertEqual(self.lc("hook", sid, "--force").returncode, 0)
+                with open(os.path.join(self.state, "roles", sid + ".json")) as f:
+                    self.assertEqual(json.load(f)["role"], role)
+            finally:
+                os.chmod(path, 0o600)
+
     def bridge_out(self):
         with open(self.out.name) as f:
             return f.read()

@@ -76,6 +76,20 @@ class TeamMode(unittest.TestCase):
         self.team("alert", "off")
         self.assertIn("red alert: off", self.team().stdout)
 
+    def test_role_publishes_the_room_snapshot_from_its_source(self):
+        state = os.path.join(self.tmp, "room-state")
+        result = sh("python3", TEAM, "role", "lead", cwd=self.worktree, env={"LC_IRC_STATE": state})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        roles = os.path.join(state, "roles")
+        files = os.listdir(roles)
+        self.assertEqual(len(files), 1)
+        with open(os.path.join(roles, files[0])) as f:
+            snapshot = json.load(f)
+        common = sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.worktree).stdout.strip()
+        self.assertEqual(snapshot["source"], common)
+        self.assertEqual(snapshot["role"], "lead")
+        self.assertIn("lead", self.team("role", cwd=self.worktree).stdout)
+
     def test_config_and_lane_prompt(self):
         self.assertEqual(self.team("config", "gateDir").stdout.strip(), os.path.expanduser("~/.scratch-team/gate"))
         prompt = self.team("lane-prompt", stdin="Fix the flaky test.").stdout
