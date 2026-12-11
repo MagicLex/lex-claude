@@ -238,8 +238,13 @@ def lines(chan, after=0):
         return
 
 
-def mentions(text, nick):
-    return re.search(rf"(?<![A-Za-z0-9_-]){re.escape(nick)}(?![A-Za-z0-9_-])", text) is not None
+def mentions(text, nick, role="", topics=()):
+    """Whether a line is addressed to a lane: by its nick, by its role (@lead, @leads, @memory) or by a
+    topic it has a status on (@dev0)."""
+    if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(nick)}(?![A-Za-z0-9_-])", text):
+        return True
+    groups = {g.lower() for g in re.findall(r"@([A-Za-z0-9_-]+)", text)}
+    return bool(groups & ({role, role + "s"} if role else set()) or groups & set(topics))
 
 
 class Client:
@@ -338,7 +343,7 @@ class Bridge:
             "status": self.state, "subs": self.subs,
             "verbs": {k: v for k, v in self.verbs.items() if VERBS.get(k) != v},
             "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
-        data = {k: {"nick": c.nick, "name": c.name, "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
+        data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
                     "subs": self.subs.get(k, SUBS)} for k, c in self.clients.items()}
         self.write("nicks.json", {**data, "_verbs": sorted(self.verbs), "_who": self.who()})
 
@@ -356,11 +361,10 @@ class Bridge:
         return "\n".join(rows)
 
     def pills(self, c):
-        """The speaker's role and statuses as coloured blocks before the text, for IRC clients only."""
-        colour = {"using": "10", "waiting": "07"}
-        blocks = [f"\x0300,06 {c.role} \x03 "] if c.role and c.role != "lane" else []
-        blocks += [f"\x0300,{colour.get(v[0], '14')} {v[0]} {t} \x03 " for t, v in sorted(self.state.get(c.key, {}).items())]
-        return "".join(blocks)
+        """The speaker's role and statuses, "[[lead|using dev0]] " before the text: lc irc client shows them as
+        blocks beside the name; another IRC client shows the brackets."""
+        pills = ([c.role] if c.role and c.role != "lane" else []) + [f"{v[0]} {t}" for t, v in sorted(self.state.get(c.key, {}).items())]
+        return f"[[{'|'.join(pills)}]] " if pills else ""
 
     def command(self, key, line):
         """The room's settings, from lc irc and from the #room channel."""
@@ -472,7 +476,7 @@ class Bridge:
         for c in list(self.clients.values()):
             if c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
                 continue
-            if (everyone or mentions(text, c.nick)) and c.status == "idle":
+            if (everyone or mentions(text, c.nick, c.role, self.state.get(c.key, {}))) and c.status == "idle":
                 asyncio.ensure_future(self.wake(c, chan, nick, text))
 
     async def wake(self, c, chan, nick, text):
@@ -496,7 +500,10 @@ class Bridge:
             try:
                 c = await self.client(sid, d.get("name") or "lane-" + sid[:4])
                 c.cwd, c.status = d["cwd"], d.get("status", "")
-                c.role = await asyncio.to_thread(role_of, sid, c.cwd)
+                role = await asyncio.to_thread(role_of, sid, c.cwd)
+                if role != c.role:
+                    c.role = role
+                    self.save()
             except (OSError, asyncio.TimeoutError) as e:
                 print(f"session {sid}: {e}", file=sys.stderr, flush=True)
         now = time.monotonic()
@@ -709,7 +716,7 @@ def cmd_hook(args):
             if nick == mine["nick"] or flag:
                 continue
             verb, topic = parse(text, every.get("_verbs", list(VERBS)))
-            if mentions(text, mine["nick"]):
+            if mentions(text, mine["nick"], mine.get("role", ""), topics) or "@all" in text:
                 rows.append((ts, chan, nick, text))
             elif verb:
                 # A verb line is shown to the lanes subscribed to its verb or topic, or with a status on its topic.
@@ -791,9 +798,14 @@ CLIENT = [
     "/bar add spacer window bottom 1 0 spacer_blank",
     "/bar set spacer priority 400",
     '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"',
-    '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^… " "" '
+    '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^… " '
+    # The pills "[[a|b]] " that open a line: kept apart in tg_message_nocolor as coloured blocks, cut from the message.
+    '"/^([^[]|\\[[^[]).*$//tg_message_nocolor /^\\[\\[([^]]*)\\]\\].*$/${{re:1}}/tg_message_nocolor '
+    '/\\|/${{esc:\\x20}}${{color:reset}}${{esc:\\x20}}${{color:black,cyan}}${{esc:\\x20}}/tg_message_nocolor '
+    '/^(.+)$/${{color:black,cyan}}${{esc:\\x20}}${{re:1}}${{esc:\\x20}}${{color:reset}}${{esc:\\x20}}${{esc:\\x20}}/tg_message_nocolor '
+    '/^\\[\\[[^]]*\\]\\].//message" '
     '"/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape \\t ;/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape '
-    '\\t${{info:nick_color,${{tg_tag_nick}}}}${{color:bold}}${{tg_tag_nick}}${{color:reset}}  ${{color:darkgray}}${{date:%H:%M}}"',
+    '\\t${{info:nick_color,${{tg_tag_nick}}}}${{color:bold}}${{tg_tag_nick}}${{color:reset}}  ${{tg_message_nocolor}}${{color:darkgray}}${{date:%H:%M}}"',
     "/save",
     "/connect room",
 ]

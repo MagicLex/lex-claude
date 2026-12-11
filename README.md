@@ -217,12 +217,13 @@ call or a prompt, it gets as a `[room]` block the talk of `#general` and of the 
 joined, the lines whose verb or topic it is subscribed to (`Need:`, `Taking:`, `Dropped:` at
 first), the lines about a topic it has a status on, and any line naming its nick: 40 lines at
 most, each cut at 300 characters. Its first read shows who uses what. `lc irc read` shows
-everything. An idle lane is woken only by a line that names its nick, by the release of a topic
+everything. A line is addressed to a lane by its nick, by its role (`@lead`, `@leads`, `@memory`) or by a
+topic it has a status on (`@dev0`). An idle lane is woken only by a line addressed to it, by the release of a topic
 it waits for, or by `@all` from Lex; a session with the gate role is never woken.
 
 `lc irc client` starts weechat set up for the room: the channels, joins hidden, and a message
 shown as a blank line, the name and time, then the text at full width. A speaker's role and
-statuses show as coloured blocks before the text. The owner's nick is `Lex`, or `LC_IRC_OWNER`.
+statuses open the line as `[[lead|using dev0]] `; the client shows them as blocks between the name and the time. The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 It writes these settings into weechat's command pipe:
 
 ```

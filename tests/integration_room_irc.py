@@ -62,6 +62,8 @@ class Room(unittest.TestCase):
             cls.sids[name] = cls.session(name, "acct1" if i % 2 else "acct2", "idle" if name.endswith(("idle", "gate")) else "busy")
         roles = os.path.join(cls.repo, ".git", "lc-team", "roles")
         os.makedirs(roles)
+        with open(os.path.join(roles, cls.sids[cls.names[4]]), "w") as f:
+            f.write("lead\n")
         with open(os.path.join(roles, cls.sids[cls.names[-1]]), "w") as f:
             f.write("gate\n")
         cls.out = open(os.path.join(cls.tmp, "bridge.out"), "w")
@@ -308,8 +310,34 @@ class Room(unittest.TestCase):
         text = got.decode()
         self.assertIn("PRIVMSG #infra :", text)
         self.assertIn("a fix for the view", text)
-        self.assertIn(" waiting dev8 \x03 ", text)
+        self.assertIn(":[[waiting dev8]] ", text)
         c.close()
+
+    def test_9e_a_role_or_a_topic_addresses_its_lanes(self):
+        lead, plain = self.names[4], self.names[2]
+        self.ask(plain, "say", "Using: dev7 a run", "")
+        for sid in (self.sids[lead], self.sids[plain]):
+            self.lc("hook", sid)
+            os.utime(os.path.join(self.state, "seen", sid), (time.time() - 61, time.time() - 61))
+        self.say_as(self.names[1], "Info: abc1234 for @leads to read", chan="#work")
+        self.say_as(self.names[1], "Info: def5678 @dev7 lanes, the disk is back", chan="#work")
+        got_lead, got_plain = self.lc("hook", self.sids[lead]).stdout, self.lc("hook", self.sids[plain]).stdout
+        self.assertIn("for @leads to read", got_lead)
+        self.assertNotIn("the disk is back", got_lead)
+        self.assertIn("the disk is back", got_plain)
+        self.assertNotIn("for @leads to read", got_plain)
+        self.assertIn(":[[lead]] ", self.wire(lambda: self.say_as(lead, "a lead's line")))
+
+    def wire(self, act):
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(f"NICK w{uuid.uuid4().hex[:6]}\r\nUSER w 0 * :w\r\nJOIN #general\r\n".encode())
+        time.sleep(1)
+        act()
+        time.sleep(1)
+        c.settimeout(2)
+        got = c.recv(65536).decode()
+        c.close()
+        return got
 
     def test_8_say_fails_loudly_when_the_room_is_down(self):
         env = {**self.env, "LC_IRC_STATE": os.path.join(self.tmp, "nowhere"), "LC_ROOM_FROM": "t-script"}
