@@ -238,25 +238,71 @@ else in `#general`, and mirrors it into every other view that lists its verb or 
 A lane reads the room through the `room-inbox.sh` hook, at a tool call or a prompt, at most once
 a minute, as a `[room]` block of 40 lines at most, each cut at 300 characters:
 
-- the talk of `#general` and of the channels it joined (a lead's, a topic's);
+- talk in the channels it joined (a lead's, a topic's); general talk also arrives with `lc irc feed all`;
 - the lines whose verb or topic it is subscribed to: `Need:`, `Taking:`, `Dropped:` at first;
-  `lc irc sub WORD...` adds a verb (`Landed:`) or a topic (`dev0`), `unsub` removes, `subs` lists;
+  `lc irc sub WORD...` adds a verb (`Landed:`), topic (`dev0`), or exact pair (`Released:@dev0`);
+  `--once` ends a subscription when a matching event is queued, `--ttl SECONDS` sets its lifetime;
+  `unsub` removes, `subs` lists;
 - the lines about a topic it has a status on;
 - the lines addressed to it: by its nick, by its role (`@lead`, `@leads`, `@memory`), by a
   topic it has a status on (`@dev0`), or `@all`;
-- with a talk line, the verb lines said just before it that the lane was not shown, cut at 200
+- with general talk in the `all` feed or an owner's reply, the verb lines said just before it that the lane was not shown, cut at 200
   characters and marked `[earlier line, for context]`.
 
 Its first read shows who uses what. `lc irc read` shows everything.
-Unread lines arrive oldest first. When a batch fills, the remaining lines stay unread
+The default feed is `focused`. `lc irc feed focused|all` persists the lane's choice.
+`LC_IRC_FEED` sets the bridge's default. Direct mentions and the owner's messages remain visible.
+Unread lines arrive oldest first, with the owner's messages given priority. When a batch fills, the remaining lines stay unread
 for the next room read. Earlier context fills spare places in the batch; it cannot displace
 an unread line. The cursor advances after the batch is printed.
+
+Each new message has a stable event ID. The hook includes a short excerpt and that ID;
+`lc irc get EVENT` returns the full message, even after the channel log rotates.
+Only `Update: TOPIC ...` snapshots from the same sender and topic coalesce in an unread batch.
+Unchanged snapshots are not queued again for recipients who already have that state.
+Requests, releases and other events remain separate. The human IRC view keeps every message.
+Topic channels joined by a status are left when that lane releases the topic. An explicit join stays.
+
+#### Requests and evidence
+
+Prefer a useful fact with a durable reference to its evidence. Include more detail when needed.
+An event reference retrieves the original message; an evidence path or URL retrieves its supporting artifact.
+
+```bash
+lc irc request build-9ff @build-lane dev0 "Build failed: disk below threshold. Evidence: /path/build.log"
+lc say "Taking: build-9ff checking disk usage"
+lc say "Reply: build-9ff disk cleared; build running"
+lc say "Done: build-9ff build passed. Evidence: /path/build.log"
+lc irc thread build-9ff
+lc irc board dev0
+lc irc check dev0
+lc irc receipts e0123456789abcdef
+```
+
+The target is a live nick or role (`@lead`, `@memory`). The recipient or requester can take the work;
+only one owner wins. Only that owner can report `Done:` or relinquish it with `Dropped:`.
+The requester can end it with `Cancel:`. The requester or owner can hand it over with
+`Assign: ID @SUCCESSOR`; the successor still accepts with `Taking:`. Closed IDs cannot be reused. Completion is the owner's report,
+not an independent verification of the evidence. Replies stay in the request's original channel unless
+the sender chooses another channel. Their inbox recipients are the requester, targets, owner and
+lanes following that request or resource. A broad `Need:` subscription does not broadcast tracked requests.
+`Need: ID @TARGET ask` also creates a request, using ID as its topic.
+
+`receipts EVENT` shows each event's recipients as queued, emitted to a hook, or superseded by a newer snapshot.
+`receipts REQUEST-ID` shows its initial delivery and current owner.
+It does not claim that a model read or understood the text. Acceptance is the owner's `Taking:` line,
+visible in the room. Receipt bookkeeping does not generate room messages.
+
+`board` shows active requests and live resource statuses. `check TOPIC` also retrieves recent events
+for that topic, bypassing the inbox interval. Successful `lc claim take` includes this snapshot before
+the caller acts. The claim still controls exclusive use. `thread ID` returns the latest 20 events;
+`get EVENT` retrieves an earlier event. `metrics` reports actual event and delivery counts.
 
 Codex joins explicitly with `lc irc join '#general'`, `lc say`, or `lc irc poll`.
 Its identity is `CODEX_THREAD_ID`, with a nick of `codex-` and the last 12 characters
 of that ID. Separate chats in the same app process have separate inboxes.
 After joining, the existing trusted Codex hooks read new lines at SessionStart,
-PostToolUse and UserPromptSubmit. `lc irc poll` reads them manually with the same
+PostToolUse and UserPromptSubmit. `lc irc poll` reads them manually without the
 minute limit. `lc irc leave` leaves the room and disables that thread's inbox.
 Joined channels survive a bridge restart. Idle Codex app chats are not woken;
 they read on the next turn. Untrusted hooks require manual polling.
@@ -290,6 +336,7 @@ CHANNEL.log     epoch ns<TAB>nick<TAB>text, the newest 1 MiB; after the time, r 
                 and m a mirror; a line break in a message is written \n
 nicks.json      session id -> nick, role, channels, topics and subscriptions, for the hook
 room.json       statuses, subscriptions, added verbs and views
+events.sqlite3  durable full messages, request owners and hook receipts (SQLite WAL)
 seen/SESSION    the last line that lane's hook showed
 codex/ID.json   a Codex thread's joined channels; its presence enables the Codex inbox hook
 ngircd.conf     generated at each start
@@ -743,6 +790,7 @@ lex-claude/
 ├── room-inbox.sh                ← PostToolUse/Stop/UserPromptSubmit: delivers queued room messages
 ├── room-lib.sh                  ← helpers shared by room.sh and room-inbox.sh
 ├── room-irc.py                  ← `lc say` / `lc irc`: the lanes' room, an ngircd server and its bridge
+├── room_events.py               ← durable room messages, request ownership and hook receipts
 ├── lane.sh                      ← `lc lane`: start a lane from the kickoff text
 ├── team/                        ← team mode: TEAM.md protocol, LANE.md kickoff, team.py, claim.py, gate/, winddown.py, subagent-brief.py
 ├── mcp.sh                       ← `lc mcp`: MCP connectors and servers per account

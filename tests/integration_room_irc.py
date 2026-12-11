@@ -9,9 +9,12 @@ have names no live session has, so a wake's ring finds nobody.
 """
 
 import json
+import glob
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import signal
+import shlex
 import socket
 import subprocess
 import sys
@@ -54,6 +57,7 @@ class Room(unittest.TestCase):
         cls.port = free_port()
         cls.env = {**os.environ, "LC_IRC_STATE": cls.state, "LC_IRC_PORT": str(cls.port),
                    "LC_IRC_SESSIONS": os.path.join(cls.tmp, "acct*", "sessions", "*.json"),
+                   "LC_IRC_FEED": "all",
                    "PATH": "/opt/homebrew/sbin:" + os.environ["PATH"]}
         cls.env.pop("LC_ROOM_FROM", None)
         cls.procs = []
@@ -106,16 +110,223 @@ class Room(unittest.TestCase):
         return subprocess.run([sys.executable, IRC, *args], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def ask(self, name, op, text, chan="#general"):
+        out = self.raw_ask(name, op, text, chan)
+        self.assertTrue(out["ok"], out)
+        return out
+
+    def raw_ask(self, name, op, text, chan="#general"):
         s = socket.socket(socket.AF_UNIX)
         s.connect(os.path.join(self.state, "bridge.sock"))
         s.sendall((json.dumps({"op": op, "key": self.sids[name], "name": name, "chan": chan, "text": text}) + "\n").encode())
         with s, s.makefile() as f:
             out = json.loads(f.readline())
-        self.assertTrue(out["ok"], out)
         return out
 
     def say_as(self, name, text, chan="#general"):
         return self.ask(name, "say", text, chan)["nick"]
+
+    def new_reader(self):
+        name = "r" + uuid.uuid4().hex[:8]
+        self.sids[name] = self.session(name, "acct2")
+        self.assertTrue(wait_for(lambda: self.sids[name] in self.nicks()))
+        self.ask(name, "cmd", "feed focused")
+        self.lc("hook", self.sids[name], "--force")
+        return name
+
+    def test_a_scoped_subscription_expires_after_one_matching_event(self):
+        reader, sender = self.new_reader(), self.names[1]
+        self.ask(reader, "cmd", "sub Update:@exact-topic --once --ttl 60")
+        self.say_as(sender, "Update: wrong-topic must not arrive")
+        self.say_as(sender, "Using: exact-topic wrong verb")
+        self.say_as(sender, "Update: exact-topic first version")
+        self.say_as(sender, "Update: exact-topic second version")
+        got = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertIn("first version", got)
+        self.assertNotIn("wrong-topic", got)
+        self.assertNotIn("wrong verb", got)
+        self.assertNotIn("second version", got)
+        self.assertNotIn("Update:@exact-topic", self.ask(reader, "cmd", "subs")["info"])
+        self.ask(reader, "cmd", "sub Update:@expired-topic --ttl 1")
+        self.assertTrue(wait_for(lambda: "Update:@expired-topic" not in self.ask(reader, "cmd", "subs")["info"], 10))
+        self.say_as(sender, "Update: expired-topic must not arrive")
+        self.assertEqual(self.lc("hook", self.sids[reader], "--force").stdout, "")
+
+    def test_b_requests_route_replies_and_receipts_without_broadcast(self):
+        requester, owner, bystander = self.new_reader(), self.new_reader(), self.new_reader()
+        topic = "request-" + uuid.uuid4().hex[:8]
+        full = "A failed build. " + "Evidence detail. " * 80 + "See /tmp/build-report.log"
+        command = shlex.join(["request", topic, "@" + owner, "build-resource", full])
+        result = self.ask(requester, "cmd", command)["info"]
+        ref = re.search(r"\be[0-9a-f]{16}\b", result).group()
+        self.assertIn("queued for hook", self.ask(requester, "cmd", "receipts " + ref)["info"])
+        got = self.lc("hook", self.sids[owner], "--force").stdout
+        self.assertIn(ref, got)
+        self.assertIn(topic, got)
+        self.assertNotIn(full, got)
+        self.assertIn(full, self.ask(owner, "cmd", "get " + ref)["info"])
+        self.assertIn("emitted to hook", self.ask(requester, "cmd", "receipts " + ref)["info"])
+        self.assertEqual(self.lc("hook", self.sids[bystander], "--force").stdout, "")
+        self.assertIn("unclaimed", self.ask(requester, "cmd", "board build-resource")["info"])
+        self.say_as(owner, "Taking: " + topic + " checking disk")
+        self.assertIn("accepted, " + owner, self.ask(requester, "cmd", "board build-resource")["info"])
+        self.say_as(owner, "Reply: " + topic + " the report is ready")
+        self.say_as(owner, "Done: " + topic + " passed; evidence /tmp/build-report.log")
+        got = self.lc("hook", self.sids[requester], "--force").stdout
+        self.assertIn("Taking: " + topic, got)
+        self.assertIn("the report is ready", got)
+        self.assertIn("Done: " + topic, got)
+        self.assertEqual(self.lc("hook", self.sids[bystander], "--force").stdout, "")
+        self.assertNotIn(topic + " [", self.ask(requester, "cmd", "board")["info"])
+        self.assertIn("Done: " + topic, self.ask(requester, "cmd", "thread " + topic)["info"])
+
+    def test_c_only_updates_coalesce_and_full_events_survive_log_rotation(self):
+        reader, sender = self.new_reader(), self.names[1]
+        self.ask(reader, "cmd", "sub Update:@progress")
+        refs = []
+        for i in range(3):
+            result = self.ask(sender, "say", f"Update: progress revision {i}")
+            refs.append(result["event"])
+        first = self.ask(sender, "say", f"Need: {reader} preserve first request")["event"]
+        self.ask(sender, "say", f"Need: {reader} preserve second request")
+        with open(os.path.join(self.state, "general.log"), "w") as f:
+            f.write("")
+        got = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertIn("revision 2", got)
+        self.assertNotIn("revision 0", got)
+        self.assertNotIn("revision 1", got)
+        self.assertIn("preserve first request", got)
+        self.assertIn("preserve second request", got)
+        self.assertIn("superseded by", self.ask(reader, "cmd", "receipts " + refs[0])["info"])
+        self.assertIn("preserve first request", self.ask(reader, "cmd", "get " + first)["info"])
+        self.assertEqual(self.lc("hook", self.sids[reader], "--force").stdout, "")
+        self.say_as(sender, "Update: progress revision 2")
+        self.assertEqual(self.lc("hook", self.sids[reader], "--force").stdout, "")
+        self.say_as(sender, "Update: progress revision 3")
+        self.assertIn("revision 3", self.lc("hook", self.sids[reader], "--force").stdout)
+
+    def test_d_focused_feed_keeps_mentions_and_resource_talk(self):
+        reader, sender = self.new_reader(), self.names[1]
+        self.say_as(sender, "plain unrelated room chatter")
+        self.say_as(sender, "Reply: untracked unrelated status")
+        self.say_as(sender, reader + " please check this fact")
+        self.ask(reader, "join", "", "#focused-resource")
+        self.say_as(sender, "relevant resource talk", "#focused-resource")
+        got = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertIn("please check this fact", got)
+        self.assertIn("relevant resource talk", got)
+        self.assertNotIn("unrelated", got)
+        self.ask(reader, "cmd", "feed all")
+        self.say_as(sender, "plain room chatter after opting in")
+        self.assertIn("after opting in", self.lc("hook", self.sids[reader], "--force").stdout)
+
+    def test_e_ownership_conflicts_restart_and_unread_recovery(self):
+        requester, target = self.new_reader(), self.new_reader()
+        name = "race-" + uuid.uuid4().hex[:8]
+        result = self.ask(requester, "cmd", f"request {name} @{target} shared-resource check the report")
+        ref = re.search(r"\be[0-9a-f]{16}\b", result["info"]).group()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(self.raw_ask, lane, "say", f"Taking: {name} accepted") for lane in (requester, target)]
+            results = [f.result() for f in futures]
+        self.assertEqual(sum(r["ok"] for r in results), 1, results)
+        winner = requester if results[0]["ok"] else target
+        loser = target if winner == requester else requester
+        rejected = self.raw_ask(loser, "say", f"Done: {name} no evidence from owner")
+        self.assertFalse(rejected["ok"])
+        duplicate = self.raw_ask(requester, "cmd", f"request {name} @{target} shared-resource duplicate")
+        self.assertFalse(duplicate["ok"])
+        self.bridge.terminate()
+        self.bridge.wait(10)
+        type(self).bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=self.env,
+                                            stdout=self.out, stderr=subprocess.STDOUT)
+        self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
+        self.assertTrue(wait_for(lambda: self.sids[target] in self.nicks()))
+        board = self.ask(requester, "cmd", "check shared-resource")["info"]
+        self.assertIn("accepted, " + winner, board)
+        self.assertIn("check the report", self.ask(target, "cmd", "get " + ref)["info"])
+        self.assertIn(name, self.lc("hook", self.sids[target], "--force").stdout)
+        self.say_as(winner, f"Done: {name} passed; evidence /tmp/report")
+        self.assertFalse(self.raw_ask(winner, "say", f"Taking: {name} again")["ok"])
+
+    def test_f_role_lookup_recovers_when_git_becomes_available(self):
+        repo = os.path.join(self.tmp, "late-repo")
+        os.makedirs(os.path.join(repo, ".claude"))
+        with open(os.path.join(repo, ".claude", "team.json"), "w") as f:
+            f.write("{}")
+        name = "late-role-" + uuid.uuid4().hex[:6]
+        sid = self.session(name, "acct2")
+        self.sids[name] = sid
+        for path in glob.glob(os.path.join(self.tmp, "acct2", "sessions", "*.json")):
+            with open(path) as f:
+                data = json.load(f)
+            if data["sessionId"].lower() == sid:
+                data["cwd"] = repo
+                with open(path, "w") as f:
+                    json.dump(data, f)
+                break
+        self.assertTrue(wait_for(lambda: sid in self.nicks()))
+        self.assertEqual(self.nicks()[sid]["role"], "")
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        roles = os.path.join(repo, ".git", "lc-team", "roles")
+        os.makedirs(roles)
+        with open(os.path.join(roles, sid.upper()), "w") as f:
+            f.write("lead\n")
+        self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("role") == "lead", 12))
+
+    def test_g_native_owner_messages_and_request_handoff(self):
+        target, successor, reader = self.new_reader(), self.new_reader(), self.new_reader()
+        name = "native-" + uuid.uuid4().hex[:8]
+        self.lc("leave", sender="Lex")
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as c:
+            c.sendall(b"NICK Lex\r\nUSER lex 0 * :Lex\r\nJOIN #general\r\n")
+            with c.makefile("rb") as stream:
+                while b" 366 " not in stream.readline():
+                    pass
+                c.sendall(f"PRIVMSG #general :Need: {name} @{target} check /tmp/evidence\r\n".encode())
+                self.assertTrue(wait_for(lambda: name in self.ask(reader, "cmd", "board")["info"]))
+                self.assertIn(name, self.lc("hook", self.sids[reader], "--force").stdout)
+                self.say_as(target, f"Taking: {name} reading evidence")
+                self.say_as(target, f"Assign: {name} @{successor}")
+                self.assertIn("unclaimed", self.ask(reader, "cmd", "board " + name)["info"])
+                self.assertFalse(self.raw_ask(target, "say", f"Taking: {name} reclaim")["ok"])
+                self.say_as(successor, f"Taking: {name} continuing")
+                self.say_as(successor, f"Done: {name} verified /tmp/evidence")
+                c.sendall(b"PRIVMSG #general :please acknowledge this owner message\r\n")
+                self.assertTrue(wait_for(lambda: "please acknowledge this owner message" in self.log()))
+                self.assertIn("please acknowledge this owner message", self.lc("hook", self.sids[reader], "--force").stdout)
+
+    def test_h_concurrent_hooks_and_claim_state_read(self):
+        reader, requester = self.new_reader(), self.new_reader()
+        name = "check-" + uuid.uuid4().hex[:8]
+        self.ask(requester, "cmd", f"request {name} @{reader} claim-topic blocked by /tmp/report")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(self.lc, "hook", self.sids[reader], "--force") for _ in range(2)]
+            results = [f.result() for f in futures]
+        self.assertEqual(sum(name in r.stdout for r in results), 1)
+        env = {**self.env, "LC_ROOM_FROM": "claim-check"}
+        env.pop("CLAIM_DIR", None)
+        env.pop("CLAIM_HOLDER", None)
+        result = subprocess.run([sys.executable, "-c", "from team.claim import room_state; room_state('claim-topic')"],
+                                cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(name, result.stdout)
+        self.assertIn("/tmp/report", result.stdout)
+        bad = self.raw_ask(requester, "say", "sk-abcdefghijklmnopqrstuvwx")
+        self.assertFalse(bad["ok"])
+        self.assertNotIn("sk-abcdefghijklmnopqrstuvwx", self.ask(requester, "cmd", "check claim-topic")["info"])
+
+    def test_i_owner_bypasses_a_full_batch_without_losing_older_messages(self):
+        reader, sender = self.new_reader(), self.names[1]
+        self.ask(reader, "cmd", "feed all")
+        for i in range(45):
+            self.say_as(sender, f"owner-burst-{i:02d}")
+        self.assertEqual(self.lc("say", "owner needs an answer now", sender="Lex").returncode, 0)
+        first = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertIn("owner needs an answer now", first)
+        second = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertNotIn("owner needs an answer now", second)
+        received = re.findall(r"owner-burst-\d\d", first + second)
+        self.assertEqual(received, [f"owner-burst-{i:02d}" for i in range(45)])
+        self.assertEqual(self.lc("hook", self.sids[reader], "--force").stdout, "")
 
     def bridge_out(self):
         with open(self.out.name) as f:
@@ -521,7 +732,7 @@ class Room(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = [line for line in result.stdout.splitlines() if re.match(r"\d\d:\d\d #", line)]
             self.assertLessEqual(len(lines), 40)
-            rows = [line.split(": ", 1)[1] for line in lines if re.search(r": burst-\d\d ", line)]
+            rows = [re.sub(r" \[e[0-9a-f]+\]$", "", line.split(": ", 1)[1]) for line in lines if re.search(r": burst-\d\d ", line)]
             got.extend(rows)
         self.assertEqual(got, expected)
 

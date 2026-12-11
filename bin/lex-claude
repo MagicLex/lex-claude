@@ -94,10 +94,12 @@ Usage:
   lex-claude tokens [--session ID] [--json]            Show measured Codex context tokens and the handoff threshold.
   lex-claude move --to main|alt|alt2|... [--dry-run] [ID...]    Resume live sessions on another account in their cmux surfaces.
   lex-claude move --restart [--message TEXT] [ID...]            Restart live sessions in place, each on its own account. --message: the kickoff prompt.
-  lex-claude say [#CHAN] TEXT                                   A line in the lanes' room (IRC on 127.0.0.1): #general, #gate or #lead-NAME. Every lane on every account reads it.
+  lex-claude say [#CHAN] TEXT                                   A line in the lanes' room (IRC on 127.0.0.1). Inboxes select mentions, subscriptions and request threads.
   lex-claude irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status   Read a channel back, join or leave one, start or stop the room's launchd job.
   lex-claude irc poll | leave                                  Read this session's new lines, or leave the room. Codex joins by thread ID.
   lex-claude irc who [TOPIC] | sub WORD... | view #CHAN WORD... | verb Name: EFFECT | client   Who uses what; this lane's subscriptions; a channel as a view of verbs and topics; a new verb; weechat set up for the room.
+  lex-claude irc request ID @TARGET TOPIC TEXT | get EVENT | thread ID | receipts EVENT | board [TOPIC] | check TOPIC | metrics
+  lex-claude irc sub Verb:@topic [--once] [--ttl SECONDS] | feed focused|all
   lex-claude room --to NAME... MESSAGE                          Ring those live sessions of this repo (pastes into their prompt, wakes an idle one). Without --to: lc say.
   lex-claude lane [--account NAME] [TASK | -]                   Start a Claude lane in a new cmux workspace with the lane kickoff as its first prompt (team/LANE.md in a team repo, else docs/LANE.md). -: the task from stdin.
   lex-claude team [on|off|alert on|off|role R|who R|config KEY] Team mode for the repo here (team/TEAM.md): status, switch, red alert, session role.
@@ -1372,11 +1374,15 @@ Available subcommands (run with `lc <cmd>`):
 - `tokens [--session ID] [--json]`           measured Codex context usage and handoff threshold
 - `move --to main|alt|alt2|... [--dry-run] [ID...]`  resume live sessions on another account (usage limit hit)
 - `move --restart [--message TEXT] [ID...]`   restart live sessions in place on their own account, so they load changed hooks and env (team mode switched on)
-- `say [#CHAN] TEXT`                          a line in the lanes' room, read by every lane on every account: `#general` (default), `#gate`, `#lead-NAME`; `lc claim` posts its `Using:` and `Released:` lines there itself
+- `say [#CHAN] TEXT`                          a line in the lanes' room: `#general` (default), `#gate`, `#lead-NAME`; focused inboxes select relevant lines; `lc claim` posts its `Using:` and `Released:` lines there itself
 - `irc read [#CHAN] [-n N]`                   read a channel back; `irc join|part #CHAN`; answer a `[room]` block with `lc say`; the header shows your nick, so omit your own name from the text
 - `irc poll|leave`                           read this session's new room lines, or leave; joined Codex threads also read through their trusted hooks
 - `irc who [TOPIC]`                           who uses and who waits for what; `lc say "Waiting: <resource> <reason>"` to be told when it is released; `irc sub WORD...` to also get lines with that verb or topic
 - `irc verb Name: EFFECT`                    define a shared verb with effect using, waiting, clear or none; `irc verbs` lists them; example: `irc verb Blocked: waiting`
+- `irc sub Verb:@topic [--once] [--ttl S]`    match a verb and topic together; `irc feed all|focused` chooses general-talk delivery
+- `irc request ID @TARGET TOPIC TEXT`        ask a live lane or role; answer with `Taking: ID ...`, then `Done: ID result + evidence`; only one lane owns it; `Dropped:` relinquishes it and the requester can `Cancel:` it
+- `irc get EVENT | thread ID`                fetch full evidence on demand; prefer a short useful fact and a durable reference; `Update: TOPIC ...` coalesces progress snapshots
+- `irc board [TOPIC] | check TOPIC`          active requests and resource state; check relevant updates before shared changes; `irc receipts EVENT` shows hook emission, not acceptance
 - `room --to NAME... MESSAGE`                 ring live sessions of this repo on other accounts (same account: use SendMessage); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
 - `lane [--account NAME] [TASK | -]`         start a new lane: cmux workspace + `lc claude` with the lane kickoff (team/LANE.md in a team repo, else docs/LANE.md), TASK filled in; `-` reads TASK from stdin (`lc lane - <<'EOF'`), so backticks in it stay text
 - `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|lead|lane`; `who ROLE`; `config KEY`

@@ -8,7 +8,10 @@
   room-irc.py join|part #chan          this session joins or leaves a channel
   room-irc.py poll|leave              read this session's new lines, or leave the room
   room-irc.py who [TOPIC]              who uses and who waits for what
-  room-irc.py sub|unsub WORD...        this session's hook also shows lines with that verb or topic; subs lists them
+  room-irc.py sub|unsub WORD...        verb, topic or Verb:@topic; sub accepts --once and --ttl SECONDS
+  room-irc.py feed focused|all         select relevant messages or include all general talk
+  room-irc.py request ID @TARGET TOPIC TEXT   a request with an explicit recipient and owner
+  room-irc.py get EVENT | thread ID | receipts EVENT | board [TOPIC] | check TOPIC | metrics
   room-irc.py view #chan WORD...       a channel that shows the lines with those verbs or topics; unview, views
   room-irc.py verb Name: using|waiting|clear|none   a new verb and what it does to the speaker's status; verbs
   room-irc.py hook SESSION_ID          new lines for a lane, for room-inbox.sh's additionalContext
@@ -34,24 +37,28 @@ State in ~/.claude/lex-claude/state/irc:
   room.json       statuses, subscriptions, added verbs and views
   seen/<sid>      the last line a lane's hook showed
 
-A lane's hook shows it the talk of #general and of the channels it joined, the lines whose verb
-or topic it is subscribed to (Need:, Taking:, Dropped: at first), the lines about a topic it has a
-status on, and any line that names its nick. An idle lane is woken (lc room --to) only by a line that names its nick, or by
-Lex's @all; the gate is never woken from here (team/TEAM.md, Gate queue).
+A lane's focused inbox shows mentions, subscriptions, resource talk and request threads.
+The all feed includes general talk. Full messages and hook receipts live in events.sqlite3.
+An idle lane can be woken by a mention, request update, resource release or the owner's reply.
+The gate is never woken from here (team/TEAM.md, Gate queue).
 """
 
 import asyncio
+import fcntl
 import glob
 import json
 import os
 import re
 import shutil
 import signal
+import shlex
 import socket
 import subprocess
 import sys
 import time
 import uuid
+
+from room_events import Events, PAGE_SIZE, event_id, matches
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
@@ -68,6 +75,7 @@ GONE_S = 600
 HOOK_FLOOR_S = 60
 HOOK_LINES = 40
 HOOK_CHARS = 300
+FEED = os.environ.get("LC_IRC_FEED", "focused")
 CONTEXT_LINES = 3  # the lines before a talk line that go with it, each cut at CONTEXT_CHARS
 CONTEXT_CHARS = 200
 CONTEXT_S = 900
@@ -83,7 +91,7 @@ VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
 VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Waiting:": "13", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
-    "#general": f"Talk and asks, read at each lane's next step. Need: <lane> wakes that lane. Only {OWNER}'s @all wakes other idle lanes; the gate is exempt.",
+    "#general": f"Shared talk and asks. Agent inboxes select mentions, subscriptions and request threads. Only {OWNER}'s @all wakes other idle lanes; the gate is exempt.",
     "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
     "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
@@ -93,14 +101,16 @@ TOPICS = {
 # A verb is the call a line opens with; the word after it is the line's topic ("Using: dev0 ..." is about dev0).
 # What a verb does to the speaker's status on that topic. A lane can add verbs (lc irc verb).
 VERBS = {"Using:": "using", "Waiting:": "waiting", "Released:": "clear", "Taking:": "", "Landed:": "", "Dropped:": "",
-         "Need:": "", "Filed:": "", "Stood down": ""}
+         "Need:": "", "Filed:": "", "Stood down": "", "Done:": "", "Cancel:": "", "Reply:": "", "Update:": "", "Assign:": ""}
 # A view is a channel that shows the lines of some verbs or topics. A line goes to the first view
 # that lists its verb (its home, logged there), else to #general, and is mirrored to every other
 # view that lists its verb or topic and, for a verb that sets a status, to the topic's own channel.
 VIEWS = {"#using": ["Using:", "Waiting:", "Released:"], "#work": ["Taking:", "Landed:", "Dropped:", "Stood down"], "#gate": ["Filed:"]}
 # What a lane's hook shows it with no subscription of its own: asks, and what stops two lanes doing one piece of work.
 SUBS = ["Need:", "Taking:", "Dropped:"]
-HELP = ("who [topic] | sub word... | unsub word... | subs | view #chan word... | unview #chan | views | "
+HELP = ("who [topic] | sub WORD... [--once] [--ttl SECONDS] | unsub WORD... | subs | feed focused|all | "
+        "request ID @TARGET TOPIC TEXT | get EVENT | thread ID | receipts EVENT | board [TOPIC] | check TOPIC | metrics | "
+        "view #chan word... | unview #chan | views | "
         "verb Name: using|waiting|clear|none | verbs. A word is a verb (Landed:) or a topic (dev0).")
 CONF = """[Global]
 Name = room.local
@@ -180,13 +190,26 @@ def team_root(cwd):
 
 
 _common = {}
+_role_errors = {}
 
 
 def role_of(sid, cwd):
     """The team role (gate, memory, lead, lane) lc team role recorded for a session, else ""."""
-    if cwd not in _common:
-        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd, capture_output=True, text=True)
-        _common[cwd] = "" if r.returncode else r.stdout.strip()
+    if not _common.get(cwd) or not os.path.isdir(_common[cwd]):
+        try:
+            r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                               cwd=cwd, capture_output=True, text=True, timeout=5)
+            common = r.stdout.strip() if r.returncode == 0 else ""
+            error = r.stderr.strip() or "git common directory unavailable"
+        except (OSError, subprocess.TimeoutExpired) as e:
+            common, error = "", str(e)
+        if not common or not os.path.isdir(common):
+            if _role_errors.get(cwd) != error:
+                print(f"room roles unavailable at {cwd}: {error}", file=sys.stderr, flush=True)
+                _role_errors[cwd] = error
+            return ""
+        _role_errors.pop(cwd, None)
+        _common[cwd] = common
     for name in (sid, sid.upper()):
         try:
             with open(os.path.join(_common[cwd], "lc-team", "roles", name)) as f:
@@ -275,7 +298,7 @@ def message_pieces(text, pills=""):
                 break
 
 
-def record(chan, nick, text, flag=""):
+def record(chan, nick, text, flag="", ts=None):
     """Append one line to the channel log; a line that looks like a secret is logged as refused.
     A letter after the time marks a line the hook leaves out: r the record of a ring (room.sh),
     m the mirror of a line whose home is another channel."""
@@ -284,7 +307,7 @@ def record(chan, nick, text, flag=""):
     path = log_path(chan)
     with open(path, "a") as f:
         row = text.replace("\n", "\\n")
-        f.write(f"{time.time_ns()}{flag}\t{nick}\t{row}\n")
+        f.write(f"{ts or time.time_ns()}{flag}\t{nick}\t{row}\n")
     if os.path.getsize(path) > LOG_MAX:
         with open(path, "rb") as f:
             f.seek(-LOG_MAX // 2, 2)
@@ -407,6 +430,7 @@ class Bridge:
         self.gone = {}  # session id -> when its process was last seen missing
         self.joins = self.load_joins()
         self.load_room()
+        self.events = Events(STATE)
 
     def load_joins(self):
         try:
@@ -424,6 +448,9 @@ class Bridge:
             d = {}
         self.state = d.get("status", {})  # key -> {topic: [state, epoch, line]}
         self.subs = d.get("subs", {})  # key -> [word]
+        self.leases = d.get("leases", {})
+        self.feeds = d.get("feeds", {})
+        self.autojoins = d.get("autojoins", {})
         self.verbs = {**VERBS, **d.get("verbs", {})}
         self.views = {**VIEWS, **d.get("views", {})}
 
@@ -435,11 +462,12 @@ class Bridge:
 
     def save(self):
         self.write("room.json", {
-            "status": self.state, "subs": self.subs,
+            "status": self.state, "subs": self.subs, "leases": self.leases, "feeds": self.feeds, "autojoins": self.autojoins,
             "verbs": {k: v for k, v in self.verbs.items() if VERBS.get(k) != v},
             "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
         data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
-                    "subs": self.subs.get(k, SUBS)} for k, c in self.clients.items()}
+                    "subs": self.subs.get(k, SUBS), "leases": self.leases.get(k, {}),
+                    "feed": self.feeds.get(k, FEED)} for k, c in self.clients.items()}
         self.write("nicks.json", {**data, "_verbs": sorted(self.verbs), "_who": self.who(), "_owner": OWNER})
 
     def who(self, topic="", but=""):
@@ -463,17 +491,63 @@ class Bridge:
 
     def command(self, key, line):
         """The room's settings, from lc irc and from the #room channel."""
-        w = line.split()
+        w = shlex.split(line)
         cmd, args = (w[0].lower() if w else "help"), w[1:]
         if cmd == "who":
             return self.who(args[0].lower() if args else "") or "nothing is in use"
         if cmd in ("sub", "unsub") and args:
+            words, expires, once = [], None, False
+            while args:
+                word, args = args[0], args[1:]
+                if word == "--once":
+                    once = True
+                elif word == "--ttl" and args and args[0].isdigit() and int(args[0]) > 0:
+                    expires, args = time.time() + int(args[0]), args[1:]
+                elif word.startswith("--"):
+                    raise ValueError("sub WORD... [--once] [--ttl positive-seconds]")
+                else:
+                    if "@" in word and not re.fullmatch(r"[A-Z][A-Za-z]{1,20}:@[a-z0-9_-]+", word):
+                        raise ValueError("scoped subscriptions use Verb:@topic, for example Released:@dev0")
+                    words.append(word)
+            if not words:
+                raise ValueError("a subscription needs a verb, topic or Verb:@topic")
             mine = set(self.subs.get(key, SUBS))
-            mine = mine | set(args) if cmd == "sub" else mine - set(args)
+            mine = mine | set(words) if cmd == "sub" else mine - set(words)
             self.subs[key] = sorted(mine)
+            for word in words:
+                self.leases.setdefault(key, {}).pop(word, None)
+                if cmd == "sub" and (expires or once):
+                    self.leases[key][word] = {"expires": expires, "once": once}
             return "subscribed to: " + " ".join(self.subs[key])
         if cmd == "subs":
-            return "subscribed to: " + " ".join(self.subs.get(key, SUBS)) + ". Plus the topics of your own statuses, and lines naming you."
+            return "subscribed to: " + " ".join(self.subs.get(key, SUBS)) + ". Leases: " + json.dumps(self.leases.get(key, {}))
+        if cmd == "feed" and args in (["focused"], ["all"]):
+            self.feeds[key] = args[0]
+            return "inbox feed: " + args[0]
+        names = {k: c.nick for k, c in self.clients.items()}
+        if cmd == "get" and len(args) == 1:
+            r = self.events.get(args[0])
+            return f"{event_id(r['id'])} {r['channel']} {r['nick']}: {r['text']}"
+        if cmd == "receipts" and len(args) == 1:
+            return self.events.receipts(args[0], names)
+        if cmd == "thread" and len(args) == 1:
+            return "\n".join(f"{event_id(r['id'])} {r['nick']}: {r['text']}" for r in self.events.thread(args[0])) or "No such thread."
+        if cmd in ("board", "check") and len(args) <= 1:
+            if cmd == "check" and not args:
+                raise ValueError("check needs a topic")
+            topic = args[0].lower() if args else ""
+            state = "\n".join(filter(None, [self.who(topic), self.events.board(topic, names)])) or "No active room state."
+            recent = self.events.db.execute("SELECT id,nick,text FROM events WHERE topic=? ORDER BY id DESC LIMIT 5", (topic,)).fetchall() if topic else []
+            return state + "".join(f"\n{event_id(r['id'])} {r['nick']}: {short(r['text'])}" for r in reversed(recent))
+        if cmd == "metrics":
+            return self.events.metrics()
+        if cmd == "request" and len(args) >= 4:
+            name, target, resource = args[:3]
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", name) or not re.fullmatch(r"[a-z0-9_-]+", resource):
+                raise ValueError("request id and topic must use lowercase letters, digits, - or _")
+            targets = self.resolve(target)
+            ref, note = self.publish(self.clients[key], "", f"Need: {name} {target} " + " ".join(args[3:]), targets, resource)
+            return f"request {name}: {event_id(ref)}\n{note}".rstrip()
         if cmd == "view" and len(args) > 1 and chan_ok(args[0].lower()) and args[0].lower() not in TOPICS:
             self.views[args[0].lower()] = args[1:]
             self.logger.join(args[0].lower())
@@ -490,6 +564,88 @@ class Bridge:
         if cmd == "verbs":
             return "\n".join(f"{v} {e or '-'}" for v, e in sorted(self.verbs.items()))
         return HELP
+
+    def resolve(self, target):
+        if not target.startswith("@"):
+            raise ValueError("request target must be @nick, @lead or @memory")
+        value = target[1:]
+        targets = [k for k, c in self.clients.items() if k not in self.gone and
+                   (c.nick == value or c.name == value or value in (c.role, c.role + "s") and c.role)]
+        if not targets:
+            raise ValueError(f"no live recipient for {target}; use lc irc status")
+        return targets
+
+    def audience(self, sender, chan, text, verb, topic, req):
+        recipients = set()
+        for key, c in self.clients.items():
+            if key == sender:
+                continue
+            words = [w for w in self.subs.get(key, SUBS)
+                     if not self.leases.get(key, {}).get(w, {}).get("expires") or
+                     self.leases[key][w]["expires"] > time.time()]
+            topics = self.state.get(key, {})
+            if req:
+                interested = key in {req["requester"], req["owner"], *json.loads(req["targets"])}
+                scoped = [w for w in words if "@" in w or not w.endswith(":")]
+                interested |= matches(scoped, verb, req["id"]) or matches(scoped, verb, req["topic"])
+                interested |= req["topic"] in topics
+            else:
+                interested = matches(words, verb, topic) or topic in topics
+                interested |= not verb and (chan in c.chans and chan != "#general" or
+                                             self.feeds.get(key, FEED) == "all" and chan == "#general")
+            interested |= mentions(text, c.nick, c.role, topics) or "@all" in text
+            if interested:
+                recipients.add(key)
+        return recipients
+
+    def publish(self, c, chan, text, targets=None, resource=None):
+        if SECRET.search(text):
+            raise ValueError("refused: the line looks like a secret")
+        verb, topic = parse(text, self.verbs)
+        if verb == "Need:" and targets is None:
+            m = re.match(r"Need: ([a-z0-9][a-z0-9_-]*) (@[A-Za-z0-9_-]+) .+", text)
+            if m:
+                targets = self.resolve(m[2])
+        if verb == "Assign:":
+            parts = text.split()
+            if len(parts) < 3:
+                raise ValueError("Assign: ID @target")
+            targets = self.resolve(parts[2])
+        req = self.events.transition(c.key, verb, topic, text, targets, resource)
+        if req and req["first_event"] and not chan:
+            chan = self.events.get(event_id(req["first_event"]))["channel"]
+        home, mirrors, note = self.place(c, chan, text)
+        ts = time.time_ns()
+        if req:
+            req.update(updated=ts, first_event=req["first_event"] or ts, last_event=ts)
+        recipients = self.audience(c.key, home, text, verb, topic, req)
+        if verb == "Update:" and not req:
+            recipients = self.events.changed_recipients(c.key, topic, text, recipients)
+        if c.nick == OWNER:
+            recipients.update(self.clients)
+        self.events.append(ts, home, c.key, c.nick, verb, req["topic"] if req else topic, text, recipients, req)
+        self.join(c, home)
+        for target in mirrors:
+            self.logger.join(target)
+        pieces = list(message_pieces(text, self.pills(c)))
+        for target in [home, *mirrors]:
+            for piece in pieces:
+                c.send(f"PRIVMSG {target} :{piece}")
+        for target in mirrors:
+            record(target, c.nick, text, "m", ts)
+        self.said(home, c.nick, text, ts)
+        for key in recipients:
+            for word, lease in list(self.leases.get(key, {}).items()):
+                if lease.get("once") and (matches([word], verb, topic) or req and matches([word], verb, req["topic"])):
+                    self.subs[key] = [w for w in self.subs.get(key, SUBS) if w != word]
+                    del self.leases[key][word]
+        if req:
+            note += f"\nrequest {req['id']}: {req['state']}; lc irc receipts {event_id(ts)}"
+            for key in recipients:
+                other = self.clients[key]
+                if other.status in ("idle", "shell") and not mentions(text, other.nick, other.role, self.state.get(key, {})):
+                    asyncio.ensure_future(self.wake(other, home, c.nick, short(text, HOOK_CHARS) + f" [get {event_id(ts)}]"))
+        return ts, note.strip()
 
     def dropped(self, client):
         if client is self.logger:
@@ -528,7 +684,11 @@ class Bridge:
             if not any(c.nick == nick for c in self.clients.values()):
                 self.said(chan.lower(), nick, text)
                 if chan.lower() == "#room":
-                    for row in self.command("irc-" + nick, text).splitlines():
+                    try:
+                        response = self.command("irc-" + nick, text)
+                    except (ValueError, KeyError) as e:
+                        response = str(e)
+                    for row in response.splitlines():
                         for piece in message_pieces(row):
                             self.logger.send(f"PRIVMSG #room :{piece}")
                     self.save()
@@ -550,6 +710,11 @@ class Bridge:
             mine = self.state.setdefault(c.key, {})
             if effect == "clear":
                 mine.pop(topic, None)
+                if room in self.autojoins.get(c.key, []):
+                    c.send(f"PART {room}")
+                    c.chans.discard(room)
+                    self.joins.get(c.key, set()).discard(room)
+                    self.autojoins[c.key].remove(room)
                 waiting = [w for k, w in self.clients.items() if self.state.get(k, {}).get(topic, [""])[0] == "waiting"]
                 for w in waiting:
                     if w.status in ("idle", "shell"):
@@ -561,6 +726,8 @@ class Bridge:
                 mine[topic] = [effect, int(time.time()), text[:200]]
                 note = (others + f". Talk to them in {room}." if others else f"{topic}: nobody else") if chan_ok(room) else ""
                 if chan_ok(room):
+                    if room not in c.chans:
+                        self.autojoins.setdefault(c.key, []).append(room)
                     self.join(c, room)
             if not mine:
                 self.state.pop(c.key, None)
@@ -574,8 +741,32 @@ class Bridge:
             asyncio.ensure_future(notify(f"{c.nick} to {OWNER}", text))
         return home, mirrors, note
 
-    def said(self, chan, nick, text):
-        text = record(chan, nick, text)
+    def said(self, chan, nick, text, ts=None):
+        if ts is None:
+            ts = time.time_ns()
+            if SECRET.search(text):
+                text = "[refused: the line looked like a secret]"
+            verb, topic = parse(text, self.verbs)
+            targets, req = None, None
+            m = re.match(r"(?:Need:|Assign:) ([a-z0-9][a-z0-9_-]*) (@[A-Za-z0-9_-]+)(?: .+)?$", text)
+            try:
+                if m:
+                    targets = self.resolve(m[2])
+                req = self.events.transition("irc-" + nick, verb, topic, text, targets)
+            except ValueError as e:
+                rejection = "Request not changed: " + str(e)
+                for piece in message_pieces(rejection):
+                    self.logger.send(f"PRIVMSG {chan} :{piece}")
+                text, verb, topic = rejection, "", ""
+            if req:
+                req.update(updated=ts, first_event=req["first_event"] or ts, last_event=ts)
+            recipients = self.audience("irc-" + nick, chan, text, verb, topic, req)
+            if verb == "Update:" and not req:
+                recipients = self.events.changed_recipients("irc-" + nick, topic, text, recipients)
+            if nick == OWNER:
+                recipients.update(self.clients)
+            self.events.append(ts, chan, "irc-" + nick, nick, verb, req["topic"] if req else topic, text, recipients, req)
+        text = record(chan, nick, text, ts=ts)
         everyone = nick == OWNER and "@all" in text
         if nick == OWNER:
             # The owner's line is shown at each lane's next step, not at its next minute.
@@ -640,6 +831,12 @@ class Bridge:
                     self.quit(c)
             elif not c.cwd and now - c.used > GONE_S:
                 self.quit(c)
+        for key, leases in list(self.leases.items()):
+            for word, lease in list(leases.items()):
+                if lease.get("expires") and lease["expires"] <= time.time():
+                    self.subs[key] = [w for w in self.subs.get(key, SUBS) if w != word]
+                    del leases[word]
+        self.save()
         self.logger.send("LIST")
 
     def quit(self, c):
@@ -665,7 +862,9 @@ class Bridge:
             if req["key"] not in self.clients and req.get("chans") is not None:
                 self.joins[req["key"]] = {chan for chan in req["chans"] if chan_ok(chan)}
             c = await self.client(req["key"], req["name"])
-            chan, info = req.get("chan") or "", ""
+            chan, info, ref = req.get("chan") or "", "", None
+            if chan and not chan_ok(chan):
+                raise ValueError("bad channel: use # followed by lowercase letters, digits, - or _")
             if req["op"] == "cmd":
                 info = self.command(c.key, req["text"])
             elif req["op"] in ("say", "ring"):
@@ -673,24 +872,23 @@ class Bridge:
                 ring = req["op"] == "ring"
                 # One message: its lines stay together, a list written on one line is broken into its items.
                 text = layout(req["text"])
-                home, mirrors, note = (chan or "#general", [], "") if ring else self.place(c, chan, text)
-                info = note
-                self.join(c, home)
-                for target in mirrors:
-                    self.logger.join(target)
-                pieces = list(message_pieces(text, self.pills(c)))
-                for target in [home, *mirrors]:
-                    for piece in pieces:
-                        c.send(f"PRIVMSG {target} :{piece}")
-                for target in mirrors:
-                    record(target, c.nick, text, "m")
+                if SECRET.search(text):
+                    raise ValueError("refused: the line looks like a secret")
                 if ring:
+                    home = chan or "#general"
+                    self.join(c, home)
+                    pieces = list(message_pieces(text, self.pills(c)))
+                    for piece in pieces:
+                        c.send(f"PRIVMSG {home} :{piece}")
                     record(home, c.nick, text, "r")
                 else:
-                    self.said(home, c.nick, text)
+                    ref, info = self.publish(c, chan, text)
+                    home = self.events.get(event_id(ref))["channel"]
                 chan = home
             elif req["op"] == "join":
                 self.join(c, chan)
+                if chan in self.autojoins.get(c.key, []):
+                    self.autojoins[c.key].remove(chan)
             elif req["op"] == "part":
                 c.send(f"PART {chan}")
                 c.chans.discard(chan)
@@ -703,7 +901,8 @@ class Bridge:
             if req["op"] != "leave":
                 await c.writer.drain()
             self.save()
-            out = {"ok": True, "nick": c.nick, "chan": chan, "chans": sorted(c.chans), "info": info}
+            out = {"ok": True, "nick": c.nick, "chan": chan, "chans": sorted(c.chans), "info": info,
+                   "event": event_id(ref) if ref else None}
         except Exception as e:  # the caller gets the reason, the bridge keeps serving
             out = {"ok": False, "err": f"{type(e).__name__}: {e}"}
         writer.write((json.dumps(out) + "\n").encode())
@@ -833,7 +1032,8 @@ def cmd_say(args, ring=False):
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
     out = call("ring" if ring else "say", chan, text)
-    print(f"said in {out['chan']} as {out['nick']}" + (f"\n{out['info']}" if out.get("info") else ""))
+    print(f"said in {out['chan']} as {out['nick']}" + (f" ({out['event']})" if out.get("event") else "") +
+          (f"\n{out['info']}" if out.get("info") else ""))
 
 
 def cmd_read(args):
@@ -845,11 +1045,29 @@ def cmd_read(args):
 
 
 def cmd_hook(args):
+    sid = args[0].lower()
+    if not re.fullmatch(r"[a-z0-9_-]+", sid):
+        return
+    os.makedirs(os.path.join(STATE, "seen"), exist_ok=True)
+    with open(os.path.join(STATE, "seen", sid + ".lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        events = Events(STATE) if os.path.isfile(os.path.join(STATE, "events.sqlite3")) else None
+        try:
+            hook_lines(args, events)
+        finally:
+            if events:
+                events.close()
+
+
+def hook_lines(args, events):
     """Lines a lane has not seen: calls, lines naming it and Lex's lines, at most HOOK_LINES, at most every HOOK_FLOOR_S."""
     sid = args[0].lower()
     seen_path = os.path.join(STATE, "seen", sid)
     try:
-        if time.time() - os.path.getmtime(seen_path) < HOOK_FLOOR_S:
+        if "--force" not in args and time.time() - os.path.getmtime(seen_path) < HOOK_FLOOR_S:
             return
         with open(seen_path) as f:
             seen = int(f.read().strip() or 0)
@@ -869,34 +1087,49 @@ def cmd_hook(args):
     cutoff = time.time_ns()
     if first:
         seen = cutoff - 3 * 3600 * 10**9
+    archive = {r["id"]: r for r in events.rows(seen)} if events else {}
+    if len(archive) == PAGE_SIZE:
+        cutoff = min(cutoff, max(archive))
+    recipients = events.recipients(seen, cutoff) if events else {}
+    settled = events.settled(sid, seen) if events else set()
     subs, topics = set(mine.get("subs", SUBS)), set(mine.get("topics", []))
     views = set(VIEWS) | {"#general", "#room"}
     owner = every.get("_owner", OWNER)
     lanes = [v for k, v in every.items() if not k.startswith("_")]
     rows, extra = [], {}
-    for chan in sorted(set(mine["chans"]) | views):
-        said = [r for r in lines(chan, seen - CONTEXT_S * 10**9) if not r[3] and r[0] <= cutoff]
+    for chan in sorted(set(mine["chans"]) | views | {r["channel"] for r in archive.values()}):
+        history = {r[0]: r for r in lines(chan, seen - CONTEXT_S * 10**9) if not r[3] and r[0] <= cutoff}
+        history.update({ts: (ts, r["nick"], r["text"], "") for ts, r in archive.items() if r["channel"] == chan and ts <= cutoff})
+        said = sorted(history.values())
         for i, (ts, nick, text, _) in enumerate(said):
             # Its own lines are left out; so are the record of a ring (its lanes got the ring) and mirrors.
-            if ts <= seen or nick == mine["nick"]:
+            if ts <= seen or ts in settled or nick == mine["nick"]:
+                continue
+            archived = archive.get(ts)
+            if archived and archived["sender"] == sid:
                 continue
             verb, topic = parse(text, every.get("_verbs", list(VERBS)))
             earlier = [r for r in said[:i] if r[1] != owner]
             answers_me = (nick == owner and "@all" not in text and earlier and earlier[-1][1] == mine["nick"]
                           and not any(mentions(text, v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes))
-            if mentions(text, mine["nick"], mine.get("role", ""), topics) or "@all" in text or answers_me:
+            replay = archived and not archived["thread"] and mine.get("feed", FEED) == "all" and chan in mine["chans"] and chan not in views
+            if archived and sid not in recipients.get(ts, set()) and not answers_me and not replay:
+                continue
+            if archived and not answers_me:
+                rows.append((ts, chan, nick, text))
+            elif nick == owner or mentions(text, mine["nick"], mine.get("role", ""), topics) or "@all" in text or answers_me:
                 rows.append((ts, chan, nick, text + (f" [{owner} names nobody: this answers your line before it]" if answers_me else "")))
             elif verb:
                 # A verb line is shown to the lanes subscribed to its verb or topic, or with a status on its topic.
-                if verb in subs or topic in subs or topic in topics:
+                if archived or matches(subs, verb, topic) or topic in topics:
                     rows.append((ts, chan, nick, text))
                 continue
-            elif not first and chan not in views - {"#general"}:
+            elif not first and chan not in views - {"#general"} and (chan != "#general" or mine.get("feed", FEED) == "all"):
                 # Talk: #general, and the channels this lane joined (a lead's, a topic's).
                 rows.append((ts, chan, nick, text))
             else:
                 continue
-            if verb:
+            if verb or (mine.get("feed", FEED) == "focused" and nick != owner):
                 continue
             # Talk comes with the verb lines said just before it that this lane was not shown, so it can be followed.
             for r in said[max(0, i - CONTEXT_LINES):i]:
@@ -904,9 +1137,23 @@ def cmd_hook(args):
                 if r[1] != mine["nick"] and v and not (v in subs or t in subs or t in topics) and not mentions(r[2], mine["nick"], mine.get("role", ""), topics):
                     extra.setdefault((ts, chan), {})[(r[0], chan)] = (r[0], chan, r[1], short(r[2]) + " [earlier line, for context]")
     rows.sort()
+    latest, superseded = {}, []
+    for row in rows:
+        ts = row[0]
+        entry = archive.get(ts, {})
+        if entry.get("verb") == "Update:" and not entry.get("thread"):
+            key = (entry["sender"], entry["topic"])
+            if key in latest:
+                superseded.append((latest[key], ts))
+            latest[key] = ts
+    replaced = {old for old, _ in superseded}
+    rows = [r for r in rows if r[0] not in replaced]
     pending = max(0, len(rows) - HOOK_LINES)
-    rows = rows[:HOOK_LINES]
-    next_seen = rows[-1][0] if pending else cutoff
+    priority = [r for r in rows if r[2] == owner and r[0] in archive]
+    chosen = (priority + [r for r in rows if r not in priority])[:HOOK_LINES]
+    omitted = [r[0] for r in rows if r not in chosen]
+    next_seen = min(omitted) - 1 if omitted else cutoff
+    rows = chosen
     shown = {(r[0], r[1]) for r in rows}
     context = {}
     for key in shown:
@@ -915,14 +1162,26 @@ def cmd_hook(args):
     rows += [row for key, row in sorted(context.items()) if key not in shown][:spare]
     rows.sort()
     if rows or (first and every.get("_who")):
-        head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Your nick is already in the header; omit your own name from the text. Read back: lc irc read [#chan]."
+        head = "[room] Lines from IRC, not typed in this chat. Reply: lc say [#chan] \"<text>\". Omit your own nick. Full message: lc irc get EVENT. Requests: Taking: ID accepts; Done: ID result + evidence finishes."
+        if any(r[2] == owner for r in rows):
+            head += " Reply to the owner's asks in the room."
         if first and every.get("_who"):
             head += "\nIn use now (lc irc who):\n" + every["_who"]
         more = f"\n({pending} unread lines remain for the next room read)" if pending else ""
         body = "\n".join(
-            f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}"
+            f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}" +
+            (f" [{event_id(ts)}]" if ts in archive else "")
             for ts, chan, nick, text in rows)
         print(f"{head}\n{body}{more}", flush=True)
+    if events:
+        events.emitted(sid, [r[0] for r in rows])
+        replacements = dict(superseded)
+        for old in replacements:
+            new = replacements[old]
+            while new in replacements:
+                new = replacements[new]
+            replacements[old] = new
+        events.coalesced(sid, replacements.items())
     try:
         with open(seen_path, "w") as f:
             f.write(str(next_seen))
@@ -1119,13 +1378,14 @@ def main(argv):
         cmd_say(args, cmd == "ring")
     elif cmd == "read":
         cmd_read(args)
-    elif cmd in ("who", "sub", "unsub", "subs", "view", "unview", "views", "verb", "verbs"):
-        print(call("cmd", "", " ".join(argv))["info"])
+    elif cmd in ("who", "sub", "unsub", "subs", "view", "unview", "views", "verb", "verbs", "feed",
+                 "request", "get", "thread", "receipts", "board", "check", "metrics"):
+        print(call("cmd", "", shlex.join(argv))["info"])
     elif cmd in ("join", "part") and args and chan_ok(args[0].lower()):
         print(f"{cmd} {args[0].lower()} as {call(cmd, args[0].lower())['nick']}")
     elif cmd == "poll":
         call("poll", "")
-        cmd_hook([me()[0]])
+        cmd_hook([me()[0], "--force"])
     elif cmd == "leave":
         print(f"left as {call('leave', '')['nick']}")
     elif cmd == "go" and args:

@@ -1,0 +1,187 @@
+"""Durable room events, request ownership and hook receipts. Uses the local SQLite store."""
+
+import json
+import os
+import re
+import sqlite3
+import time
+
+PAGE_SIZE = 1000
+
+
+def event_id(value):
+    return "e" + format(value, "x")
+
+
+def event_number(value):
+    if not re.fullmatch(r"e[0-9a-f]{1,16}", value):
+        raise ValueError("event id must be e followed by hexadecimal digits")
+    return int(value[1:], 16)
+
+
+def matches(words, verb, topic):
+    return any(w == verb or w.lower() == topic or w == verb + "@" + topic for w in words)
+
+
+class Events:
+    def __init__(self, directory):
+        self.db = sqlite3.connect(os.path.join(directory, "events.sqlite3"), timeout=2)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY, channel TEXT NOT NULL, sender TEXT NOT NULL,
+                nick TEXT NOT NULL, verb TEXT NOT NULL, topic TEXT NOT NULL,
+                thread TEXT NOT NULL, text TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS events_topic ON events(topic, id);
+            CREATE INDEX IF NOT EXISTS events_sender_topic ON events(sender, topic, verb, id);
+            CREATE INDEX IF NOT EXISTS events_thread ON events(thread, id);
+            CREATE TABLE IF NOT EXISTS deliveries (
+                event INTEGER NOT NULL REFERENCES events(id), recipient TEXT NOT NULL,
+                emitted INTEGER, superseded INTEGER, PRIMARY KEY(event, recipient));
+            CREATE INDEX IF NOT EXISTS deliveries_recipient ON deliveries(recipient, emitted, event);
+            CREATE TABLE IF NOT EXISTS requests (
+                id TEXT PRIMARY KEY, requester TEXT NOT NULL, targets TEXT NOT NULL,
+                topic TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
+                updated INTEGER NOT NULL, first_event INTEGER NOT NULL, last_event INTEGER NOT NULL);
+        """)
+
+    def close(self):
+        self.db.close()
+
+    def request(self, name):
+        row = self.db.execute("SELECT * FROM requests WHERE id=?", (name,)).fetchone()
+        return dict(row) if row else None
+
+    def append(self, ts, channel, sender, nick, verb, topic, text, recipients, request=None):
+        thread = request["id"] if request else ""
+        with self.db:
+            if request:
+                self.db.execute("""INSERT INTO requests VALUES (:id,:requester,:targets,:topic,
+                    :owner,:state,:updated,:first_event,:last_event)
+                    ON CONFLICT(id) DO UPDATE SET owner=excluded.owner, targets=excluded.targets, state=excluded.state,
+                    updated=excluded.updated, last_event=excluded.last_event""", request)
+            self.db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
+                            (ts, channel, sender, nick, verb, topic, thread, text))
+            self.db.executemany("INSERT INTO deliveries(event,recipient) VALUES (?,?)",
+                                [(ts, sid) for sid in set(recipients) if sid != sender])
+
+    def changed_recipients(self, sender, topic, text, recipients):
+        changed = set()
+        for sid in recipients:
+            row = self.db.execute("""SELECT e.text FROM events e JOIN deliveries d ON d.event=e.id
+                WHERE e.sender=? AND e.topic=? AND e.verb='Update:' AND d.recipient=?
+                ORDER BY e.id DESC LIMIT 1""", (sender, topic, sid)).fetchone()
+            if row is None or row[0] != text:
+                changed.add(sid)
+        return changed
+
+    def transition(self, sender, verb, topic, text, targets=None, resource=None):
+        """Validate before publishing. Delivery alone never accepts a request."""
+        req = self.request(topic)
+        if verb == "Assign:":
+            if not req or sender not in (req["requester"], req["owner"]):
+                raise ValueError("only the requester or owner can reassign a request")
+            if req["state"] in ("done", "cancelled"):
+                raise ValueError("a closed request cannot be reassigned")
+            if not targets:
+                raise ValueError("Assign: needs a live @target")
+            req.update(targets=json.dumps(targets), owner="", state="open")
+        elif targets is not None:
+            if req:
+                raise ValueError(f"request {topic} already exists; use Reply: {topic} or a new id")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", topic):
+                raise ValueError("request id must use lowercase letters, digits, - or _")
+            req = dict(id=topic, requester=sender, targets=json.dumps(targets), topic=resource or topic,
+                       owner="", state="open", updated=0, first_event=0, last_event=0)
+        elif req:
+            if verb in ("Taking:", "Done:", "Dropped:", "Cancel:"):
+                if req["state"] in ("done", "cancelled"):
+                    raise ValueError(f"request {topic} is {req['state']}; use a new request id")
+                if verb == "Taking:":
+                    if req["owner"] and req["owner"] != sender:
+                        raise ValueError(f"request {topic} already has an owner")
+                    if sender not in json.loads(req["targets"]) and sender != req["requester"]:
+                        raise ValueError(f"request {topic} is addressed to another lane")
+                    req.update(owner=sender, state="accepted")
+                elif verb == "Cancel:":
+                    if sender != req["requester"]:
+                        raise ValueError("only the requester can cancel this request")
+                    req["state"] = "cancelled"
+                else:
+                    if req["owner"] != sender:
+                        raise ValueError("only the owner can finish or release this request")
+                    if verb == "Done:":
+                        if len(text.split(None, 2)) < 3:
+                            raise ValueError("Done: needs a result and an evidence reference")
+                        req["state"] = "done"
+                    else:
+                        req.update(owner="", state="open")
+        return req
+
+    def get(self, ref):
+        row = self.db.execute("SELECT * FROM events WHERE id=?", (event_number(ref),)).fetchone()
+        if row is None:
+            raise ValueError(f"event {ref} not found")
+        return dict(row)
+
+    def rows(self, after=0):
+        return [dict(r) for r in self.db.execute("SELECT * FROM events WHERE id>? ORDER BY id LIMIT ?", (after, PAGE_SIZE))]
+
+    def emitted(self, sid, ids):
+        now = time.time_ns()
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO deliveries(event,recipient) SELECT id,? FROM events WHERE id=?",
+                                [(sid, ts) for ts in ids])
+            self.db.executemany("UPDATE deliveries SET emitted=COALESCE(emitted,?) WHERE event=? AND recipient=?",
+                                [(now, ts, sid) for ts in ids])
+
+    def coalesced(self, sid, pairs):
+        with self.db:
+            self.db.executemany("UPDATE deliveries SET superseded=? WHERE event=? AND recipient=? AND emitted IS NULL",
+                                [(new, old, sid) for old, new in pairs])
+
+    def recipients(self, after=0, until=2**63 - 1):
+        result = {}
+        for row in self.db.execute("SELECT event,recipient FROM deliveries WHERE event>? AND event<=?", (after, until)):
+            result.setdefault(row["event"], set()).add(row["recipient"])
+        return result
+
+    def settled(self, sid, after):
+        return {r[0] for r in self.db.execute(
+            "SELECT event FROM deliveries WHERE recipient=? AND event>? AND (emitted IS NOT NULL OR superseded IS NOT NULL)",
+            (sid, after))}
+
+    def receipts(self, ref, names):
+        req = self.request(ref)
+        row = self.get(event_id(req["first_event"]) if req else ref)
+        receipts = self.db.execute("SELECT recipient,emitted,superseded FROM deliveries WHERE event=? ORDER BY recipient", (row["id"],))
+        result = [f"{names.get(r['recipient'], r['recipient'])}: " +
+                  ("emitted to hook" if r["emitted"] else "superseded by " + event_id(r["superseded"]) if r["superseded"] else "queued for hook") for r in receipts]
+        if req:
+            owner = names.get(req["owner"], req["owner"] or "unclaimed")
+            result.insert(0, f"{ref}: {req['state']}; owner {owner}")
+        return "\n".join(result) or "No agent recipients. IRC display is separate."
+
+    def board(self, topic, names):
+        query = "SELECT * FROM requests WHERE state IN ('open','accepted')"
+        args = ()
+        if topic:
+            query += " AND (topic=? OR id=?)"
+            args = (topic, topic)
+        rows = self.db.execute(query + " ORDER BY updated", args)
+        result = []
+        for r in rows:
+            owner = names.get(r["owner"], r["owner"] + " (offline)") if r["owner"] else "unclaimed"
+            result.append(f"{r['id']} [{r['topic']}]: {r['state']}, {owner}; latest {event_id(r['last_event'])}")
+        return "\n".join(result)
+
+    def thread(self, name, limit=20):
+        return [dict(r) for r in reversed(self.db.execute(
+            "SELECT * FROM events WHERE thread=? ORDER BY id DESC LIMIT ?", (name, limit)).fetchall())]
+
+    def metrics(self):
+        events = self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        sent, emitted, superseded = self.db.execute("SELECT COUNT(*),COUNT(emitted),COUNT(superseded) FROM deliveries").fetchone()
+        outstanding = self.db.execute("SELECT COUNT(*) FROM requests WHERE state='open'").fetchone()[0]
+        return f"events: {events}; queued deliveries: {sent - emitted - superseded}; emitted deliveries: {emitted}; superseded: {superseded}; unclaimed requests: {outstanding}"

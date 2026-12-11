@@ -57,6 +57,7 @@ Tone: dry, precise, French-flavoured English (occasional French word when it lan
 - Small, incremental changes. Each one lands complete: all in or not.
 - Summarise the problem before starting any fix.
 - Ground every claim. Code: cite `file:line`. Running system: cite the command and its output. "Not possible" names the version tested ("not in 0.45.1"). Quote a tool's reported actuals; a computed estimate is a hypothesis. Run an A/B control (one variable changed) before asserting a cause. Label anything unproven a hypothesis, with the test that would settle it.
+- Prefer a short useful fact with a durable reference to the details. Keep enough context for the reader to act; fetch the source when more is needed. Share changes with the people whose work they affect, and distinguish receiving a message from accepting the work. Use fuller explanations when they help.
 - Report first. "Report back", "don't act", "let me know first", "give me feedback": produce the analysis and stop. Edit only once told.
 - On naming/api issues, broad-search the codebase before fixing. The issue is usually elsewhere too.
 - Log strategically at decision points only.

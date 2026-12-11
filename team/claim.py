@@ -233,6 +233,22 @@ def say(line):
         print(f"not in the room ({e}): send the Using: line by SendMessage", file=sys.stderr)
 
 
+def room_state(resource):
+    """Show current coordination state before the caller acts on a shared resource."""
+    if "CLAIM_DIR" in os.environ or "CLAIM_HOLDER" in os.environ:
+        return
+    irc = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "room-irc.py")
+    try:
+        result = subprocess.run([sys.executable, irc, "check", resource], capture_output=True,
+                                text=True, timeout=CALL_SECONDS, stdin=subprocess.DEVNULL)
+        if result.returncode:
+            print(f"room state unavailable for {resource}: check with the affected lanes before acting", file=sys.stderr)
+        elif result.stdout.strip():
+            print(f"Room state for {resource}:\n{result.stdout.strip()}")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"room state unavailable for {resource}: {e}", file=sys.stderr)
+
+
 def release(directory, me, res):
     with Locked(directory, time.monotonic() + LOCK_SECONDS):
         rec = read(directory, res)
@@ -321,6 +337,8 @@ def main(argv):
             else:
                 die(f"unknown argument {rest[0]}")
         code = take(directory, me, res, intent, wait, over)
+        if code == 0:
+            room_state(res)
     elif cmd == "release":
         code = release(directory, me, res)
     if cmd in ("take", "release"):
