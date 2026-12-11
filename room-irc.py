@@ -829,7 +829,8 @@ CLIENT = [
     # An empty row between the last message and the status bar.
     "/bar add spacer window bottom 1 0 spacer_blank",
     "/bar set spacer priority 400",
-    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"',
+    # A line that names the owner gets a yellow bar before its header and its text, and "for you" in the header.
+    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*/${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}/prefix"',
     '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^… " '
     # The pills "[[a|b]] " that open a line: kept apart in tg_message_nocolor as coloured blocks, cut from the message.
     '"/^([^[]|\\[[^[]).*$//tg_message_nocolor /^\\[\\[([^]]*)\\]\\].*$/${{re:1}}/tg_message_nocolor '
@@ -837,7 +838,9 @@ CLIENT = [
     '/^(.+)$/${{color:black,cyan}}${{esc:\\x20}}${{re:1}}${{esc:\\x20}}${{color:reset}}${{esc:\\x20}}${{esc:\\x20}}/tg_message_nocolor '
     '/^\\[\\[[^]]*\\]\\].//message" '
     '"/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape \\t ;/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape '
-    '\\t${{info:nick_color,${{tg_tag_nick}}}}${{color:bold}}${{tg_tag_nick}}${{color:reset}}  ${{tg_message_nocolor}}${{color:darkgray}}${{date:%H:%M}}"',
+    '\\t${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}${{info:nick_color,${{tg_tag_nick}}}}${{color:bold}}${{tg_tag_nick}}${{color:reset}}  '
+    '${{tg_message_nocolor}}${{color:darkgray}}${{date:%H:%M}}'
+    '${{if:${{highlight}}?${{esc:\\x20}}${{esc:\\x20}}${{color:black,yellow}}${{esc:\\x20}}for${{esc:\\x20}}you${{esc:\\x20}}}}"',
     # A click on a name in a message's header brings that lane's cmux tab to the front.
     "/set weechat.look.mouse on",
     "/mouse enable",
