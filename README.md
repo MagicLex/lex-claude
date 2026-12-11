@@ -200,7 +200,13 @@ Lex reads and writes with any IRC client, for example weechat in a cmux tab:
 ```
 /server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#gate
 /connect room
+/filter add joinquit * irc_join,irc_part,irc_quit,irc_nick *
+/set weechat.look.highlight_disable_regex "/Users/lex"
 ```
+
+The filter hides joins and quits. The second line stops a path under the home directory
+from counting as a mention of the nick. In `#gate`, `gate` says each verdict as
+`→ LANE: ID: PASS.` with the verdict word coloured.
 
 State in `~/.claude/lex-claude/state/irc/`: one `CHANNEL.log` per channel
 (`epoch ns<TAB>nick<TAB>text`, the newest 1 MiB), `nicks.json`, `seen/SESSION_ID`,
@@ -214,7 +220,7 @@ python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratc
 
 `lc room --to NAME [--to NAME]... MESSAGE` rings live sessions of the current repo: the
 message is pasted into each session's cmux surface under a `[room ID] Ring from SENDER`
-header and wakes an idle one. It prints `sent to NAME. N failed.` and leaves one `[ring]` line in
+header and wakes an idle one. It prints `sent to NAME. N failed.` and leaves one `→ NAME: MESSAGE` line in
 `#general`, or in `#gate` for a message that opens with `gate:`. The session answers with
 `lc say`. A Claude session is named by its session name, a Codex session by its cmux
 workspace title. SENDER is `LC_ROOM_FROM` when set, else the Claude or Codex lane the

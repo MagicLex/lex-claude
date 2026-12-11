@@ -54,6 +54,8 @@ SECRET = re.compile(
     r"|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._~+/-]{20,}"
     r"|(?i:password|passwd|secret|api[_-]?key|token)\s*[=:]\s*\S{8,}|subscription[\w.-]*\.tsx?"
 )
+VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
+VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}  # mIRC colours: green, orange, red
 CONF = """[Global]
 Name = room.local
 Info = lex-claude lanes
@@ -358,8 +360,11 @@ class Bridge:
                 keep = record if req["op"] == "ring" else self.said
                 for part in req["text"].splitlines():
                     for i in range(0, len(part), 380):
-                        c.send(f"PRIVMSG {chan} :{part[i:i + 380]}")
-                        keep(chan, c.nick, part[i:i + 380])
+                        piece = part[i:i + 380]
+                        # A verdict word is coloured for IRC clients only; the log keeps plain text.
+                        shown = VERDICT.sub(lambda m: f"\x03{VERDICT_COLOR[m.group()]}{m.group()}\x03", piece) if req["op"] == "ring" else piece
+                        c.send(f"PRIVMSG {chan} :{shown}")
+                        keep(chan, c.nick, piece)
             elif req["op"] == "join":
                 self.join(c, chan)
             elif req["op"] == "part":
@@ -508,8 +513,8 @@ def cmd_hook(args):
     rows = []
     for chan in sorted(set(mine["chans"]) | {"#gate"}):
         for ts, nick, text in lines(chan, seen):
-            # "[ring] > lanes: text" is the record of a ring (room.sh): its lanes got the ring itself.
-            if nick == mine["nick"] or text.startswith("[ring] "):
+            # "→ lanes: text" is the record of a ring (room.sh): its lanes got the ring itself.
+            if nick == mine["nick"] or text.startswith("→ "):
                 continue
             named = mentions(text, mine["nick"])
             if named or (chan != "#gate" and (text.startswith(CALLS) or (nick == "Lex" and not first))):
