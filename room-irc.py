@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+"""The lanes' room: a local IRC server (ngircd) and the bridge that puts every session in it.
+
+  room-irc.py serve                    launchd runs this: starts ngircd, holds one nick per live session
+  room-irc.py say [#chan] TEXT         post as the session this runs under (default #general)
+  room-irc.py read [#chan] [-n N]      the last N lines of a channel (default #general, 50)
+  room-irc.py join|part #chan          this session joins or leaves a channel
+  room-irc.py hook SESSION_ID          new lines for a lane, for room-inbox.sh's additionalContext
+  room-irc.py up|down|status           install and start, or stop, the launchd job
+
+Channels: #general (every lane), #gate (gate queue and verdicts), #lead-<name> (a lead's lanes).
+The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
+
+The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
+.claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex sessions,
+scripts and Lex's shell get a nick at their first say. State in ~/.claude/lex-claude/state/irc:
+  <channel>.log   "epoch ns<TAB>nick<TAB>text", newest LOG_MAX bytes
+  nicks.json      session id -> nick, name and channels, for the hook
+  seen/<sid>      the last line a lane's hook showed
+
+A lane's hook shows only lines that open with a call (Using:, Need:, ...), name its nick, or
+come from Lex. An idle lane is woken (lc room --to) only by a line that names its nick, or by
+Lex's @all; the gate is never woken from here (team/TEAM.md, Gate queue).
+"""
+
+import asyncio
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
+PORT = int(os.environ.get("LC_IRC_PORT") or 6667)
+SOCK = os.path.join(STATE, "bridge.sock")
+SESSIONS = os.environ.get("LC_IRC_SESSIONS") or os.path.expanduser("~/.claude*/sessions/*.json")
+LABEL = "com.lex-claude.room-irc"
+PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
+LOG_MAX = 1 << 20
+NICK_MAX = 31
+SCAN_S = 5
+GONE_S = 600
+HOOK_FLOOR_S = 60
+HOOK_LINES = 40
+CALLS = ("Using:", "Released:", "Taking:", "Need:", "Landed:", "Dropped:", "Filed:", "Stood down")
+SECRET = re.compile(
+    r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._~+/-]{20,}"
+    r"|(?i:password|passwd|secret|api[_-]?key|token)\s*[=:]\s*\S{8,}|subscription[\w.-]*\.tsx?"
+)
+CONF = """[Global]
+Name = room.local
+Info = lex-claude lanes
+Listen = 127.0.0.1
+Ports = {port}
+PidFile = {state}/ngircd.pid
+[Limits]
+MaxConnectionsIP = 0
+MaxNickLength = {nick}
+MaxJoins = 0
+MaxPenaltyTime = 0
+PingTimeout = 300
+[Options]
+Ident = no
+PAM = no
+DNS = no
+"""
+
+
+def die(msg, code=1):
+    print(f"irc: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def chan_ok(c):
+    return bool(re.fullmatch(r"#[a-z0-9_-]{1,40}", c))
+
+
+def log_path(chan):
+    return os.path.join(STATE, chan.lstrip("#") + ".log")
+
+
+def sanitize(name):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", name).strip("_")[:NICK_MAX] or "lane"
+
+
+def sessions():
+    """Session files of every account: dicts with sessionId (lower), name, pid, cwd, status, kind."""
+    out = []
+    for f in glob.glob(SESSIONS):
+        try:
+            with open(f) as fh:
+                d, _ = json.JSONDecoder().raw_decode(fh.read())
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("sessionId") and isinstance(d.get("pid"), int):
+            d["sessionId"] = d["sessionId"].lower()
+            out.append(d)
+    return out
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+_team = {}
+
+
+def team_root(cwd):
+    """The checkout with .claude/team.json that holds cwd, else ""."""
+    if cwd not in _team:
+        d, found = cwd, ""
+        while d and d != "/":
+            if os.path.isfile(os.path.join(d, ".claude", "team.json")):
+                found = d
+                break
+            d = os.path.dirname(d)
+        _team[cwd] = found
+    return _team[cwd]
+
+
+def is_gate(sid, cwd):
+    r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd, capture_output=True, text=True)
+    if r.returncode:
+        return False
+    for name in (sid, sid.upper()):
+        try:
+            with open(os.path.join(r.stdout.strip(), "lc-team", "roles", name)) as f:
+                return f.read().strip() == "gate"
+        except OSError:
+            pass
+    return False
+
+
+def record(chan, nick, text):
+    """Append one line to the channel log; a line that looks like a secret is logged as refused."""
+    if SECRET.search(text):
+        text = "[refused: the line looked like a secret]"
+    path = log_path(chan)
+    with open(path, "a") as f:
+        f.write(f"{time.time_ns()}\t{nick}\t{text}\n")
+    if os.path.getsize(path) > LOG_MAX:
+        with open(path, "rb") as f:
+            f.seek(-LOG_MAX // 2, 2)
+            tail = f.read().split(b"\n", 1)[-1]
+        with open(path + ".tmp", "wb") as f:
+            f.write(tail)
+        os.replace(path + ".tmp", path)
+    return text
+
+
+def lines(chan, after=0):
+    try:
+        with open(log_path(chan)) as f:
+            for row in f:
+                p = row.rstrip("\n").split("\t", 2)
+                if len(p) == 3 and p[0].isdigit() and int(p[0]) > after:
+                    yield int(p[0]), p[1], p[2]
+    except OSError:
+        return
+
+
+def mentions(text, nick):
+    return re.search(rf"(?<![A-Za-z0-9_-]){re.escape(nick)}(?![A-Za-z0-9_-])", text) is not None
+
+
+class Client:
+    """One IRC connection: a nick, its channels, and a reader that answers PING."""
+
+    def __init__(self, bridge, key, name):
+        self.bridge, self.key, self.name = bridge, key, name
+        self.nick, self.chans, self.writer, self.used = "", set(), None, time.monotonic()
+        self.cwd, self.status = "", ""
+
+    def send(self, line):
+        self.writer.write((line[:500] + "\r\n").encode())
+
+    async def connect(self, want):
+        reader, self.writer = await asyncio.open_connection("127.0.0.1", PORT)
+        nick = want
+        self.send(f"NICK {nick}")
+        self.send(f"USER lane 0 * :{self.name}")
+        while True:
+            raw = await asyncio.wait_for(reader.readline(), 20)
+            if not raw:
+                raise ConnectionError("server closed the connection during login")
+            p = raw.decode(errors="replace").split()
+            if p[0] == "PING":
+                self.send("PONG " + p[1])
+            elif len(p) > 1 and p[1] == "001":
+                break
+            elif len(p) > 1 and p[1] in ("433", "432"):
+                # The nick is taken or refused: add 4 characters of the key.
+                nick = (want[: NICK_MAX - 5] + "-" + re.sub(r"[^A-Za-z0-9]", "", self.key)[-4:])[:NICK_MAX]
+                self.send(f"NICK {nick}")
+        self.nick = nick
+        asyncio.ensure_future(self.read(reader))
+
+    async def read(self, reader):
+        try:
+            while True:
+                raw = await reader.readline()
+                if not raw:
+                    break
+                line = raw.decode(errors="replace").rstrip("\r\n")
+                if line.startswith("PING"):
+                    self.send("PONG" + line[4:])
+                elif self is self.bridge.logger:
+                    self.bridge.heard(line)
+        except (ConnectionError, OSError):
+            pass
+        self.bridge.dropped(self)
+
+    def join(self, chan):
+        if chan not in self.chans:
+            self.send(f"JOIN {chan}")
+            self.chans.add(chan)
+
+    def rename(self, want):
+        if want != self.nick:
+            self.send(f"NICK {want}")
+            self.nick = want
+
+
+class Bridge:
+    def __init__(self):
+        self.clients = {}  # key -> Client; a Claude session's key is its session id
+        self.logger = None
+        self.gone = {}  # session id -> when its process was last seen missing
+        self.joins = self.load_joins()
+
+    def load_joins(self):
+        try:
+            with open(os.path.join(STATE, "nicks.json")) as f:
+                return {k: set(v.get("chans", [])) for k, v in json.load(f).items()}
+        except (OSError, ValueError):
+            return {}
+
+    def save(self):
+        data = {k: {"nick": c.nick, "name": c.name, "chans": sorted(c.chans)} for k, c in self.clients.items()}
+        tmp = os.path.join(STATE, "nicks.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, os.path.join(STATE, "nicks.json"))
+
+    def dropped(self, client):
+        if client is self.logger:
+            # The server is gone: launchd restarts the whole job.
+            os.kill(os.getpid(), signal.SIGTERM)
+        elif self.clients.get(client.key) is client:
+            del self.clients[client.key]
+
+    async def client(self, key, name):
+        c = self.clients.get(key)
+        if c is None:
+            c = Client(self, key, name)
+            await c.connect(sanitize(name))
+            self.clients[key] = c
+            for chan in {"#general"} | self.joins.get(key, set()):
+                self.join(c, chan)
+            self.save()
+        elif name and name != c.name:
+            c.name = name
+            c.rename(sanitize(name))
+            self.save()
+        c.used = time.monotonic()
+        return c
+
+    def join(self, c, chan):
+        self.logger.join(chan)
+        c.join(chan)
+        self.joins.setdefault(c.key, set()).add(chan)
+
+    def heard(self, line):
+        """A line the logger connection received: PRIVMSG from a nick the bridge does not hold is logged;
+        a LIST row makes the logger join that channel, so channels opened from Lex's client are logged."""
+        m = re.match(r":([^! ]+)\S* PRIVMSG (#\S+) :(.*)", line)
+        if m:
+            nick, chan, text = m.groups()
+            if not any(c.nick == nick for c in self.clients.values()):
+                self.said(chan.lower(), nick, text)
+            return
+        m = re.match(r":\S+ 322 \S+ (#\S+) ", line)
+        if m and chan_ok(m.group(1).lower()):
+            self.logger.join(m.group(1).lower())
+
+    def said(self, chan, nick, text):
+        text = record(chan, nick, text)
+        everyone = nick == "Lex" and "@all" in text
+        for c in list(self.clients.values()):
+            if c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
+                continue
+            if (everyone or mentions(text, c.nick)) and c.status == "idle":
+                asyncio.ensure_future(self.wake(c, chan, nick, text))
+
+    async def wake(self, c, chan, nick, text):
+        if await asyncio.to_thread(is_gate, c.key, c.cwd):
+            return
+        print(f"wake {c.nick}: {chan} {nick}", flush=True)
+        env = {**os.environ, "LC_ROOM_FROM": nick, "LC_ROOM_NOLOG": "1"}
+        p = await asyncio.create_subprocess_exec(
+            "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", f"{chan} {nick}: {text}",
+            cwd=c.cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await p.wait()
+
+    async def scan(self):
+        """Every live Claude session of a team repo holds its nick; one gone for GONE_S quits."""
+        live = {}
+        for d in sessions():
+            if d.get("kind", "interactive") == "interactive" and alive(d["pid"]) and team_root(d.get("cwd") or ""):
+                live[d["sessionId"]] = d
+        for sid, d in live.items():
+            self.gone.pop(sid, None)
+            try:
+                c = await self.client(sid, d.get("name") or "lane-" + sid[:4])
+                c.cwd, c.status = d["cwd"], d.get("status", "")
+            except (OSError, asyncio.TimeoutError) as e:
+                print(f"session {sid}: {e}", file=sys.stderr, flush=True)
+        now = time.monotonic()
+        for key, c in list(self.clients.items()):
+            if c.cwd and key not in live:
+                if now - self.gone.setdefault(key, now) > GONE_S:
+                    self.quit(c)
+            elif not c.cwd and now - c.used > GONE_S:
+                self.quit(c)
+        self.logger.send("LIST")
+
+    def quit(self, c):
+        self.clients.pop(c.key, None)
+        self.gone.pop(c.key, None)
+        try:
+            c.send("QUIT")
+            c.writer.close()
+        except OSError:
+            pass
+        self.save()
+
+    async def handle(self, reader, writer):
+        try:
+            req = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            c = await self.client(req["key"], req["name"])
+            chan = req.get("chan", "#general")
+            if req["op"] == "say":
+                self.join(c, chan)
+                for part in req["text"].splitlines():
+                    for i in range(0, len(part), 380):
+                        c.send(f"PRIVMSG {chan} :{part[i:i + 380]}")
+                        self.said(chan, c.nick, part[i:i + 380])
+            elif req["op"] == "join":
+                self.join(c, chan)
+            elif req["op"] == "part":
+                c.send(f"PART {chan}")
+                c.chans.discard(chan)
+                self.joins.get(c.key, set()).discard(chan)
+            await c.writer.drain()
+            self.save()
+            out = {"ok": True, "nick": c.nick}
+        except Exception as e:  # the caller gets the reason, the bridge keeps serving
+            out = {"ok": False, "err": f"{type(e).__name__}: {e}"}
+        writer.write((json.dumps(out) + "\n").encode())
+        await writer.drain()
+        writer.close()
+
+    async def run(self):
+        self.logger = Client(self, "room", "room log")
+        for _ in range(50):
+            try:
+                await self.logger.connect("room")
+                break
+            except OSError:
+                await asyncio.sleep(0.2)
+        else:
+            die(f"ngircd did not answer on 127.0.0.1:{PORT}")
+        for chan in ("#general", "#gate"):
+            self.logger.join(chan)
+        if os.path.exists(SOCK):
+            os.remove(SOCK)
+        await asyncio.start_unix_server(self.handle, SOCK)
+        os.chmod(SOCK, 0o600)
+        while True:
+            await self.scan()
+            await asyncio.sleep(SCAN_S)
+
+
+def serve():
+    ngircd = shutil.which("ngircd") or "/opt/homebrew/sbin/ngircd"
+    if not os.path.exists(ngircd):
+        die("ngircd missing: brew install ngircd")
+    os.makedirs(os.path.join(STATE, "seen"), exist_ok=True)
+    conf = os.path.join(STATE, "ngircd.conf")
+    with open(conf, "w") as f:
+        f.write(CONF.format(port=PORT, state=STATE, nick=NICK_MAX))
+    server = subprocess.Popen([ngircd, "-n", "-f", conf], stdin=subprocess.DEVNULL)
+
+    def stop(*_):
+        server.terminate()
+        try:
+            os.remove(SOCK)
+        except OSError:
+            pass
+        os._exit(0 if _ else 1)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        asyncio.run(Bridge().run())
+    finally:
+        stop()
+
+
+def me():
+    """(key, name) of the caller: the Claude session above this process, a Codex process, Lex at a terminal, a script."""
+    if os.environ.get("LC_ROOM_FROM"):
+        name = os.environ["LC_ROOM_FROM"]
+        return "from-" + sanitize(name), name
+    by_pid = {d["pid"]: d for d in sessions()}
+    pid = os.getpid()
+    while pid > 1:
+        if pid in by_pid:
+            return by_pid[pid]["sessionId"], by_pid[pid].get("name") or "lane-" + by_pid[pid]["sessionId"][:4]
+        r = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True).stdout.split(None, 1)
+        if len(r) < 2:
+            break
+        if os.path.basename(r[1].strip()) == "codex":
+            name = subprocess.run(["bash", os.path.join(HERE, "room.sh"), "__sender"], capture_output=True, text=True).stdout.strip()
+            return f"codex-{pid}", name or f"codex-{pid}"
+        pid = int(r[0])
+    return ("lex", "Lex") if sys.stdin.isatty() else ("from-script", "script")
+
+
+def call(op, chan, text=""):
+    import socket
+    key, name = me()
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(30)
+    try:
+        s.connect(SOCK)
+        s.sendall((json.dumps({"op": op, "key": key, "name": name, "chan": chan, "text": text}) + "\n").encode())
+        out = json.loads(s.makefile().readline() or "{}")
+    except (OSError, ValueError) as e:
+        die(f"irc down ({e}): nothing was sent. Use SendMessage; start it with lc irc up", 2)
+    if not out.get("ok"):
+        die(f"not sent: {out.get('err')}", 2)
+    return out
+
+
+def chan_and_rest(args):
+    if args and args[0].startswith("#"):
+        chan = args[0].lower()
+        if not chan_ok(chan):
+            die(f"bad channel {args[0]}: # then a-z, 0-9, - or _")
+        return chan, args[1:]
+    return "#general", args
+
+
+def cmd_say(args):
+    chan, rest = chan_and_rest(args)
+    text = " ".join(rest).strip()
+    if not text:
+        die("usage: lc say [#chan] TEXT")
+    if SECRET.search(text):
+        die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
+    out = call("say", chan, text)
+    print(f"said in {chan} as {out['nick']}")
+
+
+def cmd_read(args):
+    chan, rest = chan_and_rest(args)
+    n = int(rest[1]) if len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() else 50
+    for ts, nick, text in list(lines(chan))[-n:]:
+        print(f"{time.strftime('%m-%d %H:%M', time.localtime(ts / 1e9))} {nick}: {text}")
+
+
+def cmd_hook(args):
+    """Lines a lane has not seen: calls, lines naming it and Lex's lines, at most HOOK_LINES, at most every HOOK_FLOOR_S."""
+    sid = args[0].lower()
+    seen_path = os.path.join(STATE, "seen", sid)
+    try:
+        if time.time() - os.path.getmtime(seen_path) < HOOK_FLOOR_S:
+            return
+        with open(seen_path) as f:
+            seen = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        seen = None
+    try:
+        with open(os.path.join(STATE, "nicks.json")) as f:
+            mine = json.load(f)[sid]
+    except (OSError, ValueError, KeyError):
+        return
+    first = seen is None
+    if first:
+        # A lane's first read: the calls of the last 3 hours, so it sees what is in use.
+        seen = time.time_ns() - 3 * 3600 * 10**9
+    rows = []
+    for chan in sorted(set(mine["chans"]) | {"#gate"}):
+        for ts, nick, text in lines(chan, seen):
+            if nick == mine["nick"]:
+                continue
+            named = mentions(text, mine["nick"])
+            if named or (chan != "#gate" and (text.startswith(CALLS) or (nick == "Lex" and not first))):
+                rows.append((ts, chan, nick, text))
+    rows.sort()
+    try:
+        with open(seen_path, "w") as f:
+            f.write(str(max([time.time_ns() - 10**9] + [r[0] for r in rows])))
+    except OSError:
+        return
+    if not rows:
+        return
+    head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Read back: lc irc read [#chan]."
+    more = f"\n({len(rows) - HOOK_LINES} older lines not shown: lc irc read)" if len(rows) > HOOK_LINES else ""
+    body = "\n".join(f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text}" for ts, chan, nick, text in rows[-HOOK_LINES:])
+    print(f"{head}\n{body}{more}")
+
+
+def launchctl(*args):
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+
+
+def cmd_up():
+    os.makedirs(STATE, exist_ok=True)
+    path = os.pathsep.join(dict.fromkeys(["/opt/homebrew/sbin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
+    with open(PLIST, "w") as f:
+        f.write(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{LABEL}</string>
+<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>{os.path.join(HERE, "room-irc.py")}</string><string>serve</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>StandardOutPath</key><string>{STATE}/bridge.out</string>
+<key>StandardErrorPath</key><string>{STATE}/bridge.out</string>
+</dict></plist>
+""")
+    uid = os.getuid()
+    launchctl("bootout", f"gui/{uid}/{LABEL}")
+    r = launchctl("bootstrap", f"gui/{uid}", PLIST)
+    if r.returncode:
+        die(f"launchctl bootstrap failed: {r.stderr.strip()}")
+    for _ in range(50):
+        if os.path.exists(SOCK):
+            print(f"room up: 127.0.0.1:{PORT}, channels #general and #gate. Client: weechat, /server add room 127.0.0.1/{PORT} -notls")
+            return
+        time.sleep(0.2)
+    die(f"the bridge did not come up: read {STATE}/bridge.out")
+
+
+def cmd_down():
+    launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
+    if os.path.exists(PLIST):
+        os.remove(PLIST)
+    print("room down")
+
+
+def cmd_status():
+    try:
+        with open(os.path.join(STATE, "nicks.json")) as f:
+            nicks = json.load(f)
+    except (OSError, ValueError):
+        nicks = {}
+    print(f"bridge: {'up' if os.path.exists(SOCK) else 'down'} (127.0.0.1:{PORT})")
+    for v in sorted(nicks.values(), key=lambda v: v["nick"]):
+        print(f"{v['nick']}\t{' '.join(v['chans'])}")
+
+
+def main(argv):
+    cmd, args = (argv[0] if argv else ""), argv[1:]
+    if cmd == "serve":
+        serve()
+    elif cmd == "say":
+        cmd_say(args)
+    elif cmd == "read":
+        cmd_read(args)
+    elif cmd in ("join", "part") and args and chan_ok(args[0].lower()):
+        print(f"{cmd} {args[0].lower()} as {call(cmd, args[0].lower())['nick']}")
+    elif cmd == "hook" and args:
+        cmd_hook(args)
+    elif cmd in ("up", "down", "status"):
+        {"up": cmd_up, "down": cmd_down, "status": cmd_status}[cmd]()
+    else:
+        die(__doc__.split("\n\n")[1])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

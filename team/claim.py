@@ -202,6 +202,7 @@ def take(directory, me, res, intent, wait_minutes, over):
             if rec is None or (over and not alive(rec) and over.upper() == rec["session"].upper()):
                 write(directory, res, {**me, "intent": intent, "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
                 print(f"took {res}")
+                ROOM.append(f"Using: {res} {intent}")
                 return 0
             line = describe(res, rec)
         remaining = deadline - time.monotonic()
@@ -215,6 +216,23 @@ def take(directory, me, res, intent, wait_minutes, over):
         time.sleep(min(POLL_SECONDS, remaining))
 
 
+# Lines for the lanes' room, collected under the lock and said once it is released.
+ROOM = []
+
+
+def say(line):
+    """The claim's line in the lanes' room (#general). A room that is down does not fail the claim."""
+    if "CLAIM_DIR" in os.environ or "CLAIM_HOLDER" in os.environ:
+        return
+    irc = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "room-irc.py")
+    try:
+        r = subprocess.run([sys.executable, irc, "say", "#general", line], capture_output=True, text=True, timeout=CALL_SECONDS, stdin=subprocess.DEVNULL)
+        if r.returncode:
+            print(f"not in the room ({r.stderr.strip()}): send the Using: line by SendMessage", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"not in the room ({e}): send the Using: line by SendMessage", file=sys.stderr)
+
+
 def release(directory, me, res):
     with Locked(directory, time.monotonic() + LOCK_SECONDS):
         rec = read(directory, res)
@@ -226,6 +244,7 @@ def release(directory, me, res):
             return 1
         os.remove(os.path.join(directory, res))
         print(f"released {res}")
+        ROOM.append(f"Released: {res}")
         return 0
 
 
@@ -301,9 +320,13 @@ def main(argv):
                     die("--wait minutes must be positive")
             else:
                 die(f"unknown argument {rest[0]}")
-        return take(directory, me, res, intent, wait, over)
-    if cmd == "release":
-        return release(directory, me, res)
+        code = take(directory, me, res, intent, wait, over)
+    elif cmd == "release":
+        code = release(directory, me, res)
+    if cmd in ("take", "release"):
+        for line in ROOM:
+            say(line)
+        return code
     if rest not in ([], ["--held"]):
         die("check <resource> [--held]")
     return check(directory, me, res, rest == ["--held"])

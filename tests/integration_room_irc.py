@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Tests for room-irc.py: a real ngircd on a free port, a scratch state dir, and
+session files of two scratch accounts that name real processes.
+
+Needs ngircd (brew install ngircd). No real lane is reached: the test sessions
+have names no live session has, so a wake's ring finds nobody.
+
+  python3 tests/integration_room_irc.py
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+IRC = os.path.join(ROOT, "room-irc.py")
+TAG = uuid.uuid4().hex[:6]
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def wait_for(check, seconds=20):
+    end = time.time() + seconds
+    while time.time() < end:
+        got = check()
+        if got:
+            return got
+        time.sleep(0.2)
+    return check()
+
+
+class Room(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.state = os.path.join(cls.tmp, "state")
+        cls.repo = os.path.join(cls.tmp, "repo")
+        os.makedirs(os.path.join(cls.repo, ".claude"))
+        with open(os.path.join(cls.repo, ".claude", "team.json"), "w") as f:
+            f.write("{}")
+        subprocess.run(["git", "init", "-q", cls.repo], check=True)
+        cls.port = free_port()
+        cls.env = {**os.environ, "LC_IRC_STATE": cls.state, "LC_IRC_PORT": str(cls.port),
+                   "LC_IRC_SESSIONS": os.path.join(cls.tmp, "acct*", "sessions", "*.json"),
+                   "PATH": "/opt/homebrew/sbin:" + os.environ["PATH"]}
+        cls.env.pop("LC_ROOM_FROM", None)
+        cls.procs = []
+        # Eight sessions on two accounts: one long name, one idle, one busy, one gate.
+        cls.names = [f"t{TAG}-{i}" for i in range(5)] + [f"t{TAG}-a-name-of-24-chars-x"[:24], f"t{TAG}-idle", f"t{TAG}-gate"]
+        cls.sids = {}
+        for i, name in enumerate(cls.names):
+            cls.sids[name] = cls.session(name, "acct1" if i % 2 else "acct2", "idle" if name.endswith(("idle", "gate")) else "busy")
+        roles = os.path.join(cls.repo, ".git", "lc-team", "roles")
+        os.makedirs(roles)
+        with open(os.path.join(roles, cls.sids[cls.names[-1]]), "w") as f:
+            f.write("gate\n")
+        cls.out = open(os.path.join(cls.tmp, "bridge.out"), "w")
+        cls.bridge = subprocess.Popen([sys.executable, IRC, "serve"], env=cls.env, stdout=cls.out, stderr=subprocess.STDOUT)
+        assert wait_for(lambda: len(cls.nicks()) >= len(cls.names)), "the bridge did not bring every session in"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.terminate()
+        cls.bridge.wait(10)
+        cls.out.close()
+        for p in cls.procs:
+            p.kill()
+            p.wait()
+
+    @classmethod
+    def session(cls, name, acct, status="busy", sid=None):
+        p = subprocess.Popen(["sleep", "600"])
+        cls.procs.append(p)
+        sid = sid or str(uuid.uuid4())
+        d = os.path.join(cls.tmp, acct, "sessions")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{p.pid}.json"), "w") as f:
+            json.dump({"sessionId": sid.upper(), "pid": p.pid, "name": name, "cwd": cls.repo, "kind": "interactive", "status": status}, f)
+        return sid
+
+    @classmethod
+    def nicks(cls):
+        try:
+            with open(os.path.join(cls.state, "nicks.json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def lc(self, *args, sender=None):
+        env = {**self.env, **({"LC_ROOM_FROM": sender} if sender else {})}
+        return subprocess.run([sys.executable, IRC, *args], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def say_as(self, name, text, chan="#general"):
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(os.path.join(self.state, "bridge.sock"))
+        s.sendall((json.dumps({"op": "say", "key": self.sids[name], "name": name, "chan": chan, "text": text}) + "\n").encode())
+        with s, s.makefile() as f:
+            out = json.loads(f.readline())
+        self.assertTrue(out["ok"], out)
+        return out["nick"]
+
+    def bridge_out(self):
+        with open(self.out.name) as f:
+            return f.read()
+
+    def log(self, chan="general"):
+        try:
+            with open(os.path.join(self.state, chan + ".log")) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def test_1_every_session_on_both_accounts_has_its_nick(self):
+        nicks = self.nicks()
+        for name in self.names:
+            self.assertEqual(nicks[self.sids[name]]["nick"], name)
+            self.assertIn("#general", nicks[self.sids[name]]["chans"])
+        self.assertEqual(len(self.names[5]), 24)
+        for name in self.names[:6]:
+            self.assertEqual(self.say_as(name, f"line from {name}"), name)
+        for name in self.names[:6]:
+            self.assertIn(f"\t{name}\tline from {name}\n", self.log())
+
+    def test_2_codex_title_and_script_sender(self):
+        r = self.lc("say", "hello from codex", sender="Codex · Admin UX")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\tCodex___Admin_UX\thello from codex\n", self.log())
+
+    def test_3_secret_is_refused_and_not_logged(self):
+        r = self.lc("say", "the key is sk-abcdefghijklmnopqrstuvwx", sender="t-script")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("refused", r.stderr)
+        self.assertNotIn("sk-abcdefghij", self.log())
+        # A client outside the bridge (Lex's) is filtered at the log.
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(b"NICK Lex\r\nUSER lex 0 * :Lex\r\nJOIN #general\r\nPRIVMSG #general :password=hunter2hunter2\r\nPRIVMSG #general :plain line from Lex\r\n")
+        self.assertTrue(wait_for(lambda: "\tLex\tplain line from Lex\n" in self.log()))
+        self.assertIn("\tLex\t[refused: the line looked like a secret]\n", self.log())
+        self.assertNotIn("hunter2", self.log())
+        c.close()
+
+    def test_4_channel_opened_by_an_outside_client_is_logged(self):
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(b"NICK Lex2\r\nUSER lex 0 * :Lex\r\nJOIN #lead-x\r\n")
+
+        def said():
+            c.sendall(b"PRIVMSG #lead-x :lead line\r\n")
+            time.sleep(1)
+            return "\tLex2\tlead line\n" in self.log("lead-x")
+        self.assertTrue(wait_for(said, 30))
+        c.close()
+
+    def test_5_move_keeps_the_identity(self):
+        name, sid = self.names[0], self.sids[self.names[0]]
+        self.say_as(name, "before the move")
+        # lc move: the same session id under a new pid, on the other account, with another name.
+        for f in os.listdir(os.path.join(self.tmp, "acct2", "sessions")):
+            path = os.path.join(self.tmp, "acct2", "sessions", f)
+            with open(path) as fh:
+                moved = json.load(fh)["sessionId"].lower() == sid
+            if moved:
+                os.remove(path)
+        new = f"t{TAG}-moved"
+        self.session(new, "acct1", sid=sid)
+        self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("nick") == new))
+        self.sids[new] = sid
+        self.assertEqual(self.say_as(new, "after the move"), new)
+        self.assertIn(f"\t{name}\tbefore the move\n", self.log())
+        self.assertIn(f"\t{new}\tafter the move\n", self.log())
+
+    def test_6_a_lane_started_later_reads_back(self):
+        self.say_as(self.names[1], "Using: hopsabl2 the test user, filming")
+        self.say_as(self.names[1], "small talk nobody needs")
+        late = f"t{TAG}-late"
+        self.sids[late] = self.session(late, "acct2")
+        self.assertTrue(wait_for(lambda: self.sids[late] in self.nicks()))
+        r = self.lc("hook", self.sids[late])
+        self.assertIn(f"#general {self.names[1]}: Using: hopsabl2 the test user, filming", r.stdout)
+        self.assertNotIn("small talk", r.stdout)
+        self.assertIn("small talk nobody needs", self.lc("read").stdout)
+        # Inside the minute nothing more is shown, a mention included.
+        self.say_as(self.names[1], f"{late} please look")
+        self.assertEqual(self.lc("hook", self.sids[late]).stdout, "")
+        os.utime(os.path.join(self.state, "seen", self.sids[late]), (time.time() - 61, time.time() - 61))
+        r = self.lc("hook", self.sids[late])
+        self.assertIn(f"{late} please look", r.stdout)
+        self.assertNotIn("Using: hopsabl2", r.stdout)
+
+    def test_7_only_a_named_idle_lane_is_woken_never_the_gate(self):
+        idle, gate, busy = f"t{TAG}-idle", f"t{TAG}-gate", self.names[2]
+        self.say_as(self.names[1], "Landed: abc1234 a line that names nobody")
+        self.say_as(self.names[1], f"Need: {idle} {gate} {busy} answer this")
+        self.assertTrue(wait_for(lambda: f"wake {idle}: #general" in self.bridge_out()))
+        time.sleep(2)
+        self.assertEqual(self.bridge_out().count("wake "), 1, self.bridge_out())
+
+    def test_8_say_fails_loudly_when_the_room_is_down(self):
+        env = {**self.env, "LC_IRC_STATE": os.path.join(self.tmp, "nowhere"), "LC_ROOM_FROM": "t-script"}
+        r = subprocess.run([sys.executable, IRC, "say", "anyone"], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("irc down", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

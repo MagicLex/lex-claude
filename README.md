@@ -163,69 +163,69 @@ reports success.
 
 ### Room
 
-`lc room MESSAGE` sends a room message to every live Claude session (every
-account) and Codex session whose cwd is in the current repo or one of its
-worktrees, except the caller's own. A Claude session is named by its session
-name, a Codex session by its cmux workspace title. The message is pasted into
-the session's cmux surface; a pane with a draft or an open dialog refuses the
-paste and is reported as `FAIL`. The header `[room ID] Broadcast from SENDER`
-tells the session the text did not come from its own chat. `--to NAME` (repeatable) limits it to named sessions.
-SENDER is `LC_ROOM_FROM` when set, else the Claude or Codex lane the command runs under, else `Lex` when stdin is
-a terminal, else `a script`. A detached loop names itself with `LC_ROOM_FROM=NAME`.
+The lanes' room is a local IRC server (ngircd, `brew install ngircd`) on `127.0.0.1:6667`
+and one bridge process, `room-irc.py serve`, both under the launchd job
+`com.lex-claude.room-irc`. `lc irc up` installs and starts it, `lc irc down` stops it,
+`lc irc status` lists who is in. After an update that changes `room-irc.py`, run `lc irc up` again.
+
+Channels: `#general` (every lane), `#gate` (filed requests and verdict rings),
+`#lead-NAME` (a lead and their lanes, opened by the first `lc irc join #lead-NAME`).
+
+The bridge gives every live Claude session of a team repo (a cwd under a checkout with
+`.claude/team.json`, on any account) a nick: its session name, kept by session id, so a
+rename or `lc move` is a nick change. A Codex session, a script (`LC_ROOM_FROM=NAME`) and
+Lex's shell get a nick at their first `lc say`.
+
+```bash
+lc say "Taking: the sidebar bug"          # a line in #general
+lc say '#lead-hopsable-70' "Landed: abc1234 sidebar"
+lc irc read [#chan] [-n 50]               # read a channel back
+lc irc join '#lead-hopsable-70'           # this session joins a channel; part leaves it
+```
+
+`lc claim take` and `release` say their `Using:` and `Released:` lines in `#general`,
+`lc gate file` says `Filed: ID` in `#gate`. A line that looks like a secret (a key, a token,
+a password, the protected source's file names) is refused by `lc say` and logged as refused
+when it comes from another client. With the room down, `lc say` exits 2 and says to use SendMessage.
+
+A lane reads the room through the `room-inbox.sh` hook: at most once a minute, at a tool
+call or a prompt, it gets the new lines that open with a call (`Using:`, `Released:`,
+`Taking:`, `Need:`, `Landed:`, `Dropped:`, `Filed:`, `Stood down`), name its nick, or come
+from Lex, 40 at most, as a `[room]` block. Its first read shows the calls of the last 3
+hours. Everything else stays in the log for `lc irc read`. An idle lane is woken only by a
+line that names its nick, or by `@all` from Lex; a session with the gate role is never woken.
+
+Lex reads and writes with any IRC client, for example weechat in a cmux tab:
+
+```
+/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#gate
+/connect room
+```
+
+State in `~/.claude/lex-claude/state/irc/`: one `CHANNEL.log` per channel
+(`epoch ns<TAB>nick<TAB>text`, the newest 1 MiB), `nicks.json`, `seen/SESSION_ID`,
+the generated `ngircd.conf` and `bridge.out`.
+
+```bash
+python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratch state
+```
+
+### Rings
+
+`lc room --to NAME [--to NAME]... MESSAGE` rings live sessions of the current repo: the
+message is pasted into each session's cmux surface under a `[room ID] Ring from SENDER`
+header and wakes an idle one. It prints `sent to NAME. N failed.` and leaves one line in
+`#general`, or in `#gate` for a message that opens with `gate:`. The session answers with
+`lc say`. A Claude session is named by its session name, a Codex session by its cmux
+workspace title. SENDER is `LC_ROOM_FROM` when set, else the Claude or Codex lane the
+command runs under, else `Lex` when stdin is a terminal, else `a script`.
 A Claude lane skips the Claude sessions on its own account and lists them as `same account, use SendMessage
-instead`: SendMessage reaches those directly. Lex, a script and Codex reach every session.
+instead`. Lex, a script and Codex reach every session.
+`lc room MESSAGE` with no `--to` is `lc say MESSAGE`.
 
-A session answers with `lc reply ID "text"`, never in its own chat. Replies
-are appended to `~/.claude/lex-claude/state/room/ID.log`. In a terminal the
-room then opens in the full-screen view below. Without one, with `--wait
-MIN`, or when a delivery failed, the sender prints the replies until every
-reached session answered or MIN minutes (default 5, 0 for no wait) pass. One
-room is one thread.
-
-A new room deletes every room whose ID date is more than 7 days old
-(`LEX_CLAUDE_ROOM_KEEP_DAYS`), at most once a day (`state/room/.pruned`).
-`bash ~/.claude/lex-claude/room.sh prune` runs it now.
-
-`lc room --in ID [--to NAME] MESSAGE` sends a follow-up in room ID to the
-sessions the first message reached (or the named ones), wherever they run
-now. A Claude session is found by the session ID the room recorded, or by
-its successor's after an lc-succession handoff (`state/lineage/<id>` holds
-`gen<TAB>predecessor-id`), under whatever name it has now; the room takes that
-name. A recorded session no live session holds is listed as `not live`, never
-matched by its old name, which `lc move` may have given to another session.
-The same lookup backs `ctrl-g` in the full-screen view. Its
-replies land in the same room. A message that is
-itself a room ID needs `--` before it.
-
-`lc room` (or `lc room ""`) opens a full-screen view (`roomtui.py`, Python curses): rooms on
-the left, newest first, under a `+ new room` row for the repo at the current
-directory; the selected thread on the right in time order, live.
-`lc room ID` opens on room ID. The status line names the sessions that have
-not answered the last message.
-
-```
-up/down      pick a room
-tab          cycle the target: all, then each session the room reached
-enter        send the typed line to the target: a new room on the
-             + row, a follow-up (--in) on a room
-ctrl-g       bring the target session's cmux tab to the front
-pgup/pgdn    scroll the thread
-esc          quit
-```
-
-Without a terminal, `lc room` prints the room list (`ID<TAB>replies<TAB>first
-message`) and `lc room ID` prints the thread. Room files live in
-`~/.claude/lex-claude/state/room/`:
-
-```
-ID.log   replies, time<TAB>name<TAB>text
-ID.lex   what was sent, time<TAB>SENDER > NAME, NAME<TAB>text (SENDER: Lex or the lane that sent)
-ID.to    names of the sessions the room reached, one per line
-ID.sid   name<TAB>Claude session ID, one per line
-```
-
-Names can hold spaces (a Codex session is named by its workspace title), so
-lists on one line are joined with `, `.
+Room IDs made by earlier versions keep their files in `~/.claude/lex-claude/state/room/`
+for 7 days (`LEX_CLAUDE_ROOM_KEEP_DAYS`): `lc room ID` prints such a thread, `lc reply ID`
+and `lc room --in ID` still write to it.
 
 ### Room queue
 
@@ -385,10 +385,9 @@ lc codex --print [--lite|--full] [prompt]          # inspect the generated Codex
 lc tokens [--session ID] [--json]                 # Codex context usage and handoff threshold
 lc move --to <account> [--dry-run] [ID...]         # resume live sessions on another account
 lc move --restart [--message TEXT] [ID...]         # restart live sessions in place, each on its own account (fresh hooks and env)
-lc room [ID]                                       # full-screen rooms: new message, answer a session, jump to its tab
-lc room [--to NAME]... [--wait MIN] MESSAGE        # message live sessions of this repo (a lane skips its own account)
-lc room --in ID [--to NAME]... MESSAGE             # follow-up in room ID
-lc reply ID TEXT                                   # answer a room message (run by the receiving session)
+lc say [#CHAN] TEXT                                # a line in the lanes' room (IRC): #general, #gate, #lead-NAME
+lc irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status
+lc room --to NAME... MESSAGE                       # ring live sessions of this repo (a lane skips its own account)
 lc lane [--account NAME] [TASK | -]                # start a lane with the kickoff (team/LANE.md in a team repo, else docs/LANE.md); - reads TASK from stdin
 lc team [on|off]                                   # team mode for this repo; alert on|off, role R, who R, config KEY
 lc claim take|release|check|status|whoami          # claims on the resources in .claude/team.json
@@ -542,7 +541,7 @@ Run the digest and retry hooks against an isolated home:
 python3 tests/integration_context_tokens.py
 python3 tests/integration_digest.py
 python3 tests/integration_retry.py
-python3 tests/integration_roomtui.py
+python3 tests/integration_room_irc.py
 python3 tests/integration_room_inbox.py
 ```
 
@@ -631,10 +630,10 @@ lex-claude/
 ├── usage.sh                     ← usage logger + `lc usage` report (debloat aid)
 ├── statusline-command.sh        ← managed statusline
 ├── move.sh                      ← `lc move`: resume live sessions on the other account
-├── room.sh                      ← `lc room` / `reply`: room messages, follow-ups, threads, the busy-lane queue and its waiter
+├── room.sh                      ← `lc room --to`: rings, the busy-lane queue and its waiter
 ├── room-inbox.sh                ← PostToolUse/Stop/UserPromptSubmit: delivers queued room messages
 ├── room-lib.sh                  ← helpers shared by room.sh and room-inbox.sh
-├── roomtui.py                   ← `lc room` full-screen view
+├── room-irc.py                  ← `lc say` / `lc irc`: the lanes' room, an ngircd server and its bridge
 ├── lane.sh                      ← `lc lane`: start a lane from the kickoff text
 ├── team/                        ← team mode: TEAM.md protocol, LANE.md kickoff, team.py, claim.py, gate/, winddown.py, subagent-brief.py
 ├── mcp.sh                       ← `lc mcp`: MCP connectors and servers per account

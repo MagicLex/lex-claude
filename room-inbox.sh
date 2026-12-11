@@ -165,6 +165,15 @@ fi
 
 for s in $chain; do drain "$s"; done
 
+# New lines of the lanes' room (room-irc.py), at most once a minute.
+seen="$STATE_ROOT/irc/seen/$sid"
+if [ -d "$STATE_ROOT/irc" ] && { [ ! -f "$seen" ] || [ $((now - $(mtime_s "$seen" || echo 0))) -ge 60 ]; }; then
+  irc=$(python3 "$SELF_DIR/room-irc.py" hook "$sid" 2>/dev/null) || irc=""
+  [ -z "$irc" ] || text="${text:+$text
+
+}$irc"
+fi
+
 guard=""
 if [ "$event" = UserPromptSubmit ] && [ -n "$transcript" ] && [ "$transcript" != "-" ]; then
   prompt=$(printf '%s' "$in" | jq -r '.prompt // ""' 2>/dev/null)

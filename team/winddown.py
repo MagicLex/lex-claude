@@ -222,10 +222,10 @@ def start(argv):
     m = re.search(r"\bid (\S+)$", out.stdout.strip().splitlines()[-1] if out.stdout.strip() else "")
     room_id = m.group(1) if m else ""
     reached = set()
-    room_dir = os.environ.get("LEX_CLAUDE_ROOM_DIR", os.path.expanduser("~/.claude/lex-claude/state/room"))
-    if room_id:
-        with open(os.path.join(room_dir, f"{room_id}.to")) as f:
-            reached = set(f.read().splitlines())
+    for line in out.stdout.splitlines():
+        sent = re.match(r"sent to (.+)\. \d+ failed\.", line)
+        if sent and sent.group(1) != "nobody":
+            reached = set(sent.group(1).split(", "))
 
     state = load()
     by_session = {e["session"]: e for e in state["lanes"]}

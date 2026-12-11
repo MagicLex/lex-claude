@@ -94,9 +94,9 @@ Usage:
   lex-claude tokens [--session ID] [--json]            Show measured Codex context tokens and the handoff threshold.
   lex-claude move --to main|alt|alt2|... [--dry-run] [ID...]    Resume live sessions on another account in their cmux surfaces.
   lex-claude move --restart [--message TEXT] [ID...]            Restart live sessions in place, each on its own account. --message: the kickoff prompt.
-  lex-claude reply ID TEXT                                      Answer a room broadcast (run by the receiving session).
-  lex-claude room [ID]                                          Full-screen room view: rooms, live threads, new message, answer a lane, jump to its tab. Without a terminal: list rooms, or print ID.
-  lex-claude room [--to NAME]... [--wait MIN] [--in ID] MESSAGE Paste a room message into every live Claude and Codex session of this repo and print their replies. --in ID: follow-up to the lanes of room ID.
+  lex-claude say [#CHAN] TEXT                                   A line in the lanes' room (IRC on 127.0.0.1): #general, #gate or #lead-NAME. Every lane on every account reads it.
+  lex-claude irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status   Read a channel back, join or leave one, start or stop the room's launchd job.
+  lex-claude room --to NAME... MESSAGE                          Ring those live sessions of this repo (pastes into their prompt, wakes an idle one). Without --to: lc say.
   lex-claude lane [--account NAME] [TASK | -]                   Start a Claude lane in a new cmux workspace with the lane kickoff as its first prompt (team/LANE.md in a team repo, else docs/LANE.md). -: the task from stdin.
   lex-claude team [on|off|alert on|off|role R|who R|config KEY] Team mode for the repo here (team/TEAM.md): status, switch, red alert, session role.
   lex-claude claim take|release|check|status|whoami|name ...    Claims on a team repo's shared resources (.claude/team.json).
@@ -1369,9 +1369,9 @@ Available subcommands (run with `lc <cmd>`):
 - `tokens [--session ID] [--json]`           measured Codex context usage and handoff threshold
 - `move --to main|alt|alt2|... [--dry-run] [ID...]`  resume live sessions on another account (usage limit hit)
 - `move --restart [--message TEXT] [ID...]`   restart live sessions in place on their own account, so they load changed hooks and env (team mode switched on)
-- `reply ID TEXT`                             answer a `[room ID]` broadcast; never answer one in the chat
-- `room [ID]`                                 Lex's full-screen room view; without a terminal, list rooms or print ID
-- `room [--to NAME]... [--in ID] MESSAGE`     message live sessions of this repo on other accounts (same account: use SendMessage) (--in: follow-up in room ID); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
+- `say [#CHAN] TEXT`                          a line in the lanes' room, read by every lane on every account: `#general` (default), `#gate`, `#lead-NAME`; `lc claim` posts its `Using:` and `Released:` lines there itself
+- `irc read [#CHAN] [-n N]`                   read a channel back; `irc join|part #CHAN`; a `[room]` block in the context is new room lines, answered with `lc say`
+- `room --to NAME... MESSAGE`                 ring live sessions of this repo on other accounts (same account: use SendMessage); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
 - `lane [--account NAME] [TASK | -]`         start a new lane: cmux workspace + `lc claude` with the lane kickoff (team/LANE.md in a team repo, else docs/LANE.md), TASK filled in; `-` reads TASK from stdin (`lc lane - <<'EOF'`), so backticks in it stay text
 - `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|lead|lane`; `who ROLE`; `config KEY`
 - `claim take|release|check|status|whoami`    claims on the shared resources in .claude/team.json (`take R "<intent>" [--wait [min]] [--over ID]`)
@@ -1717,7 +1717,7 @@ cmd_claude() {
 }
 
 case "${1:-}" in
-  install|update|__deploy|identity|rules|model|lang|skip|version|github-login|awake|codex|claude|init|doctor|browser|usage|tokens|move|reply|room|lane|mcp|team|claim|gate|winddown|-v|--version|-h|-help|--help|help|"") ;;
+  install|update|__deploy|identity|rules|model|lang|skip|version|github-login|awake|codex|claude|init|doctor|browser|usage|tokens|move|reply|room|say|irc|lane|mcp|team|claim|gate|winddown|-v|--version|-h|-help|--help|help|"") ;;
   *) auto_update "$@" ;;
 esac
 
@@ -1790,6 +1790,11 @@ case "${1:-}" in
     shift
     team_dir="$SELF_DIR/team"; [ -d "$team_dir" ] || team_dir="$INSTALL_DIR/team"
     exec python3 "$team_dir/winddown.py" "$@"
+    ;;
+  say|irc)
+    [ "$1" = say ] || shift
+    irc_py="$SELF_DIR/room-irc.py"; [ -f "$irc_py" ] || irc_py="$INSTALL_DIR/room-irc.py"
+    exec python3 "$irc_py" "$@"
     ;;
   reply|room)
     sub=$1; shift

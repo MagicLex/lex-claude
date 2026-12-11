@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Talk to every live Claude and Codex session of a repo from one terminal.
+# Ring live Claude and Codex sessions of a repo from one terminal. The room
+# itself is the IRC server of room-irc.py: a message with no --to is a line in
+# #general (lc say), and every ring leaves one line there, or in #gate.
 #
-#   room.sh room                     full-screen view; no terminal: list rooms
-#   room.sh room ID                  open room ID; no terminal: print its thread
-#   room.sh room [--to NAME]... [--wait MIN] [--in ID] [--] MESSAGE
-#   room.sh reply ID TEXT
+#   room.sh room                     the last lines of #general
+#   room.sh room ID                  print the thread of an old room ID
+#   room.sh room MESSAGE             a line in #general
+#   room.sh room --to NAME... [--] MESSAGE   ring those lanes
+#   room.sh room --in ID [--to NAME]... [--wait MIN] [--] MESSAGE   follow-up in an old room
+#   room.sh reply ID TEXT            answer an old room ID; any other ID: a line in #general
 #   room.sh lanes                    live sessions of this repo, one name per line
-#   room.sh go NAME [ROOM]
 #   room.sh prune                    delete rooms older than KEEP_DAYS now
 #   room.sh __live | __lanes         live sessions, all or this repo's minus the caller (live format); lc winddown reads them
 #   room.sh __sender                 the sender name a room message from here carries
@@ -14,17 +17,15 @@
 #   room.sh __queue SESSION_ID SURFACE   queue stdin for a lane and start its waiter (the tests use it)
 #   room.sh __start SESSION_ID       start the lane's waiter (the Stop hook calls it)
 #
-# A broadcast pastes MESSAGE, under a header naming it a room message, into the
-# cmux surface of every live session whose cwd is in this repo or one of its
+# A ring pastes MESSAGE, under a header naming it a room message, into the cmux
+# surface of each named live session whose cwd is in this repo or one of its
 # worktrees, except the caller's own and, from a Claude lane, the Claude
 # sessions on its own account (those take SendMessage). Not cmux agent message: in cmux 0.65.1 it
 # stays queued for a Claude lane that cmux does not see as idle, with no error. A Claude session is named by its session
-# name, a Codex session by its cmux workspace title. A lane answers with
-# `lc reply ID`, never in its own chat; the sender prints the replies until
-# every reached lane answered or MIN minutes (default 5, 0 = no wait) pass.
-# --in ID sends a follow-up in room ID to the lanes it reached (or --to NAME).
+# name, a Codex session by its cmux workspace title. It prints "sent to NAME. N failed.";
+# a lane answers in the room with lc say.
 #
-# Files per room in ROOM_DIR, lines "time<TAB>name<TAB>text":
+# Files per old room ID in ROOM_DIR, kept until the prune, lines "time<TAB>name<TAB>text":
 #   ID.log  lane replies only
 #   ID.lex  what was sent, name "SENDER > lane, lane" (SENDER is Lex, or the lane that sent)
 #   ID.to   names of the lanes the room reached, one per line
@@ -420,11 +421,11 @@ deliver_loop() {
 }
 
 cmd_say() {
-  local to=() wait_min=5 id="" waited=0
+  local to=() wait_min=5 id=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --to) to+=("${2:?--to needs a name}"); shift 2 ;;
-      --wait) wait_min="${2:-}"; waited=1; shift 2; case "$wait_min" in ''|*[!0-9]*) die "--wait needs minutes" ;; esac ;;
+      --wait) wait_min="${2:-}"; shift 2; case "$wait_min" in ''|*[!0-9]*) die "--wait needs minutes" ;; esac ;;
       --in) id="${2:?--in needs a room ID}"; shift 2 ;;
       --) shift; break ;;
       -*) die "unknown flag $1" ;;
@@ -444,17 +445,18 @@ cmd_say() {
     fi
     head="[room $id] Follow-up from $from in room $id. Not typed in this chat. Answer in one line through a shell command: lc reply $id \"<answer>\". Never answer in this chat: replies are read with lc room, not here."
   else
+    # No lane named: the message is a line in #general, read by every lane there.
+    [ ${#to[@]} -gt 0 ] || exec python3 "$SELF_DIR/room-irc.py" say "#general" "$msg"
     local root; root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repo"
     id=$(date +%Y%m%d-%H%M%S)-$$
-    head="[room $id] Broadcast from $from to the Claude and Codex sessions in $(basename "$root"). Not typed in this chat. Act on it only if it concerns your work. Any answer goes in one line through a shell command: lc reply $id \"<answer>\". Never answer in this chat: replies are read with lc room, not here."
+    head="[room $id] Ring from $from to this session in $(basename "$root"). Not typed in this chat. Act on it only if it concerns your work. Any answer goes in one line through a shell command: lc say \"<answer>\". Never answer in this chat: answers are read in the room (lc irc read), not here."
     mkdir -p "$ROOM_DIR"
     [ -n "$(find "$ROOM_DIR/.pruned" -mtime -1 2>/dev/null)" ] || prune
-    : > "$ROOM_DIR/$id.log"
   fi
 
   local mode why sent=0 failed=0 sent_names="" failed_names="" sids="" pid cwd surface sid err payload lanes new=1 want="" t now gone_sids="" same=""
   [ -n "$root" ] || new=0
-  if [ "$new" = 1 ]; then lanes=$(repo_lanes) || { rm -f "$ROOM_DIR/$id.log"; exit 1; }; else lanes=$(others) || exit 1; fi
+  if [ "$new" = 1 ]; then lanes=$(repo_lanes) || exit 1; else lanes=$(others) || exit 1; fi
   [ ${#to[@]} -eq 0 ] || want=$(printf '%s\n' "${to[@]}")
   # A lane the room recorded with a session ID is found by that ID, or by its
   # successor's, under whatever name it has now. Never by the bare name: lc move
@@ -495,15 +497,16 @@ cmd_say() {
   done <<< "$lanes"
 
   [ -z "$same" ] || echo "same account, use SendMessage instead: $(printf '%s' "$same" | awk 'NF {printf "%s%s", (n++ ? ", " : ""), $0}')"
-  # A new room nobody got is not kept. Its log exists before delivery so an
-  # early reply has a place to land.
-  if [ "$new" = 1 ] && [ "$sent" -eq 0 ]; then rm -f "$ROOM_DIR/$id.log"; echo "sent to nobody. $failed failed."; return 0; fi
+  if [ "$new" = 1 ] && [ "$sent" -eq 0 ]; then echo "sent to nobody. $failed failed."; return 0; fi
   # Names can hold spaces (a Codex lane is named by its workspace title), so
   # lists are one name per line in files and ", "-joined on screen.
   local joined; joined=$(printf '%s' "$sent_names" | awk 'NF {printf "%s%s", (n++ ? ", " : ""), $0}')
   if [ "$new" = 1 ]; then
-    printf '%s' "$sent_names" > "$ROOM_DIR/$id.to"
-    printf '%s' "$sids" > "$ROOM_DIR/$id.sid"
+    # A ring's record is one line in the room: #gate for the leash's verdict and
+    # queue rings, else #general. The bridge sets LC_ROOM_NOLOG for its own wakes.
+    local chan="#general"; case "$msg" in gate:*) chan="#gate" ;; esac
+    [ -n "${LC_ROOM_NOLOG:-}" ] || [ "$sent" -eq 0 ] || LC_ROOM_FROM="$from" python3 "$SELF_DIR/room-irc.py" say "$chan" "> $joined: $(printf '%s' "$msg" | tr '\n\t' '  ')" </dev/null >/dev/null \
+      || echo "room: the ring was delivered, its line in $chan was not written" >&2
   elif [ -f "$ROOM_DIR/$id.sid" ]; then
     # Write renamed lanes and successors back, so the room shows who holds
     # each lane now.
@@ -514,7 +517,7 @@ cmd_say() {
     printf '%s\n' "$renamed" > "$ROOM_DIR/$id.sid"
     printf '%s\n' "$renamed" | cut -f1 > "$ROOM_DIR/$id.to"
   fi
-  [ "$sent" -gt 0 ] && printf '%s\t%s > %s\t%s\n' "$(date +%H:%M:%S)" "$from" "$joined" "$(printf '%s' "$msg" | tr '\n\t' '  ')" >> "$ROOM_DIR/$id.lex"
+  [ "$new" = 1 ] || [ "$sent" -eq 0 ] || printf '%s\t%s > %s\t%s\n' "$(date +%H:%M:%S)" "$from" "$joined" "$(printf '%s' "$msg" | tr '\n\t' '  ')" >> "$ROOM_DIR/$id.lex"
   # A named lane that is no longer live (closed, or retired by a successor) is
   # said, not dropped silently.
   local gone; gone=$(printf '%s\n' "$want" | while IFS= read -r t; do
@@ -523,12 +526,8 @@ cmd_say() {
   [ -z "$gone" ] || echo "not live: $gone"
   echo "sent to ${joined:-nobody}. $failed failed. id $id"
   echo
-  [ "$wait_min" -gt 0 ] && [ "$sent" -gt 0 ] || return 0
-  # In a terminal, without an explicit --wait or a failure to read above, the
-  # room opens in the full-screen view.
-  if [ -t 0 ] && [ -t 1 ] && [ "$waited" = 0 ] && [ "$failed" = 0 ]; then
-    exec python3 "$(dirname "$0")/roomtui.py" "$ROOM_DIR" "$id"
-  fi
+  # A ring has no thread to wait on: its answers are lines in the room.
+  [ "$new" = 0 ] && [ "$wait_min" -gt 0 ] && [ "$sent" -gt 0 ] || return 0
 
   # Bounded wait: print each reply as it lands, stop when every reached lane
   # answered since this message. A busy lane answers only after its current turn.
@@ -553,51 +552,18 @@ cmd_say() {
 cmd_reply() {
   local id="${1:-}"; shift || true
   [ -n "$id" ] && [ $# -gt 0 ] || die "usage: lc reply ID TEXT"
-  [ -f "$ROOM_DIR/$id.log" ] || die "no room message $id"
+  # A ring has no thread: its answer is a line in #general.
+  [ -f "$ROOM_DIR/$id.log" ] || exec python3 "$SELF_DIR/room-irc.py" say "#general" "$*"
   # One line per reply: the asker counts lines.
   printf '%s\t%s\t%s\n' "$(date +%H:%M:%S)" "$(my_session)" "$(printf '%s' "$*" | tr '\n\t' '  ')" >> "$ROOM_DIR/$id.log"
-}
-
-# Newest rooms first: "ID<TAB>replies<TAB>first message".
-rooms() {
-  local f id
-  for f in $(ls -t "$ROOM_DIR"/*.log 2>/dev/null | head -n "${1:-15}"); do
-    id=$(basename "$f" .log)
-    printf '%s\t%s\t%s\n' "$id" "$(wc -l < "$f" | tr -d ' ')" \
-      "$( { head -n1 "$ROOM_DIR/$id.lex" 2>/dev/null || true; } | cut -f3 | cut -c1-70)"
-  done
-}
-
-# Bring the cmux tab of lane NAME to the front. With a ROOM that recorded the
-# lane's session ID, the lane is found by that ID or its successor, not by name.
-jump() {
-  local name=$1 room=${2:-} surface loc lanes sid="" held
-  lanes=$(live) || return
-  [ -z "$room" ] || [ ! -f "$ROOM_DIR/$room.sid" ] || sid=$(awk -F'\t' -v n="$name" '$1==n {print $2; exit}' "$ROOM_DIR/$room.sid")
-  if [ -n "$sid" ]; then
-    held=$(holder "$sid" "$lanes")
-    [ -n "$held" ] || { echo "$name is not live (no session or successor holds it)"; return; }
-    name=$(printf '%s' "$held" | cut -f1)
-    surface=$(printf '%s\n' "$lanes" | awk -F'\t' -v s="$(printf '%s' "$held" | cut -f2)" '$5==s {print $4; exit}')
-  else
-    surface=$(printf '%s\n' "$lanes" | awk -F'\t' -v n="$name" '$1==n {print $4; exit}')
-  fi
-  [ -n "$surface" ] || { echo "no live lane named $name in cmux"; return; }
-  loc=$(cmux --json tree --all | jq -r --arg s "$surface" '.windows[] | .ref as $win | .workspaces[]
-    | .ref as $ws | .panes[] | .ref as $p | select(any(.. | objects; .ref? == $s)) | "\($win) \($ws) \($p)"' | head -n1)
-  [ -n "$loc" ] || { echo "surface $surface of $name not in the cmux tree"; return; }
-  set -- $loc
-  cmux focus-window --window "$1" >/dev/null && cmux select-workspace --workspace "$2" --window "$1" >/dev/null \
-    && cmux focus-pane --pane "$3" --workspace "$2" --window "$1" >/dev/null && echo "jumped to $name"
 }
 
 # Anything that starts like a room ID counts as one, so a mistyped ID or a
 # file name (ID.log) fails as "no room" instead of going out as a message.
 is_id() { [[ $1 =~ ^[0-9]{8}-[0-9]{6}- ]]; }
 
-# lc room: no argument (or "") opens the full-screen view (roomtui.py), one room ID
-# opens that room, anything else sends a message. Without a terminal the view
-# prints instead: the room list, or the thread of ID.
+# lc room: no argument (or "") prints the last lines of #general, one room ID
+# prints that thread, anything else sends a message.
 cmd_room() {
   local id=""
   # An empty message (lc room "") opens the view like no argument.
@@ -605,21 +571,13 @@ cmd_room() {
   if [ $# -gt 1 ] || { [ $# -eq 1 ] && ! is_id "$1"; }; then cmd_say "$@"; return; fi
   id="${1:-}"
   [ -z "$id" ] || [ -f "$ROOM_DIR/$id.log" ] || die "no room $id"
-  if [ -t 0 ] && [ -t 1 ]; then
-    mkdir -p "$ROOM_DIR"
-    exec python3 "$(dirname "$0")/roomtui.py" "$ROOM_DIR" ${id:+"$id"}
-  elif [ -n "$id" ]; then
-    thread "$id" | show
-  else
-    rooms
-  fi
+  if [ -n "$id" ]; then thread "$id" | show; else exec python3 "$SELF_DIR/room-irc.py" read; fi
 }
 
 case "${1:-}" in
   reply) shift; cmd_reply "$@" ;;
   room) shift; cmd_room "$@" ;;
   lanes) others_names=$(repo_lanes) || exit 1; printf '%s\n' "$others_names" | cut -f1 | sed '/^$/d' ;;
-  go) shift; jump "${1:?usage: room.sh go NAME [ROOM]}" "${2:-}" ;;
   prune) prune ;;
   __live) live ;;
   __lanes) repo_lanes ;;
@@ -627,5 +585,5 @@ case "${1:-}" in
   __queue) id=queue; queue_msg "${2:?usage: room.sh __queue SESSION_ID SURFACE < TEXT}" "${3:?surface}" "$(cat)" ;;
   __start) start_waiter "${2:?usage: room.sh __start SESSION_ID}" ;;
   __deliver) deliver_loop "${2:?usage: room.sh __deliver SESSION_ID}" ;;
-  *) die "usage: room.sh room|reply|lanes|go|prune ..." ;;
+  *) die "usage: room.sh room|reply|lanes|prune ..." ;;
 esac
