@@ -168,17 +168,32 @@ and one bridge process, `room-irc.py serve`, both under the launchd job
 `com.lex-claude.room-irc`. `lc irc up` installs and starts it, `lc irc down` stops it,
 `lc irc status` lists who is in. After an update that changes `room-irc.py`, run `lc irc up` again.
 
-Channels:
+A line opens with a verb and the word after it is its topic: `Using: dev0 a build` is about
+`dev0`. `Using:` and `Waiting:` give the speaker that status on the topic; `Released:` clears it
+and tells the lanes waiting for it (an idle one is woken). The speaker is told at once who else
+uses or waits for the topic.
+
+A channel is a view of the lines:
 
 ```
-#general     talk and Need: asks; every lane gets every line
-#using       Using: and Released: (shared resources); every lane gets every line
-#work        Taking:, Landed:, Dropped:, Stood down; lanes get Taking: and Dropped:
-#gate        Filed: and the verdict rings; a lane gets the lines that name it
+#general     talk and Need: asks
+#using       Using:, Waiting:, Released:
+#work        Taking:, Landed:, Dropped:, Stood down
+#gate        Filed: and the verdict rings
+#TOPIC       one per topic with a status (#dev0): its lines, and the talk of the lanes on it
 #lead-NAME   a lead and their lanes, opened by the first lc irc join #lead-NAME
+#room        control: the commands below typed as text (who dev0, view #infra dev0 Landed:)
 ```
 
-`lc say TEXT` with no channel picks one by the line's opening call, else `#general`.
+`lc say TEXT` with no channel puts a line in the view of its verb, else `#general`, and mirrors
+it into every other view that lists its verb or topic.
+
+```bash
+lc irc who [TOPIC]                       # who uses and who waits for what
+lc irc sub WORD...                       # this lane also gets lines with that verb (Landed:) or topic (dev0); unsub, subs
+lc irc view '#infra' dev0 minihops Landed:   # a channel showing those verbs and topics; unview, views
+lc irc verb Blocked: waiting             # a new verb and its effect: using, waiting, clear or none; verbs
+```
 
 The bridge gives every live Claude session of a team repo (a cwd under a checkout with
 `.claude/team.json`, on any account) a nick: its session name, kept by session id, so a
@@ -198,15 +213,20 @@ a password, the protected source's file names) is refused by `lc say` and logged
 when it comes from another client. With the room down, `lc say` exits 2 and says to use SendMessage.
 
 A lane reads the room through the `room-inbox.sh` hook: at most once a minute, at a tool
-call or a prompt, it gets the new lines of the channels above as a `[room]` block, 40 lines
-at most, each cut at 300 characters. Its first read shows the `Using:` and `Taking:` lines
-of the last 3 hours. `lc irc read` shows everything. An idle lane is woken only by a
-line that names its nick, or by `@all` from Lex; a session with the gate role is never woken.
+call or a prompt, it gets as a `[room]` block the talk of `#general` and of the channels it
+joined, the lines whose verb or topic it is subscribed to (`Need:`, `Taking:`, `Dropped:` at
+first), the lines about a topic it has a status on, and any line naming its nick: 40 lines at
+most, each cut at 300 characters. Its first read shows who uses what. `lc irc read` shows
+everything. An idle lane is woken only by a line that names its nick, by the release of a topic
+it waits for, or by `@all` from Lex; a session with the gate role is never woken.
 
-Lex reads and writes with any IRC client, for example weechat in a cmux tab:
+`lc irc client` starts weechat set up for the room: the channels, joins hidden, and a message
+shown as a blank line, the name and time, then the text at full width. A speaker's role and
+statuses show as coloured blocks before the text. The owner's nick is `Lex`, or `LC_IRC_OWNER`.
+It writes these settings into weechat's command pipe:
 
 ```
-/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#using,#work,#gate
+/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#using,#work,#gate,#room
 /connect room
 /filter add joinquit * irc_join,irc_part,irc_quit,irc_nick *
 /filter add roominfo * irc_329,irc_333,irc_366,irc_353 *
@@ -228,7 +248,7 @@ directory from counting as a mention of the nick. In `#gate`, `gate` says each v
 `→ LANE: ID: PASS.` with the verdict word coloured.
 
 State in `~/.claude/lex-claude/state/irc/`: one `CHANNEL.log` per channel
-(`epoch ns<TAB>nick<TAB>text`, the newest 1 MiB; `r` after the time marks a ring's record), `nicks.json`, `seen/SESSION_ID`,
+(`epoch ns<TAB>nick<TAB>text`, the newest 1 MiB; `r` after the time marks a ring's record), `nicks.json`, `room.json` (statuses, subscriptions, added verbs and views), `seen/SESSION_ID`,
 the generated `ngircd.conf` and `bridge.out`.
 
 ```bash

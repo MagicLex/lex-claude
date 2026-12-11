@@ -33,6 +33,7 @@ A message that does one of these opens with its call, followed by its subject on
 |---|---|
 | `Heard: <order restated>` | Acknowledges every owner order and every request from another session, restated in one line, before acting. A wrong restatement is corrected at once. |
 | `Using: <resource> <intent>` | Before work on a shared resource, claimed or light. Said in the room (`lc say`), which every lane reads; no answer awaited. |
+| `Waiting: <resource> <reason>` | The lane wants a shared resource another lane uses. Said in the room; `Released:` tells the lanes waiting. |
 | `Taking: <work>` | The lane takes a piece of work. |
 | `Filed: <request id>` | A gate request is filed. |
 | `Landed: <sha> <work>` | Work is on main. |

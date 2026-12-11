@@ -6,23 +6,33 @@
   room-irc.py ring [#chan] TEXT        the record of a ring room.sh delivered: logged, wakes nobody
   room-irc.py read [#chan] [-n N]      the last N lines of a channel (default #general, 50)
   room-irc.py join|part #chan          this session joins or leaves a channel
+  room-irc.py who [TOPIC]              who uses and who waits for what
+  room-irc.py sub|unsub WORD...        this session's hook also shows lines with that verb or topic; subs lists them
+  room-irc.py view #chan WORD...       a channel that shows the lines with those verbs or topics; unview, views
+  room-irc.py verb Name: using|waiting|clear|none   a new verb and what it does to the speaker's status; verbs
   room-irc.py hook SESSION_ID          new lines for a lane, for room-inbox.sh's additionalContext
   room-irc.py up|down|status           install and start, or stop, the launchd job
+  room-irc.py client                   weechat on the room, set up for it (the owner's view)
 
-Channels: #general (talk and asks), #using (shared resources), #work (taken, landed, dropped),
-#gate (filed requests and verdicts), #lead-<name> (a lead's lanes). lc say with no channel
-picks one by the line's opening call (ROUTE), else #general.
+A line opens with a verb (Using:, Waiting:, Released:, Taking:, Landed:, Need:, any "Word:") and the
+word after it is its topic. Using: and Waiting: give the speaker that status on the topic, Released:
+clears it and tells the lanes waiting for it. A channel is a view: #general (talk and asks), #using,
+#work, #gate, one per topic in use (#dev0), #lead-<name>, and any a lane or Lex adds (lc irc view).
+#room takes the same settings typed as text.
+
 The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
 
 The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
 .claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex sessions,
 scripts and Lex's shell get a nick at their first say. State in ~/.claude/lex-claude/state/irc:
   <channel>.log   "epoch ns<TAB>nick<TAB>text", newest LOG_MAX bytes; "r" after the time marks a ring's record
-  nicks.json      session id -> nick, name and channels, for the hook
+  nicks.json      session id -> nick, name, channels, topics and subscriptions, for the hook
+  room.json       statuses, subscriptions, added verbs and views
   seen/<sid>      the last line a lane's hook showed
 
-A lane's hook shows it every line of #general, #using and its lead channels, the Taking: and
-Dropped: lines of #work, and any line that names its nick. An idle lane is woken (lc room --to) only by a line that names its nick, or by
+A lane's hook shows it the talk of #general and of the channels it joined, the lines whose verb
+or topic it is subscribed to (Need:, Taking:, Dropped: at first), the lines about a topic it has a
+status on, and any line that names its nick. An idle lane is woken (lc room --to) only by a line that names its nick, or by
 Lex's @all; the gate is never woken from here (team/TEAM.md, Gate queue).
 """
 
@@ -61,18 +71,26 @@ SECRET = re.compile(
 # Colours for IRC clients only (mIRC codes); the logs and the hook keep plain text.
 VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
 VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
-CALL_COLOR = {"Using:": "08", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
+CALL_COLOR = {"Using:": "08", "Waiting:": "13", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
-    "#general": "Talk and asks. Every lane reads every line here. Need: <lane> wakes that lane, @all wakes every lane.",
-    "#using": "Shared resources. Using: a lane works on it now. Released: free again. Every lane reads these.",
+    "#general": "Talk and asks. Every lane reads the talk here. Need: <lane> wakes that lane, @all wakes every lane.",
+    "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
     "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
+    "#room": "Control. Type: who [topic] | views | view #chan word... | unview #chan | verbs | verb Name: using|waiting|clear|none | help",
 }
-# The channel a line goes to when lc say names none, by its opening call; any other line goes to #general.
-ROUTE = {"Using:": "#using", "Released:": "#using", "Taking:": "#work", "Landed:": "#work", "Dropped:": "#work", "Stood down": "#work", "Filed:": "#gate"}
-# What a lane's hook shows it besides the lines that name it: all of #general, #using and its lead
-# channels, and from #work the calls that stop two lanes doing one piece of work.
-WORK_SHOWN = ("Taking:", "Dropped:")
+# A verb is the call a line opens with; the word after it is the line's topic ("Using: dev0 ..." is about dev0).
+# What a verb does to the speaker's status on that topic. A lane can add verbs (lc irc verb).
+VERBS = {"Using:": "using", "Waiting:": "waiting", "Released:": "clear", "Taking:": "", "Landed:": "", "Dropped:": "",
+         "Need:": "", "Filed:": "", "Stood down": ""}
+# A view is a channel that shows the lines of some verbs or topics. A line goes to the first view
+# that lists its verb (its home, logged there), else to #general, and is mirrored to every other
+# view that lists its verb or topic and, for a verb that sets a status, to the topic's own channel.
+VIEWS = {"#using": ["Using:", "Waiting:", "Released:"], "#work": ["Taking:", "Landed:", "Dropped:", "Stood down"], "#gate": ["Filed:"]}
+# What a lane's hook shows it with no subscription of its own: asks, and what stops two lanes doing one piece of work.
+SUBS = ["Need:", "Taking:", "Dropped:"]
+HELP = ("who [topic] | sub word... | unsub word... | subs | view #chan word... | unview #chan | views | "
+        "verb Name: using|waiting|clear|none | verbs. A word is a verb (Landed:) or a topic (dev0).")
 CONF = """[Global]
 Name = room.local
 Info = lex-claude lanes
@@ -150,17 +168,34 @@ def team_root(cwd):
     return _team[cwd]
 
 
-def is_gate(sid, cwd):
-    r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd, capture_output=True, text=True)
-    if r.returncode:
-        return False
+_common = {}
+
+
+def role_of(sid, cwd):
+    """The team role (gate, memory, lead, lane) lc team role recorded for a session, else ""."""
+    if cwd not in _common:
+        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd, capture_output=True, text=True)
+        _common[cwd] = "" if r.returncode else r.stdout.strip()
     for name in (sid, sid.upper()):
         try:
-            with open(os.path.join(r.stdout.strip(), "lc-team", "roles", name)) as f:
-                return f.read().strip() == "gate"
+            with open(os.path.join(_common[cwd], "lc-team", "roles", name)) as f:
+                return f.read().strip()
         except OSError:
             pass
-    return False
+    return ""
+
+
+def parse(text, verbs):
+    """(verb, topic) of a line: the known verb it opens with, or any "Word:", and the first word after it."""
+    verb = next((v for v in sorted(verbs, key=len, reverse=True) if text.startswith(v)), "")
+    if not verb:
+        m = re.match(r"[A-Z][A-Za-z]{1,20}:(?= )", text)
+        verb = m.group() if m else ""
+    if not verb:
+        return "", ""
+    words = [w for w in text[len(verb):].split() if w.lower() not in ("the", "a", "an", "my", "our")]
+    topic = re.sub(r"[^a-z0-9_-]", "", words[0].lower()) if words else ""
+    return verb, topic
 
 
 def paint(text):
@@ -172,14 +207,15 @@ def paint(text):
     return VERDICT.sub(lambda m: f"\x02\x03{VERDICT_COLOR[m.group()]}{m.group()}\x03\x02", text)
 
 
-def record(chan, nick, text, ring=False):
+def record(chan, nick, text, flag=""):
     """Append one line to the channel log; a line that looks like a secret is logged as refused.
-    The record of a ring (room.sh) has "r" after its time, so the hook can leave it out."""
+    A letter after the time marks a line the hook leaves out: r the record of a ring (room.sh),
+    m the mirror of a line whose home is another channel."""
     if SECRET.search(text):
         text = "[refused: the line looked like a secret]"
     path = log_path(chan)
     with open(path, "a") as f:
-        f.write(f"{time.time_ns()}{'r' if ring else ''}\t{nick}\t{text}\n")
+        f.write(f"{time.time_ns()}{flag}\t{nick}\t{text}\n")
     if os.path.getsize(path) > LOG_MAX:
         with open(path, "rb") as f:
             f.seek(-LOG_MAX // 2, 2)
@@ -195,9 +231,9 @@ def lines(chan, after=0):
         with open(log_path(chan)) as f:
             for row in f:
                 p = row.rstrip("\n").split("\t", 2)
-                ts = p[0].rstrip("r")
+                ts = p[0].rstrip("rm")
                 if len(p) == 3 and ts.isdigit() and int(ts) > after:
-                    yield int(ts), p[1], p[2], p[0].endswith("r")
+                    yield int(ts), p[1], p[2], p[0][len(ts):]
     except OSError:
         return
 
@@ -212,7 +248,7 @@ class Client:
     def __init__(self, bridge, key, name):
         self.bridge, self.key, self.name = bridge, key, name
         self.nick, self.chans, self.writer, self.used = "", set(), None, time.monotonic()
-        self.cwd, self.status = "", ""
+        self.cwd, self.status, self.role = "", "", ""
 
     def send(self, line):
         self.writer.write((line[:500] + "\r\n").encode())
@@ -270,20 +306,91 @@ class Bridge:
         self.logger = None
         self.gone = {}  # session id -> when its process was last seen missing
         self.joins = self.load_joins()
+        self.load_room()
 
     def load_joins(self):
         try:
             with open(os.path.join(STATE, "nicks.json")) as f:
-                return {k: set(v.get("chans", [])) for k, v in json.load(f).items()}
+                return {k: set(v.get("chans", [])) for k, v in json.load(f).items() if not k.startswith("_")}
         except (OSError, ValueError):
             return {}
 
-    def save(self):
-        data = {k: {"nick": c.nick, "name": c.name, "chans": sorted(c.chans)} for k, c in self.clients.items()}
-        tmp = os.path.join(STATE, "nicks.json.tmp")
+    def load_room(self):
+        """Statuses, subscriptions and the verbs and views lanes added: room.json, written only here."""
+        try:
+            with open(os.path.join(STATE, "room.json")) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        self.state = d.get("status", {})  # key -> {topic: [state, epoch, line]}
+        self.subs = d.get("subs", {})  # key -> [word]
+        self.verbs = {**VERBS, **d.get("verbs", {})}
+        self.views = {**VIEWS, **d.get("views", {})}
+
+    def write(self, name, data):
+        tmp = os.path.join(STATE, name + ".tmp")
         with open(tmp, "w") as f:
             json.dump(data, f)
-        os.replace(tmp, os.path.join(STATE, "nicks.json"))
+        os.replace(tmp, os.path.join(STATE, name))
+
+    def save(self):
+        self.write("room.json", {
+            "status": self.state, "subs": self.subs,
+            "verbs": {k: v for k, v in self.verbs.items() if VERBS.get(k) != v},
+            "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
+        data = {k: {"nick": c.nick, "name": c.name, "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
+                    "subs": self.subs.get(k, SUBS)} for k, c in self.clients.items()}
+        self.write("nicks.json", {**data, "_verbs": sorted(self.verbs), "_who": self.who()})
+
+    def who(self, topic="", but=""):
+        """One line per topic: who uses it and who waits for it."""
+        by = {}
+        for key, topics in self.state.items():
+            c = self.clients.get(key)
+            if c is None or key == but:
+                continue
+            for t, (state, since, _) in topics.items():
+                by.setdefault(t, {}).setdefault(state, []).append(f"{c.nick} ({time.strftime('%H:%M', time.localtime(since))})")
+        rows = [f"{t}: " + "; ".join(f"{state} {', '.join(names)}" for state, names in sorted(by[t].items()))
+                for t in sorted(by) if not topic or t == topic]
+        return "\n".join(rows)
+
+    def pills(self, c):
+        """The speaker's role and statuses as coloured blocks before the text, for IRC clients only."""
+        colour = {"using": "10", "waiting": "07"}
+        blocks = [f"\x0300,06 {c.role} \x03 "] if c.role and c.role != "lane" else []
+        blocks += [f"\x0300,{colour.get(v[0], '14')} {v[0]} {t} \x03 " for t, v in sorted(self.state.get(c.key, {}).items())]
+        return "".join(blocks)
+
+    def command(self, key, line):
+        """The room's settings, from lc irc and from the #room channel."""
+        w = line.split()
+        cmd, args = (w[0].lower() if w else "help"), w[1:]
+        if cmd == "who":
+            return self.who(args[0].lower() if args else "") or "nothing is in use"
+        if cmd in ("sub", "unsub") and args:
+            mine = set(self.subs.get(key, SUBS))
+            mine = mine | set(args) if cmd == "sub" else mine - set(args)
+            self.subs[key] = sorted(mine)
+            return "subscribed to: " + " ".join(self.subs[key])
+        if cmd == "subs":
+            return "subscribed to: " + " ".join(self.subs.get(key, SUBS)) + ". Plus the topics of your own statuses, and lines naming you."
+        if cmd == "view" and len(args) > 1 and chan_ok(args[0].lower()) and args[0].lower() not in TOPICS:
+            self.views[args[0].lower()] = args[1:]
+            self.logger.join(args[0].lower())
+            self.logger.send(f"TOPIC {args[0].lower()} :A view of: {' '.join(args[1:])}")
+            return f"{args[0].lower()} shows: {' '.join(args[1:])}"
+        if cmd == "unview" and args and args[0].lower() in self.views and args[0].lower() not in VIEWS:
+            del self.views[args[0].lower()]
+            return f"{args[0].lower()} is no view any more"
+        if cmd == "views":
+            return "\n".join(f"{v} shows: {' '.join(words)}" for v, words in sorted(self.views.items()))
+        if cmd == "verb" and len(args) == 2 and re.fullmatch(r"[A-Z][A-Za-z]{1,20}:", args[0]) and args[1] in ("using", "waiting", "clear", "none"):
+            self.verbs[args[0]] = "" if args[1] == "none" else args[1]
+            return f"{args[0]} {'sets ' + args[1] if args[1] in ('using', 'waiting') else 'clears the status' if args[1] == 'clear' else 'sets no status'} on its topic"
+        if cmd == "verbs":
+            return "\n".join(f"{v} {e or '-'}" for v, e in sorted(self.verbs.items()))
+        return HELP
 
     def dropped(self, client):
         if client is self.logger:
@@ -321,10 +428,43 @@ class Bridge:
             nick, chan, text = m.groups()
             if not any(c.nick == nick for c in self.clients.values()):
                 self.said(chan.lower(), nick, text)
+                if chan.lower() == "#room":
+                    for row in self.command("irc-" + nick, text).splitlines():
+                        self.logger.send(f"PRIVMSG #room :{row}")
+                    self.save()
             return
         m = re.match(r":\S+ 322 \S+ (#\S+) ", line)
         if m and chan_ok(m.group(1).lower()):
             self.logger.join(m.group(1).lower())
+
+    def place(self, c, chan, text):
+        """Where a line goes, after its verb changed the speaker's status: (home, mirrors, a note for the speaker)."""
+        verb, topic = parse(text, self.verbs)
+        effect, note = self.verbs.get(verb, ""), ""
+        room = "#" + topic
+        if effect and topic:
+            mine = self.state.setdefault(c.key, {})
+            if effect == "clear":
+                mine.pop(topic, None)
+                waiting = [w for k, w in self.clients.items() if self.state.get(k, {}).get(topic, [""])[0] == "waiting"]
+                for w in waiting:
+                    if w.status == "idle":
+                        asyncio.ensure_future(self.wake(w, "#using", c.nick, text))
+                if waiting:
+                    note = f"{topic}: waiting {', '.join(w.nick for w in waiting)} (told)"
+            else:
+                others = self.who(topic, but=c.key)
+                mine[topic] = [effect, int(time.time()), text[:200]]
+                note = (others + f". Talk to them in {room}." if others else f"{topic}: nobody else") if chan_ok(room) else ""
+                if chan_ok(room):
+                    self.join(c, room)
+            if not mine:
+                self.state.pop(c.key, None)
+        home = chan or next((v for v, words in self.views.items() if verb and verb in words), "#general")
+        mirrors = [v for v, words in self.views.items() if v != home and (verb in words or topic in words) and verb]
+        if effect and topic and chan_ok(room) and room != home and room not in mirrors:
+            mirrors.append(room)
+        return home, mirrors, note
 
     def said(self, chan, nick, text):
         text = record(chan, nick, text)
@@ -336,7 +476,7 @@ class Bridge:
                 asyncio.ensure_future(self.wake(c, chan, nick, text))
 
     async def wake(self, c, chan, nick, text):
-        if await asyncio.to_thread(is_gate, c.key, c.cwd):
+        if c.role == "gate":
             return
         print(f"wake {c.nick}: {chan} {nick}", flush=True)
         env = {**os.environ, "LC_ROOM_FROM": nick, "LC_ROOM_NOLOG": "1"}
@@ -356,6 +496,7 @@ class Bridge:
             try:
                 c = await self.client(sid, d.get("name") or "lane-" + sid[:4])
                 c.cwd, c.status = d["cwd"], d.get("status", "")
+                c.role = await asyncio.to_thread(role_of, sid, c.cwd)
             except (OSError, asyncio.TimeoutError) as e:
                 print(f"session {sid}: {e}", file=sys.stderr, flush=True)
         now = time.monotonic()
@@ -370,6 +511,7 @@ class Bridge:
     def quit(self, c):
         self.clients.pop(c.key, None)
         self.gone.pop(c.key, None)
+        self.state.pop(c.key, None)
         try:
             c.send("QUIT")
             c.writer.close()
@@ -381,21 +523,32 @@ class Bridge:
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
             c = await self.client(req["key"], req["name"])
-            chan = req.get("chan", "#general")
-            if req["op"] in ("say", "ring"):
-                self.join(c, chan)
+            chan, info = req.get("chan") or "", ""
+            if req["op"] == "cmd":
+                info = self.command(c.key, req["text"])
+            elif req["op"] in ("say", "ring"):
                 # A ring's record is only logged: room.sh already delivered the ring, so it wakes nobody.
                 ring = req["op"] == "ring"
                 for part in req["text"].splitlines():
+                    home, mirrors, note = (chan or "#general", [], "") if ring else self.place(c, chan, part)
+                    info = "\n".join(filter(None, [info, note]))
+                    self.join(c, home)
+                    for target in mirrors:
+                        self.logger.join(target)
                     # An IRC line is 512 bytes: a long one goes out in pieces cut at a space, the later
                     # ones opening with "… " (a client can show them as one message). The log holds it whole.
                     pieces = textwrap.wrap(part, PIECE, break_long_words=True, break_on_hyphens=False) or [""]
-                    for n, piece in enumerate(pieces):
-                        c.send(f"PRIVMSG {chan} :{paint(piece) if n == 0 else '… ' + piece}")
+                    pills = self.pills(c)
+                    for target in [home, *mirrors]:
+                        for n, piece in enumerate(pieces):
+                            c.send(f"PRIVMSG {target} :{pills + paint(piece) if n == 0 else '… ' + piece}")
+                    for target in mirrors:
+                        record(target, c.nick, part, "m")
                     if ring:
-                        record(chan, c.nick, part, True)
+                        record(home, c.nick, part, "r")
                     else:
-                        self.said(chan, c.nick, part)
+                        self.said(home, c.nick, part)
+                chan = home
             elif req["op"] == "join":
                 self.join(c, chan)
             elif req["op"] == "part":
@@ -404,7 +557,7 @@ class Bridge:
                 self.joins.get(c.key, set()).discard(chan)
             await c.writer.drain()
             self.save()
-            out = {"ok": True, "nick": c.nick}
+            out = {"ok": True, "nick": c.nick, "chan": chan, "info": info}
         except Exception as e:  # the caller gets the reason, the bridge keeps serving
             out = {"ok": False, "err": f"{type(e).__name__}: {e}"}
         writer.write((json.dumps(out) + "\n").encode())
@@ -511,9 +664,8 @@ def cmd_say(args, ring=False):
         die("usage: lc say [#chan] TEXT")
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
-    chan = chan or next((c for word, c in ROUTE.items() if text.startswith(word)), "#general")
     out = call("ring" if ring else "say", chan, text)
-    print(f"said in {chan} as {out['nick']}")
+    print(f"said in {out['chan']} as {out['nick']}" + (f"\n{out['info']}" if out.get("info") else ""))
 
 
 def cmd_read(args):
@@ -540,18 +692,31 @@ def cmd_hook(args):
             mine = json.load(f)[sid]
     except (OSError, ValueError, KeyError):
         return
+    try:
+        with open(os.path.join(STATE, "nicks.json")) as f:
+            every = json.load(f)
+    except (OSError, ValueError):
+        every = {}
     first = seen is None
     if first:
-        # A lane's first read: the Using: and Taking: lines of the last 3 hours, so it sees what is in use and taken.
         seen = time.time_ns() - 3 * 3600 * 10**9
+    subs, topics = set(mine.get("subs", SUBS)), set(mine.get("topics", []))
+    views = set(VIEWS) | {"#general", "#room"}
     rows = []
-    for chan in sorted(set(mine["chans"]) | {"#gate"}):
-        for ts, nick, text, ring in lines(chan, seen):
-            # The record of a ring: its lanes got the ring itself.
-            if nick == mine["nick"] or ring:
+    for chan in sorted(set(mine["chans"]) | views):
+        for ts, nick, text, flag in lines(chan, seen):
+            # Its own lines, the record of a ring (its lanes got the ring) and mirrors are left out.
+            if nick == mine["nick"] or flag:
                 continue
-            shown = chan != "#gate" and (chan != "#work" or text.startswith(WORK_SHOWN))
-            if mentions(text, mine["nick"]) or (shown and not first) or (first and text.startswith(("Using:", "Taking:"))):
+            verb, topic = parse(text, every.get("_verbs", list(VERBS)))
+            if mentions(text, mine["nick"]):
+                rows.append((ts, chan, nick, text))
+            elif verb:
+                # A verb line is shown to the lanes subscribed to its verb or topic, or with a status on its topic.
+                if verb in subs or topic in subs or topic in topics:
+                    rows.append((ts, chan, nick, text))
+            elif not first and chan not in views - {"#general"}:
+                # Talk: #general, and the channels this lane joined (a lead's, a topic's).
                 rows.append((ts, chan, nick, text))
     rows.sort()
     try:
@@ -559,9 +724,11 @@ def cmd_hook(args):
             f.write(str(max([time.time_ns() - 10**9] + [r[0] for r in rows])))
     except OSError:
         return
-    if not rows:
+    if not rows and not (first and every.get("_who")):
         return
     head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Read back: lc irc read [#chan]."
+    if first and every.get("_who"):
+        head += "\nIn use now (lc irc who):\n" + every["_who"]
     more = f"\n({len(rows) - HOOK_LINES} older lines not shown: lc irc read)" if len(rows) > HOOK_LINES else ""
     body = "\n".join(
         f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}"
@@ -606,6 +773,50 @@ def cmd_up():
     die(f"the bridge did not come up: read {STATE}/bridge.out")
 
 
+# weechat set up for the room: one server, the channels, joins and channel details hidden, and a
+# message shown as a blank line, the name and time, then the text at full width.
+CLIENT = [
+    "/server add room 127.0.0.1/{port} -notls -nicks={owner} -autoconnect -autojoin=#general,#using,#work,#gate,#room",
+    "/set irc.look.server_buffer merge_with_core",
+    "/filter addreplace joinquit * irc_join,irc_part,irc_quit,irc_nick *",
+    "/filter addreplace roominfo * irc_329,irc_333,irc_366,irc_353 *",
+    '/set weechat.look.highlight_disable_regex "{home}"',
+    '/set weechat.look.buffer_time_format ""',
+    "/set weechat.look.prefix_align none",
+    '/set weechat.look.prefix_suffix ""',
+    '/set weechat.look.prefix_same_nick ""',
+    "/set weechat.look.buffer_notify_default message",
+    "/bar hide nicklist",
+    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"',
+    '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^… " "" '
+    '"/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape \\t ;/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape '
+    '\\t${{info:nick_color,${{tg_tag_nick}}}}${{color:bold}}${{tg_tag_nick}}${{color:reset}}  ${{color:darkgray}}${{date:%H:%M}}"',
+    "/save",
+    "/connect room",
+]
+
+
+def cmd_client():
+    """Start weechat on the room. A child writes the setup into weechat's command pipe once it is there."""
+    weechat = shutil.which("weechat")
+    if not weechat:
+        die("weechat missing: brew install weechat")
+    if os.fork() == 0:
+        pid = os.getppid()
+        dirs = [os.path.join(os.environ["XDG_RUNTIME_DIR"], "weechat")] if os.environ.get("XDG_RUNTIME_DIR") else []
+        fifos = [os.path.join(d, f"weechat_fifo_{pid}") for d in [*dirs, os.path.expanduser("~/.cache/weechat")]]
+        for _ in range(100):
+            fifo = next((f for f in fifos if os.path.exists(f)), "")
+            if fifo:
+                with open(fifo, "w") as f:
+                    for line in CLIENT:
+                        f.write("*" + line.format(port=PORT, owner=os.environ.get("LC_IRC_OWNER", "Lex"), home=os.path.expanduser("~")) + "\n")
+                break
+            time.sleep(0.2)
+        os._exit(0)
+    os.execv(weechat, ["weechat"])
+
+
 def cmd_down():
     launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
     if os.path.exists(PLIST):
@@ -632,12 +843,14 @@ def main(argv):
         cmd_say(args, cmd == "ring")
     elif cmd == "read":
         cmd_read(args)
+    elif cmd in ("who", "sub", "unsub", "subs", "view", "unview", "views", "verb", "verbs"):
+        print(call("cmd", "", " ".join(argv))["info"])
     elif cmd in ("join", "part") and args and chan_ok(args[0].lower()):
         print(f"{cmd} {args[0].lower()} as {call(cmd, args[0].lower())['nick']}")
     elif cmd == "hook" and args:
         cmd_hook(args)
-    elif cmd in ("up", "down", "status"):
-        {"up": cmd_up, "down": cmd_down, "status": cmd_status}[cmd]()
+    elif cmd in ("up", "down", "status", "client"):
+        {"up": cmd_up, "down": cmd_down, "status": cmd_status, "client": cmd_client}[cmd]()
     else:
         die(__doc__.split("\n\n")[1])
 

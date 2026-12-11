@@ -100,14 +100,17 @@ class Room(unittest.TestCase):
         env = {**self.env, **({"LC_ROOM_FROM": sender} if sender else {})}
         return subprocess.run([sys.executable, IRC, *args], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
-    def say_as(self, name, text, chan="#general"):
+    def ask(self, name, op, text, chan="#general"):
         s = socket.socket(socket.AF_UNIX)
         s.connect(os.path.join(self.state, "bridge.sock"))
-        s.sendall((json.dumps({"op": "say", "key": self.sids[name], "name": name, "chan": chan, "text": text}) + "\n").encode())
+        s.sendall((json.dumps({"op": op, "key": self.sids[name], "name": name, "chan": chan, "text": text}) + "\n").encode())
         with s, s.makefile() as f:
             out = json.loads(f.readline())
         self.assertTrue(out["ok"], out)
-        return out["nick"]
+        return out
+
+    def say_as(self, name, text, chan="#general"):
+        return self.ask(name, "say", text, chan)["nick"]
 
     def bridge_out(self):
         with open(self.out.name) as f:
@@ -185,7 +188,7 @@ class Room(unittest.TestCase):
         self.sids[late] = self.session(late, "acct2")
         self.assertTrue(wait_for(lambda: self.sids[late] in self.nicks()))
         r = self.lc("hook", self.sids[late])
-        self.assertIn(f"#general {self.names[1]}: Using: hopsabl2 the test user, filming", r.stdout)
+        self.assertIn(f"hopsabl2: using {self.names[1]} (", r.stdout)
         self.assertNotIn("small talk", r.stdout)
         self.assertIn("small talk nobody needs", self.lc("read").stdout)
         # Inside the minute nothing more is shown, a mention included.
@@ -247,6 +250,63 @@ class Room(unittest.TestCase):
             self.assertIn(f"\tt-route\t{text}\n", self.log(chan))
         self.assertEqual(self.lc("say", "#general", "Using: a named channel wins", sender="t-route").returncode, 0)
         self.assertIn("\tt-route\tUsing: a named channel wins\n", self.log())
+
+    def test_9c_status_subscribes_a_lane_and_a_release_tells_the_waiters(self):
+        user, waiter, other, idle = self.names[1], self.names[3], self.names[4], f"t{TAG}-idle"
+        self.assertIn("dev9: nobody else", self.ask(user, "say", "Using: dev9 a build", "")["info"])
+        out = self.ask(waiter, "say", "Waiting: dev9 for my own build", "")
+        self.assertEqual(out["chan"], "#using")
+        self.assertIn(f"dev9: using {user} (", out["info"])
+        self.assertIn("#dev9", out["info"])
+        self.ask(idle, "say", "Waiting: the dev9 too", "")
+        who = self.lc("who", "dev9", sender="t-script").stdout
+        self.assertIn(f"using {user}", who)
+        self.assertIn(f"waiting {waiter} (", who)
+        self.assertIn(idle, who)
+        self.assertIn(f"\t{waiter}\tWaiting: dev9 for my own build\n", self.log("using"))
+        self.assertIn(f"m\t{waiter}\tWaiting: dev9 for my own build\n", self.log("dev9"))
+        wakes = self.bridge_out().count("wake ")
+        out = self.ask(user, "say", "Released: dev9 build done", "")
+        self.assertIn(waiter, out["info"])
+        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {idle}: #using") >= 1))
+        time.sleep(1)
+        self.assertEqual(self.bridge_out().count("wake "), wakes + 1)
+        self.assertNotIn(f"using {user}", self.lc("who", "dev9", sender="t-script").stdout)
+        # The waiter's hook shows the release; a lane with no status on dev9 does not get it.
+        self.assertIn("Released: dev9 build done", self.lc("hook", self.sids[waiter]).stdout)
+        self.assertNotIn("Released: dev9", self.lc("hook", self.sids[other]).stdout)
+        # A subscription by topic or verb shows such lines to that lane too.
+        self.assertIn("dev9", self.ask(other, "cmd", "sub dev9 Landed:")["info"])
+        os.utime(os.path.join(self.state, "seen", self.sids[other]), (time.time() - 61, time.time() - 61))
+        self.ask(user, "say", "Using: dev9 again", "")
+        self.ask(user, "say", "Landed: abc1234 something", "")
+        got = self.lc("hook", self.sids[other]).stdout
+        self.assertIn("Using: dev9 again", got)
+        self.assertIn("Landed: abc1234 something", got)
+
+    def test_9d_views_verbs_and_the_control_channel(self):
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(b"NICK Lex4\r\nUSER lex 0 * :Lex\r\nJOIN #room\r\nJOIN #infra\r\n")
+        time.sleep(1)
+        c.sendall(b"PRIVMSG #room :view #infra dev8 Landed:\r\nPRIVMSG #room :verb Blocked: waiting\r\n")
+        self.assertTrue(wait_for(lambda: "#infra shows: dev8 Landed:" in self.lc("views", sender="t-script").stdout))
+        self.assertIn("Blocked: waiting", self.lc("verbs", sender="t-script").stdout)
+        self.assertEqual(self.lc("say", "Landed: abc1234 a fix for the view", sender="t-view").returncode, 0)
+        self.assertEqual(self.lc("say", "Blocked: dev8 by a full disk", sender="t-view").returncode, 0)
+        self.assertIn("\tt-view\tLanded: abc1234 a fix for the view\n", self.log("work"))
+        self.assertIn("m\tt-view\tLanded: abc1234 a fix for the view\n", self.log("infra"))
+        self.assertIn("\tt-view\tBlocked: dev8 by a full disk\n", self.log())
+        self.assertIn("dev8: waiting t-view", self.lc("who", sender="t-script").stdout)
+        c.sendall(b"PRIVMSG #room :who dev8\r\n")
+        c.settimeout(5)
+        got = b""
+        while b"dev8: waiting t-view" not in got:
+            got += c.recv(65536)
+        text = got.decode()
+        self.assertIn("PRIVMSG #infra :", text)
+        self.assertIn("a fix for the view", text)
+        self.assertIn(" waiting dev8 \x03 ", text)
+        c.close()
 
     def test_8_say_fails_loudly_when_the_room_is_down(self):
         env = {**self.env, "LC_IRC_STATE": os.path.join(self.tmp, "nowhere"), "LC_ROOM_FROM": "t-script"}
