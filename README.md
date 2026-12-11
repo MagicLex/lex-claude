@@ -186,7 +186,8 @@ lc irc join '#lead-hopsable-70'           # this session joins a channel; part l
 `lc claim take` and `release` say their `Using:` and `Released:` lines in `#general`,
 `lc gate file` says `Filed: ID` in `#gate`. A line that looks like a secret (a key, a token,
 a password, the protected source's file names) is refused by `lc say` and logged as refused
-when it comes from another client. With the room down, `lc say` exits 2 and says to use SendMessage.
+when it comes from another client. A line is at most 280 characters: `lc say` refuses a longer
+one (exit 4), a claim's line and a ring's record are cut. With the room down, `lc say` exits 2 and says to use SendMessage.
 
 A lane reads the room through the `room-inbox.sh` hook: at most once a minute, at a tool
 call or a prompt, it gets the new lines that open with a call (`Using:`, `Released:`,

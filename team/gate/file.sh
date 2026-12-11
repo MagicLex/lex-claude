@@ -52,4 +52,4 @@ perl -MFcntl=:flock -e 'open(my $fd, ">&=", 8) or die "$!"; alarm 30; exit(flock
 mv -n "$tmp" "$GATE_DIR/queue/$ID.md"
 [ ! -e "$tmp" ] || { echo "$ID appeared in queue/ meanwhile" >&2; exit 1; }
 echo "filed $GATE_DIR/queue/$ID.md"
-python3 "$TEAM/../room-irc.py" say "#gate" "Filed: $ID" </dev/null >/dev/null 2>&1 || true
+LC_IRC_CUT=1 python3 "$TEAM/../room-irc.py" say "#gate" "Filed: $ID" </dev/null >/dev/null 2>&1 || true

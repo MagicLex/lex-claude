@@ -12,6 +12,8 @@
 Channels: #general (every lane), #gate (gate queue and verdicts), #lead-<name> (a lead's lanes).
 The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
 
+A line is at most LINE_MAX characters: lc say refuses a longer one (exit 4).
+
 The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
 .claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex sessions,
 scripts and Lex's shell get a nick at their first say. State in ~/.claude/lex-claude/state/irc:
@@ -49,6 +51,7 @@ GONE_S = 600
 HOOK_FLOOR_S = 60
 HOOK_LINES = 40
 HOOK_CHARS = 300
+LINE_MAX = 280
 CALLS = ("Using:", "Released:", "Taking:", "Need:", "Landed:", "Dropped:", "Filed:", "Stood down")
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
@@ -60,8 +63,8 @@ VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
 VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
-    "#general": "What the lanes are doing. Using:/Released: a shared resource, Taking: work, Landed: on main, Need: an ask to a lane, Stood down: finished. Name a lane to wake them, @all for every lane.",
-    "#gate": "The review queue. Filed: <id> = a lane asks for a review. gate: -> <lane>: <id>: PASS, FIX or REJECT = the verdict, sent to that lane.",
+    "#general": "Lanes' calls. Using/Released: a shared resource. Taking: work. Landed: on main. Need: an ask. Name a lane to wake them, @all for all.",
+    "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
 }
 CONF = """[Global]
 Name = room.local
@@ -499,6 +502,12 @@ def cmd_say(args, ring=False):
         die("usage: lc say [#chan] TEXT")
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
+    if len(text) > LINE_MAX:
+        if not ring and not os.environ.get("LC_IRC_CUT"):
+            die(f"refused: {len(text)} characters. A room line is one line of at most {LINE_MAX}: the call and the fact. "
+                "Put the detail in a file or a SendMessage and name it. Nothing was sent.", 4)
+        # A ring's record and a tool's own line (LC_IRC_CUT) are cut, never refused.
+        text = text[:LINE_MAX - 1].rstrip() + "…"
     out = call("ring" if ring else "say", chan, text)
     print(f"said in {chan} as {out['nick']}")
 

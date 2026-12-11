@@ -226,7 +226,8 @@ def say(line):
         return
     irc = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "room-irc.py")
     try:
-        r = subprocess.run([sys.executable, irc, "say", "#general", line], capture_output=True, text=True, timeout=CALL_SECONDS, stdin=subprocess.DEVNULL)
+        r = subprocess.run([sys.executable, irc, "say", "#general", line], capture_output=True, text=True, timeout=CALL_SECONDS,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "LC_IRC_CUT": "1"})
         if r.returncode:
             print(f"not in the room ({r.stderr.strip()}): send the Using: line by SendMessage", file=sys.stderr)
     except (OSError, subprocess.TimeoutExpired) as e:

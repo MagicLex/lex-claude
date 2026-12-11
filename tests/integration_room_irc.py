@@ -216,6 +216,19 @@ class Room(unittest.TestCase):
         self.assertIn("a second ask", hook)
         self.assertNotIn("some-id", hook)
 
+    def test_9_a_long_line_is_refused_and_a_tools_line_is_cut(self):
+        long = "Using: " + "word " * 80
+        r = self.lc("say", long, sender="t-long")
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("at most 280", r.stderr)
+        self.assertNotIn("\tt-long\t", self.log())
+        env = {**self.env, "LC_ROOM_FROM": "t-long", "LC_IRC_CUT": "1"}
+        r = subprocess.run([sys.executable, IRC, "say", long], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = [l for l in self.log().splitlines() if "\tt-long\t" in l][-1]
+        self.assertTrue(row.endswith("…"))
+        self.assertEqual(len(row.split("\t", 2)[2]), 280)
+
     def test_8_say_fails_loudly_when_the_room_is_down(self):
         env = {**self.env, "LC_IRC_STATE": os.path.join(self.tmp, "nowhere"), "LC_ROOM_FROM": "t-script"}
         r = subprocess.run([sys.executable, IRC, "say", "anyone"], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
