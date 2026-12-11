@@ -831,7 +831,7 @@ def cmd_status():
     except (OSError, ValueError):
         nicks = {}
     print(f"bridge: {'up' if os.path.exists(SOCK) else 'down'} (127.0.0.1:{PORT})")
-    for v in sorted(nicks.values(), key=lambda v: v["nick"]):
+    for v in sorted((v for k, v in nicks.items() if not k.startswith("_")), key=lambda v: v["nick"]):
         print(f"{v['nick']}\t{' '.join(v['chans'])}")
 
 

@@ -297,6 +297,9 @@ class Room(unittest.TestCase):
         self.assertIn("m\tt-view\tLanded: abc1234 a fix for the view\n", self.log("infra"))
         self.assertIn("\tt-view\tBlocked: dev8 by a full disk\n", self.log())
         self.assertIn("dev8: waiting t-view", self.lc("who", sender="t-script").stdout)
+        status = self.lc("status")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("t-view\t", status.stdout)
         c.sendall(b"PRIVMSG #room :who dev8\r\n")
         c.settimeout(5)
         got = b""
