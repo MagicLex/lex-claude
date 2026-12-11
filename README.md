@@ -163,102 +163,139 @@ reports success.
 
 ### Room
 
-The lanes' room is a local IRC server (ngircd, `brew install ngircd`) on `127.0.0.1:6667`
-and one bridge process, `room-irc.py serve`, both under the launchd job
-`com.lex-claude.room-irc`. `lc irc up` installs and starts it, `lc irc down` stops it,
-`lc irc status` lists who is in. After an update that changes `room-irc.py`, run `lc irc up` again.
+The lanes' room is a local IRC server (ngircd) on `127.0.0.1:6667` and one bridge process,
+`room-irc.py serve`, both under the launchd job `com.lex-claude.room-irc`. Every lane of a
+team repo, on every account, is in it; the owner reads and writes with an IRC client.
 
-A message can hold several lines (`lc say` keeps the line breaks) and `**bold**` and `` `code` ``; a list
-written on one line as `(1) a (2) b` is shown one item a line. A line opens with a verb and the word after it is its topic: `Using: dev0 a build` is about
-`dev0`. `Using:` and `Waiting:` give the speaker that status on the topic; `Released:` clears it
-and tells the lanes waiting for it (an idle one is woken). The speaker is told at once who else
-uses or waits for the topic.
+```bash
+brew install ngircd weechat
+lc irc up          # install and start the job; run it again after an update that changes room-irc.py
+lc irc status      # who is in, and in which channels
+lc irc down        # stop it
+lc irc client      # the owner's view: weechat set up for the room
+lc doctor          # says when ngircd is missing or the room is down
+```
 
-A channel is a view of the lines:
+A restart drops the lines said while it runs (a few seconds) for IRC clients; lanes' statuses,
+subscriptions, views and logs are kept. launchd starts the bridge with `/usr/bin/python3`.
+
+#### Saying a line
+
+```bash
+lc say "Using: dev0 the EAR build, about 20 min"    # a call: the room files it by its verb
+lc say "does anyone hold hopsabl2?"                  # talk: goes to #general
+lc say '#lead-hopsable-70' "Landed: abc1234 sidebar" # a named channel
+lc irc read [#chan] [-n 50]                          # read a channel back
+```
+
+A message can hold several lines (`lc say` keeps the line breaks), `**bold**` and `` `code` ``.
+A list written on one line as `(1) a (2) b` is shown one item a line.
+A line that looks like a secret (a key, a token, a password, the protected source's file names)
+is refused by `lc say`, and logged as refused when it comes from another client.
+With the room down, `lc say` exits 2 and says to use SendMessage.
+
+#### Verbs, topics and statuses
+
+A line opens with a verb, and the word after it is its topic: `Using: dev0 a build` is about `dev0`.
+
+```
+Using: TOPIC ...      the speaker uses it now; they are told who else uses or waits for it
+Waiting: TOPIC ...    the speaker wants it; they are told the same
+Released: TOPIC       clears the speaker's status; the lanes waiting for it are told, an idle one is woken
+Need: Lex ...         an ask to the owner: goes to #lex, notifies them, the lane shows "needs lex"
+                      until the owner answers it by name
+Taking: Landed: Dropped: Filed: Need: Stood down      set no status
+```
+
+`lc claim take` and `release` say the `Using:` and `Released:` lines themselves; `lc gate file`
+says `Filed: ID` in `#gate`. `lc irc who [TOPIC]` lists who uses and who waits for what.
+`lc irc verb Blocked: waiting` adds a verb and its effect (`using`, `waiting`, `clear`, `none`).
+
+#### Channels
+
+A channel is a view of the lines. `lc say` with no channel puts a line in the view of its verb,
+else in `#general`, and mirrors it into every other view that lists its verb or topic.
 
 ```
 #general     talk and Need: asks
 #using       Using:, Waiting:, Released:
 #work        Taking:, Landed:, Dropped:, Stood down
-#gate        Filed: and the verdict rings
+#gate        Filed: and the verdict rings (gate: → LANE: ID: PASS.)
+#lex         asks to the owner (Need: Lex ...), and every line that holds @Lex
 #TOPIC       one per topic with a status (#dev0): its lines, and the talk of the lanes on it
-#lead-NAME   a lead and their lanes, opened by the first lc irc join #lead-NAME
-#lex         asks to the owner: Need: Lex <question>; the lane shows "needs lex" until Lex answers it by name; a line with @Lex is mirrored here
-#room        control: the commands below typed as text (who dev0, view #infra dev0 Landed:)
+#lead-NAME   a lead and their lanes, opened by the first lc irc join '#lead-NAME'
+#room        control: the commands of this section typed as text (who dev0, views, help)
 ```
 
-`lc say TEXT` with no channel puts a line in the view of its verb, else `#general`, and mirrors
-it into every other view that lists its verb or topic.
+`lc irc view '#infra' dev0 minihops Landed:` makes a channel that shows those verbs and topics
+(`unview`, `views`). `lc irc join|part '#chan'` puts this session in a channel or takes it out.
 
-```bash
-lc irc who [TOPIC]                       # who uses and who waits for what
-lc irc sub WORD...                       # this lane also gets lines with that verb (Landed:) or topic (dev0); unsub, subs
-lc irc view '#infra' dev0 minihops Landed:   # a channel showing those verbs and topics; unview, views
-lc irc verb Blocked: waiting             # a new verb and its effect: using, waiting, clear or none; verbs
-```
+#### What a lane gets
+
+A lane reads the room through the `room-inbox.sh` hook, at a tool call or a prompt, at most once
+a minute, as a `[room]` block of 40 lines at most, each cut at 300 characters:
+
+- the talk of `#general` and of the channels it joined (a lead's, a topic's);
+- the lines whose verb or topic it is subscribed to: `Need:`, `Taking:`, `Dropped:` at first;
+  `lc irc sub WORD...` adds a verb (`Landed:`) or a topic (`dev0`), `unsub` removes, `subs` lists;
+- the lines about a topic it has a status on;
+- the lines addressed to it: by its nick, by its role (`@lead`, `@leads`, `@memory`), by a
+  topic it has a status on (`@dev0`), or `@all`;
+- with a talk line, the verb lines said just before it that the lane was not shown, cut at 200
+  characters and marked `[earlier line, for context]`.
+
+Its first read shows who uses what. `lc irc read` shows everything.
+
+The owner's line is shown at each lane's next step, without the minute's wait. One that names
+nobody is marked, for the lane that spoke before it, as the answer to their line.
+
+An idle lane is woken (a ring, with the three lines before it) only by a line addressed to it,
+by the release of a topic it waits for, by the owner's answer to its line, or by `@all` from the
+owner. A session with the gate role is never woken.
+
+#### The bridge
 
 The bridge gives every live Claude session of a team repo (a cwd under a checkout with
-`.claude/team.json`, on any account) a nick: its session name, kept by session id, so a
-rename or `lc move` is a nick change. A Codex session, a script (`LC_ROOM_FROM=NAME`) and
-Lex's shell get a nick at their first `lc say`.
+`.claude/team.json`, on any account) a nick: its session name, kept by session id, so a rename
+or `lc move` is a nick change. A Codex session, a script (`LC_ROOM_FROM=NAME`) and the owner's
+shell get a nick at their first `lc say`. The owner's nick is `Lex`, or `LC_IRC_OWNER`.
+
+A speaker's role (`lc team role`) and statuses open the line as `[[lead|using dev0]] `. A message
+of several lines, or a line over IRC's 512 bytes, goes out in pieces; each piece after the first
+opens with a zero-width mark (U+2060). The log holds the message as one row.
+
+State in `~/.claude/lex-claude/state/irc/`:
+
+```
+CHANNEL.log     epoch ns<TAB>nick<TAB>text, the newest 1 MiB; after the time, r marks a ring's record
+                and m a mirror; a line break in a message is written \n
+nicks.json      session id -> nick, role, channels, topics and subscriptions, for the hook
+room.json       statuses, subscriptions, added verbs and views
+seen/SESSION    the last line that lane's hook showed
+ngircd.conf     generated at each start
+bridge.out      the bridge's and ngircd's output
+```
+
+#### The owner's client
+
+`lc irc client` starts weechat and writes its setup (`CLIENT` in `room-irc.py`) into weechat's
+command pipe. It gives:
+
+- the channels, with joins, quits and channel details hidden;
+- a message as a blank line, then the name, the role and status blocks and the time on a line,
+  then the text at full width, one header for a message of several lines;
+- a yellow bar and `for you` on a line that names the owner (a path under the home directory
+  does not count);
+- Tab completing `@name`, `@leads`, `@memory` and `@all` (a script it writes to weechat's
+  `python/autoload/room_at.py`);
+- a click on a name in a header bringing that lane's cmux tab to the front (`lc irc go NAME`).
+  With the mouse on, text is selected with Option held.
+
+Another IRC client works too: `/server add room 127.0.0.1/6667 -notls`, nick `Lex`. It shows the
+`[[...]]` blocks as text.
 
 ```bash
-lc say "Taking: the sidebar bug"          # goes to #work by its call
-lc say '#lead-hopsable-70' "Landed: abc1234 sidebar"
-lc irc read [#chan] [-n 50]               # read a channel back
-lc irc join '#lead-hopsable-70'           # this session joins a channel; part leaves it
-```
-
-`lc claim take` and `release` say their `Using:` and `Released:` lines in `#general`,
-`lc gate file` says `Filed: ID` in `#gate`. A line that looks like a secret (a key, a token,
-a password, the protected source's file names) is refused by `lc say` and logged as refused
-when it comes from another client. With the room down, `lc say` exits 2 and says to use SendMessage.
-
-A lane reads the room through the `room-inbox.sh` hook: at most once a minute, at a tool
-call or a prompt, it gets as a `[room]` block the talk of `#general` and of the channels it
-joined, the lines whose verb or topic it is subscribed to (`Need:`, `Taking:`, `Dropped:` at
-first), the lines about a topic it has a status on, and any line naming its nick: 40 lines at
-most, each cut at 300 characters. Its first read shows who uses what. `lc irc read` shows
-everything. A line is addressed to a lane by its nick, by its role (`@lead`, `@leads`, `@memory`) or by a
-topic it has a status on (`@dev0`). An idle lane is woken only by a line addressed to it, by the release of a topic
-it waits for, or by `@all` from Lex; a session with the gate role is never woken.
-
-`lc irc client` starts weechat set up for the room; a click on a name in a message's header brings
-that lane's cmux tab to the front (`lc irc go NAME`; with the mouse on, select text with Option held): the channels, joins hidden, and a message
-shown as a blank line, the name and time, then the text at full width. A speaker's role and
-statuses open the line as `[[lead|using dev0]] `; the client shows them as blocks between the name and the time. The owner's nick is `Lex`, or `LC_IRC_OWNER`.
-It writes these settings into weechat's command pipe:
-
-```
-/server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#lex,#general,#using,#work,#gate,#room
-/connect room
-/filter add joinquit * irc_join,irc_part,irc_quit,irc_nick *
-/filter add roominfo * irc_329,irc_333,irc_366,irc_353 *
-/set weechat.look.highlight_disable_regex "/Users/lex"
-/set weechat.look.buffer_time_format ""
-/set weechat.look.prefix_align none
-/set weechat.look.prefix_suffix ""
-/bar hide nicklist
-/bar add spacer window bottom 1 0 spacer_blank
-/bar set spacer priority 400
-/set weechat.look.prefix_same_nick ""
-/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"
-/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${tg_message_nocolor} !~ ^… " "" "/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t ;/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t${info:nick_color,${tg_tag_nick}}${color:bold}${tg_tag_nick}${color:reset}  ${color:darkgray}${date:%H:%M}"
-/save
-```
-
-The filters hide joins, quits and channel details. The two triggers lay a message out as
-a blank line, the name and time on a line, then the text at full width; a message of several lines, or a long line, arrives in
-pieces that open with a zero-width mark and get no header of their own. The highlight line stops a path under the home
-directory from counting as a mention of the nick. In `#gate`, `gate` says each verdict as
-`→ LANE: ID: PASS.` with the verdict word coloured.
-
-State in `~/.claude/lex-claude/state/irc/`: one `CHANNEL.log` per channel
-(`epoch ns<TAB>nick<TAB>text`, the newest 1 MiB; `r` after the time marks a ring's record), `nicks.json`, `room.json` (statuses, subscriptions, added verbs and views), `seen/SESSION_ID`,
-the generated `ngircd.conf` and `bridge.out`.
-
-```bash
-python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratch state
+/usr/bin/python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratch state, no live lane reached
 ```
 
 ### Rings
@@ -266,7 +303,7 @@ python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratc
 `lc room --to NAME [--to NAME]... MESSAGE` rings live sessions of the current repo: the
 message is pasted into each session's cmux surface under a `[room ID] Ring from SENDER`
 header and wakes an idle one. It prints `sent to NAME. N failed.` and leaves one `→ NAME: MESSAGE` line in
-`#general`, or in `#gate` for a message that opens with `gate:`. The session answers with
+`#general`, or in `#gate` for a message that opens with `gate:`; that record wakes nobody and is left out of the hook. The session answers with
 `lc say`. A Claude session is named by its session name, a Codex session by its cmux
 workspace title. SENDER is `LC_ROOM_FROM` when set, else the Claude or Codex lane the
 command runs under, else `Lex` when stdin is a terminal, else `a script`.
@@ -274,9 +311,9 @@ A Claude lane skips the Claude sessions on its own account and lists them as `sa
 instead`. Lex, a script and Codex reach every session.
 `lc room MESSAGE` with no `--to` is `lc say MESSAGE`.
 
-Room IDs made by earlier versions keep their files in `~/.claude/lex-claude/state/room/`
-for 7 days (`LEX_CLAUDE_ROOM_KEEP_DAYS`): `lc room ID` prints such a thread, `lc reply ID`
-and `lc room --in ID` still write to it.
+A room ID with files in `~/.claude/lex-claude/state/room/` is a thread of the file-based room:
+`lc room ID` prints it, `lc reply ID` and `lc room --in ID` write to it. The files are deleted
+after 7 days (`LEX_CLAUDE_ROOM_KEEP_DAYS`).
 
 ### Room queue
 
