@@ -243,7 +243,8 @@ def record(chan, nick, text, flag=""):
         text = "[refused: the line looked like a secret]"
     path = log_path(chan)
     with open(path, "a") as f:
-        f.write(f"{time.time_ns()}{flag}\t{nick}\t{text.replace(chr(10), '\\n')}\n")
+        row = text.replace("\n", "\\n")
+        f.write(f"{time.time_ns()}{flag}\t{nick}\t{row}\n")
     if os.path.getsize(path) > LOG_MAX:
         with open(path, "rb") as f:
             f.seek(-LOG_MAX // 2, 2)

@@ -67,7 +67,8 @@ class Room(unittest.TestCase):
         with open(os.path.join(roles, cls.sids[cls.names[-1]]), "w") as f:
             f.write("gate\n")
         cls.out = open(os.path.join(cls.tmp, "bridge.out"), "w")
-        cls.bridge = subprocess.Popen([sys.executable, IRC, "serve"], env=cls.env, stdout=cls.out, stderr=subprocess.STDOUT)
+        # The interpreter lc irc up gives launchd: the bridge must run on it, whatever runs the test.
+        cls.bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=cls.env, stdout=cls.out, stderr=subprocess.STDOUT)
         assert wait_for(lambda: len(cls.nicks()) >= len(cls.names)), "the bridge did not bring every session in"
 
     @classmethod
