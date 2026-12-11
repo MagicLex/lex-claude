@@ -186,8 +186,7 @@ lc irc join '#lead-hopsable-70'           # this session joins a channel; part l
 `lc claim take` and `release` say their `Using:` and `Released:` lines in `#general`,
 `lc gate file` says `Filed: ID` in `#gate`. A line that looks like a secret (a key, a token,
 a password, the protected source's file names) is refused by `lc say` and logged as refused
-when it comes from another client. A line is at most 280 characters: `lc say` refuses a longer
-one (exit 4), a claim's line and a ring's record are cut. With the room down, `lc say` exits 2 and says to use SendMessage.
+when it comes from another client. With the room down, `lc say` exits 2 and says to use SendMessage.
 
 A lane reads the room through the `room-inbox.sh` hook: at most once a minute, at a tool
 call or a prompt, it gets the new lines that open with a call (`Using:`, `Released:`,
@@ -202,12 +201,21 @@ Lex reads and writes with any IRC client, for example weechat in a cmux tab:
 /server add room 127.0.0.1/6667 -notls -nicks=Lex -autoconnect -autojoin=#general,#gate
 /connect room
 /filter add joinquit * irc_join,irc_part,irc_quit,irc_nick *
+/filter add roominfo * irc_329,irc_333,irc_366,irc_353 *
 /set weechat.look.highlight_disable_regex "/Users/lex"
+/set weechat.look.buffer_time_format ""
+/set weechat.look.prefix_align none
+/set weechat.look.prefix_suffix ""
+/bar hide nicklist
+/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*//prefix"
+/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${tg_message_nocolor} !~ ^… " "" "/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t ;/print -buffer ${buffer_name} -tags no_log,slack_hdr -escape \t${info:nick_color,${tg_tag_nick}}${color:bold}${tg_tag_nick}${color:reset}  ${color:darkgray}${date:%H:%M}"
+/save
 ```
 
-The filter hides joins and quits. The second line stops a path under the home directory
-from counting as a mention of the nick. Each channel's topic says what its lines mean, and an
-opening call word (`Using:`, `Landed:`, `Need:`, ...) is bold and coloured. In `#gate`, `gate` says each verdict as
+The filters hide joins, quits and channel details. The two triggers lay a message out as
+a blank line, the name and time on a line, then the text at full width; a long line arrives in
+pieces that open with `… ` and get no header. The highlight line stops a path under the home
+directory from counting as a mention of the nick. In `#gate`, `gate` says each verdict as
 `→ LANE: ID: PASS.` with the verdict word coloured.
 
 State in `~/.claude/lex-claude/state/irc/`: one `CHANNEL.log` per channel

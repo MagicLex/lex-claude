@@ -216,18 +216,22 @@ class Room(unittest.TestCase):
         self.assertIn("a second ask", hook)
         self.assertNotIn("some-id", hook)
 
-    def test_9_a_long_line_is_refused_and_a_tools_line_is_cut(self):
-        long = "Using: " + "word " * 80
-        r = self.lc("say", long, sender="t-long")
-        self.assertEqual(r.returncode, 4)
-        self.assertIn("at most 280", r.stderr)
-        self.assertNotIn("\tt-long\t", self.log())
-        env = {**self.env, "LC_ROOM_FROM": "t-long", "LC_IRC_CUT": "1"}
-        r = subprocess.run([sys.executable, IRC, "say", long], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        row = [l for l in self.log().splitlines() if "\tt-long\t" in l][-1]
-        self.assertTrue(row.endswith("…"))
-        self.assertEqual(len(row.split("\t", 2)[2]), 280)
+    def test_9_a_long_line_is_logged_whole_and_sent_in_pieces(self):
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(b"NICK Lex3\r\nUSER lex 0 * :Lex\r\nJOIN #general\r\n")
+        time.sleep(1)
+        long = "Using: " + "word " * 150
+        self.assertEqual(self.lc("say", "#general", long, sender="t-long").returncode, 0)
+        self.assertIn(f"\tt-long\t{long.strip()}\n", self.log())
+        c.settimeout(5)
+        got = b""
+        while got.count(b"t-long!") < 3:
+            got += c.recv(65536)
+        said = [l.split(" :", 1)[1] for l in got.decode().splitlines() if " PRIVMSG #general :" in l and "t-long" in l]
+        self.assertTrue(all(len(l) < 420 for l in said))
+        self.assertTrue(all(l.startswith("… ") for l in said[1:]))
+        self.assertTrue(all(l.endswith("word") for l in said))
+        c.close()
 
     def test_8_say_fails_loudly_when_the_room_is_down(self):
         env = {**self.env, "LC_IRC_STATE": os.path.join(self.tmp, "nowhere"), "LC_ROOM_FROM": "t-script"}

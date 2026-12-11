@@ -12,8 +12,6 @@
 Channels: #general (every lane), #gate (gate queue and verdicts), #lead-<name> (a lead's lanes).
 The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
 
-A line is at most LINE_MAX characters: lc say refuses a longer one (exit 4).
-
 The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
 .claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex sessions,
 scripts and Lex's shell get a nick at their first say. State in ~/.claude/lex-claude/state/irc:
@@ -35,6 +33,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -51,7 +50,7 @@ GONE_S = 600
 HOOK_FLOOR_S = 60
 HOOK_LINES = 40
 HOOK_CHARS = 300
-LINE_MAX = 280
+PIECE = 380
 CALLS = ("Using:", "Released:", "Taking:", "Need:", "Landed:", "Dropped:", "Filed:", "Stood down")
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
@@ -380,13 +379,15 @@ class Bridge:
                 # A ring's record is only logged: room.sh already delivered the ring, so it wakes nobody.
                 ring = req["op"] == "ring"
                 for part in req["text"].splitlines():
-                    for i in range(0, len(part), 380):
-                        piece = part[i:i + 380]
-                        c.send(f"PRIVMSG {chan} :{paint(piece)}")
-                        if ring:
-                            record(chan, c.nick, piece, True)
-                        else:
-                            self.said(chan, c.nick, piece)
+                    # An IRC line is 512 bytes: a long one goes out in pieces cut at a space, the later
+                    # ones opening with "… " (a client can show them as one message). The log holds it whole.
+                    pieces = textwrap.wrap(part, PIECE, break_long_words=True, break_on_hyphens=False) or [""]
+                    for n, piece in enumerate(pieces):
+                        c.send(f"PRIVMSG {chan} :{paint(piece) if n == 0 else '… ' + piece}")
+                    if ring:
+                        record(chan, c.nick, part, True)
+                    else:
+                        self.said(chan, c.nick, part)
             elif req["op"] == "join":
                 self.join(c, chan)
             elif req["op"] == "part":
@@ -502,12 +503,6 @@ def cmd_say(args, ring=False):
         die("usage: lc say [#chan] TEXT")
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
-    if len(text) > LINE_MAX:
-        if not ring and not os.environ.get("LC_IRC_CUT"):
-            die(f"refused: {len(text)} characters. A room line is one line of at most {LINE_MAX}: the call and the fact. "
-                "Put the detail in a file or a SendMessage and name it. Nothing was sent.", 4)
-        # A ring's record and a tool's own line (LC_IRC_CUT) are cut, never refused.
-        text = text[:LINE_MAX - 1].rstrip() + "…"
     out = call("ring" if ring else "say", chan, text)
     print(f"said in {chan} as {out['nick']}")
 
