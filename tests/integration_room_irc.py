@@ -10,6 +10,8 @@ have names no live session has, so a wake's ring finds nobody.
 
 import json
 import os
+import re
+import signal
 import socket
 import subprocess
 import sys
@@ -208,9 +210,9 @@ class Room(unittest.TestCase):
         c.sendall(b"NICK Lex2\r\nUSER lex 0 * :Lex\r\nJOIN #lead-x\r\n")
 
         def said():
-            c.sendall(b"PRIVMSG #lead-x :lead line\r\n")
+            c.sendall(b"PRIVMSG #lead-x :lead line with PONG in its text\r\n")
             time.sleep(1)
-            return "\tLex2\tlead line\n" in self.log("lead-x")
+            return "\tLex2\tlead line with PONG in its text\n" in self.log("lead-x")
         self.assertTrue(wait_for(said, 30))
         c.close()
 
@@ -435,6 +437,93 @@ class Room(unittest.TestCase):
         r = subprocess.run([sys.executable, IRC, "say", "anyone"], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 2)
         self.assertIn("irc down", r.stderr)
+
+    def test_8b_status_probes_the_bridge_without_joining(self):
+        before = set(self.nicks())
+        healthy = self.lc("status", sender="health-must-not-join")
+        self.assertEqual(healthy.returncode, 0, healthy.stderr)
+        self.assertIn("bridge: up", healthy.stdout)
+        self.assertEqual(set(self.nicks()), before)
+        with tempfile.TemporaryDirectory() as state:
+            with socket.socket(socket.AF_UNIX) as stale:
+                stale.bind(os.path.join(state, "bridge.sock"))
+            result = subprocess.run([sys.executable, IRC, "status"],
+                                    env={**self.env, "LC_IRC_STATE": state}, capture_output=True,
+                                    text=True, timeout=5)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("bridge: down", result.stdout)
+
+    def test_8c_status_detects_an_unresponsive_irc_server(self):
+        with open(os.path.join(self.state, "ngircd.pid")) as f:
+            pid = int(f.read())
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            result = subprocess.run([sys.executable, IRC, "status"], env=self.env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("bridge: down", result.stdout)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.assertEqual(self.lc("status").returncode, 0)
+
+    def test_9i_unicode_and_formatting_fit_the_irc_byte_limit(self):
+        sender = "unicode-" + TAG + "-" + "x" * 16
+        channel = "#" + "u" * 40
+        cases = ["a" * 380, "界" * 380, "🙂" * 380,
+                 "**" + "界" * 380 + "**", "`" + "🙂" * 380 + "`"]
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as c:
+            c.sendall(f"NICK u{TAG}\r\nUSER u 0 * :u\r\nJOIN {channel}\r\n".encode())
+            with c.makefile("rb") as stream:
+                while b" 366 " not in stream.readline():
+                    pass
+                for text in cases:
+                    with self.subTest(text=text[:12]):
+                        result = self.lc("say", channel, text, sender=sender)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        marker = uuid.uuid4().hex
+                        self.assertEqual(self.lc("say", channel, marker, sender=sender).returncode, 0)
+                        received = []
+                        while True:
+                            line = stream.readline()
+                            self.assertTrue(line, "IRC connection closed")
+                            if f":{sender}!".encode() in line and b" PRIVMSG " in line:
+                                self.assertLessEqual(len(line), 512)
+                                payload = line.decode().rstrip("\r\n").split(" :", 1)[1]
+                                if payload == marker:
+                                    break
+                                received.append(payload)
+                        self.assertTrue(received, "message disappeared from IRC")
+                        self.assertTrue(all(row.startswith("\u2060") for row in received[1:]))
+                        if text.startswith("**"):
+                            self.assertTrue(all(row.startswith("\u2060\x02") for row in received[1:]))
+                        if text.startswith("`"):
+                            self.assertTrue(all(row.startswith("\u2060\x0311") for row in received[1:]))
+                        plain = re.sub(r"\x03\d{0,2}(?:,\d{1,2})?|[\x02\x0f\u2060]", "", "".join(received))
+                        self.assertEqual(plain, text.strip("*`"))
+
+    def test_9j_inbox_drains_a_burst_without_losing_requests(self):
+        reader, sender = self.names[2], self.names[1]
+        sid = self.sids[reader]
+        seen = os.path.join(self.state, "seen", sid)
+        with open(seen, "w") as f:
+            f.write(str(time.time_ns()))
+        expected = [f"burst-{i:02d} {reader} request" if i in (0, 44) else f"burst-{i:02d} ordinary talk"
+                    for i in range(45)]
+        for i, line in enumerate(expected):
+            channel = "#general" if i % 2 else "#room-burst"
+            self.say_as(sender, f"Landed: context{i:02d} detail", channel)
+            self.say_as(sender, line, channel)
+        self.ask(reader, "join", "", "#room-burst")
+        got = []
+        for _ in range(3):
+            os.utime(seen, (time.time() - 61, time.time() - 61))
+            result = self.lc("hook", sid)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = [line for line in result.stdout.splitlines() if re.match(r"\d\d:\d\d #", line)]
+            self.assertLessEqual(len(lines), 40)
+            rows = [line.split(": ", 1)[1] for line in lines if re.search(r": burst-\d\d ", line)]
+            got.extend(rows)
+        self.assertEqual(got, expected)
 
 
 if __name__ == "__main__":

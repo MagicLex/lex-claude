@@ -1375,6 +1375,7 @@ Available subcommands (run with `lc <cmd>`):
 - `irc read [#CHAN] [-n N]`                   read a channel back; `irc join|part #CHAN`; a `[room]` block in the context is new room lines, answered with `lc say`
 - `irc poll|leave`                           read this session's new room lines, or leave; joined Codex threads also read through their trusted hooks
 - `irc who [TOPIC]`                           who uses and who waits for what; `lc say "Waiting: <resource> <reason>"` to be told when it is released; `irc sub WORD...` to also get lines with that verb or topic
+- `irc verb Name: EFFECT`                    define a shared verb with effect using, waiting, clear or none; `irc verbs` lists them; example: `irc verb Blocked: waiting`
 - `room --to NAME... MESSAGE`                 ring live sessions of this repo on other accounts (same account: use SendMessage); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
 - `lane [--account NAME] [TASK | -]`         start a new lane: cmux workspace + `lc claude` with the lane kickoff (team/LANE.md in a team repo, else docs/LANE.md), TASK filled in; `-` reads TASK from stdin (`lc lane - <<'EOF'`), so backticks in it stay text
 - `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|lead|lane`; `who ROLE`; `config KEY`
@@ -1540,7 +1541,7 @@ cmd_doctor() {
   done
   _hook_wired "lex-claude/room-inbox" && echo "ok    room-inbox hook wired" || echo "warn  room-inbox hook not wired (room messages paste into busy lanes). run 'lc update'"
   if command -v ngircd >/dev/null 2>&1 || [ -x /opt/homebrew/sbin/ngircd ]; then
-    [ -S "$HOME/.claude/lex-claude/state/irc/bridge.sock" ] && echo "ok    lanes' room up" || echo "warn  lanes' room down. run 'lc irc up'"
+    python3 "$INSTALL_DIR/room-irc.py" status >/dev/null 2>&1 && echo "ok    lanes' room up" || echo "warn  lanes' room down. run 'lc irc up'"
   else
     echo "warn  ngircd missing: the lanes' room (lc say) needs it. run 'brew install ngircd', then 'lc irc up'"
   fi

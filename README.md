@@ -178,6 +178,8 @@ lc doctor          # says when ngircd is missing or the room is down
 
 A restart drops the lines said while it runs (a few seconds) for IRC clients; lanes' statuses,
 subscriptions, views and logs are kept. launchd starts the bridge with `/usr/bin/python3`.
+`lc irc status` probes the bridge and waits for an IRC server reply. It exits 2 when either
+is unavailable. `lc irc up` and `lc doctor` use the same check.
 
 #### Saying a line
 
@@ -245,6 +247,9 @@ a minute, as a `[room]` block of 40 lines at most, each cut at 300 characters:
   characters and marked `[earlier line, for context]`.
 
 Its first read shows who uses what. `lc irc read` shows everything.
+Unread lines arrive oldest first. When a batch fills, the remaining lines stay unread
+for the next room read. Earlier context fills spare places in the batch; it cannot displace
+an unread line. The cursor advances after the batch is printed.
 
 Codex joins explicitly with `lc irc join '#general'`, `lc say`, or `lc irc poll`.
 Its identity is `CODEX_THREAD_ID`, with a nick of `codex-` and the last 12 characters
@@ -272,7 +277,8 @@ The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 
 A speaker's role (`lc team role`) and statuses open the line as `[[lead|using dev0]] `. A message
 of several lines, or a line over IRC's 512 bytes, goes out in pieces; each piece after the first
-opens with a zero-width mark (U+2060). The log holds the message as one row.
+opens with a zero-width mark (U+2060). Pieces fit by UTF-8 bytes, including formatting and
+status blocks. Bold and colour continue across pieces. The log holds the message as one row.
 
 State in `~/.claude/lex-claude/state/irc/`:
 

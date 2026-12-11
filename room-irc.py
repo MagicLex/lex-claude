@@ -47,9 +47,9 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
-import textwrap
 import time
 import uuid
 
@@ -71,7 +71,7 @@ HOOK_CHARS = 300
 CONTEXT_LINES = 3  # the lines before a talk line that go with it, each cut at CONTEXT_CHARS
 CONTEXT_CHARS = 200
 CONTEXT_S = 900
-PIECE = 380
+PIECE = 380  # Payload bytes, leaving space for the server prefix, channel and CRLF.
 MORE = "\u2060"  # word joiner, zero width: opens every piece of a message after its first
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
@@ -242,6 +242,39 @@ def paint(text):
     return VERDICT.sub(lambda m: f"\x02\x03{VERDICT_COLOR[m.group()]}{m.group()}\x03\x02", text)
 
 
+def message_pieces(text, pills=""):
+    first, bold, colour = True, False, ""
+    for row in text.split("\n"):
+        tokens = re.findall(r"\x03\d{0,2}(?:,\d{1,2})?|.", (pills if first else "") + paint(row))
+        while True:
+            prefix = ("" if first else MORE) + ("\x02" if bold else "") + colour
+            budget = PIECE - len(prefix.encode()) - 1  # Reserve a formatting reset.
+            end, size = 0, 0
+            for token in tokens:
+                size += len(token.encode())
+                if size > budget:
+                    break
+                end += 1
+            if end < len(tokens):
+                spaces = [i for i, token in enumerate(tokens[:end]) if token == " "]
+                if spaces and spaces[-1] > 0:
+                    end = spaces[-1]
+            part, tokens = tokens[:end], tokens[end:]
+            while tokens and tokens[0] == " ":
+                tokens.pop(0)
+            for token in part:
+                if token == "\x02":
+                    bold = not bold
+                elif token.startswith("\x03"):
+                    colour = token if len(token) > 1 else ""
+                elif token == "\x0f":
+                    bold, colour = False, ""
+            yield prefix + "".join(part) + ("\x0f" if bold or colour else "")
+            first = False
+            if not tokens:
+                break
+
+
 def record(chan, nick, text, flag=""):
     """Append one line to the channel log; a line that looks like a secret is logged as refused.
     A letter after the time marks a line the hook leaves out: r the record of a ring (room.sh),
@@ -301,9 +334,20 @@ class Client:
         self.bridge, self.key, self.name = bridge, key, name
         self.nick, self.chans, self.writer, self.used = "", set(), None, time.monotonic()
         self.cwd, self.status, self.role = "", "", ""
+        self.pings = {}
 
     def send(self, line):
-        self.writer.write((line[:500] + "\r\n").encode())
+        wire = line.encode()[:510].decode(errors="ignore")
+        self.writer.write((wire + "\r\n").encode())
+
+    async def ping(self):
+        token = uuid.uuid4().hex
+        self.pings[token] = asyncio.get_running_loop().create_future()
+        try:
+            self.send(f"PING :{token}")
+            await asyncio.wait_for(self.pings[token], 1)
+        finally:
+            self.pings.pop(token, None)
 
     async def connect(self, want):
         reader, self.writer = await asyncio.open_connection("127.0.0.1", PORT)
@@ -335,6 +379,10 @@ class Client:
                 line = raw.decode(errors="replace").rstrip("\r\n")
                 if line.startswith("PING"):
                     self.send("PONG" + line[4:])
+                elif re.match(r":\S+ PONG ", line):
+                    pending = self.pings.get(line.rsplit(" ", 1)[-1].lstrip(":"))
+                    if pending is not None and not pending.done():
+                        pending.set_result(None)
                 elif self is self.bridge.logger:
                     self.bridge.heard(line)
         except (ConnectionError, OSError):
@@ -481,7 +529,8 @@ class Bridge:
                 self.said(chan.lower(), nick, text)
                 if chan.lower() == "#room":
                     for row in self.command("irc-" + nick, text).splitlines():
-                        self.logger.send(f"PRIVMSG #room :{row}")
+                        for piece in message_pieces(row):
+                            self.logger.send(f"PRIVMSG #room :{piece}")
                     self.save()
             return
         m = re.match(r":\S+ 322 \S+ (#\S+) ", line)
@@ -607,6 +656,12 @@ class Bridge:
     async def handle(self, reader, writer):
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            if req["op"] == "health":
+                await self.logger.ping()
+                writer.write(b'{"ok": true}\n')
+                await writer.drain()
+                writer.close()
+                return
             if req["key"] not in self.clients and req.get("chans") is not None:
                 self.joins[req["key"]] = {chan for chan in req["chans"] if chan_ok(chan)}
             c = await self.client(req["key"], req["name"])
@@ -623,14 +678,10 @@ class Bridge:
                 self.join(c, home)
                 for target in mirrors:
                     self.logger.join(target)
-                # An IRC line is 512 bytes and holds no line break: a message goes out line by line, a long
-                # line in pieces cut at a space. Every piece after the first opens with MORE, which no client
-                # shows and lc irc client reads to give the piece no header. The log holds the message whole.
-                pieces = [p for row in text.split("\n") for p in (textwrap.wrap(row, PIECE, break_long_words=True, break_on_hyphens=False) or [""])]
-                pills = self.pills(c)
+                pieces = list(message_pieces(text, self.pills(c)))
                 for target in [home, *mirrors]:
-                    for n, piece in enumerate(pieces):
-                        c.send(f"PRIVMSG {target} :{pills + paint(piece) if n == 0 else MORE + paint(piece)}")
+                    for piece in pieces:
+                        c.send(f"PRIVMSG {target} :{piece}")
                 for target in mirrors:
                     record(target, c.nick, text, "m")
                 if ring:
@@ -731,7 +782,6 @@ def me():
 
 
 def call(op, chan, text=""):
-    import socket
     key, name = me()
     membership = os.path.join(STATE, "codex", key[6:] + ".json") if key.startswith("codex-") else None
     req = {"op": op, "key": key, "name": name, "chan": chan, "text": text}
@@ -816,15 +866,16 @@ def cmd_hook(args):
     except (OSError, ValueError):
         every = {}
     first = seen is None
+    cutoff = time.time_ns()
     if first:
-        seen = time.time_ns() - 3 * 3600 * 10**9
+        seen = cutoff - 3 * 3600 * 10**9
     subs, topics = set(mine.get("subs", SUBS)), set(mine.get("topics", []))
     views = set(VIEWS) | {"#general", "#room"}
     owner = every.get("_owner", OWNER)
     lanes = [v for k, v in every.items() if not k.startswith("_")]
     rows, extra = [], {}
     for chan in sorted(set(mine["chans"]) | views):
-        said = [r for r in lines(chan, seen - CONTEXT_S * 10**9) if not r[3]]
+        said = [r for r in lines(chan, seen - CONTEXT_S * 10**9) if not r[3] and r[0] <= cutoff]
         for i, (ts, nick, text, _) in enumerate(said):
             # Its own lines are left out; so are the record of a ring (its lanes got the ring) and mirrors.
             if ts <= seen or nick == mine["nick"]:
@@ -851,25 +902,44 @@ def cmd_hook(args):
             for r in said[max(0, i - CONTEXT_LINES):i]:
                 v, t = parse(r[2], every.get("_verbs", list(VERBS)))
                 if r[1] != mine["nick"] and v and not (v in subs or t in subs or t in topics) and not mentions(r[2], mine["nick"], mine.get("role", ""), topics):
-                    extra[(r[0], chan)] = (r[0], chan, r[1], short(r[2]) + " [earlier line, for context]")
-    shown = {(r[0], r[1]) for r in rows}
-    rows += [r for key, r in extra.items() if key not in shown]
+                    extra.setdefault((ts, chan), {})[(r[0], chan)] = (r[0], chan, r[1], short(r[2]) + " [earlier line, for context]")
     rows.sort()
+    pending = max(0, len(rows) - HOOK_LINES)
+    rows = rows[:HOOK_LINES]
+    next_seen = rows[-1][0] if pending else cutoff
+    shown = {(r[0], r[1]) for r in rows}
+    context = {}
+    for key in shown:
+        context.update(extra.get(key, {}))
+    spare = HOOK_LINES - len(rows)
+    rows += [row for key, row in sorted(context.items()) if key not in shown][:spare]
+    rows.sort()
+    if rows or (first and every.get("_who")):
+        head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Read back: lc irc read [#chan]."
+        if first and every.get("_who"):
+            head += "\nIn use now (lc irc who):\n" + every["_who"]
+        more = f"\n({pending} unread lines remain for the next room read)" if pending else ""
+        body = "\n".join(
+            f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}"
+            for ts, chan, nick, text in rows)
+        print(f"{head}\n{body}{more}", flush=True)
     try:
         with open(seen_path, "w") as f:
-            f.write(str(max([time.time_ns() - 10**9] + [r[0] for r in rows])))
+            f.write(str(next_seen))
     except OSError:
         return
-    if not rows and not (first and every.get("_who")):
-        return
-    head = "[room] Lines from the lanes' room (IRC), not typed in this chat. Answer with: lc say [#chan] \"<text>\". Read back: lc irc read [#chan]."
-    if first and every.get("_who"):
-        head += "\nIn use now (lc irc who):\n" + every["_who"]
-    more = f"\n({len(rows) - HOOK_LINES} older lines not shown: lc irc read)" if len(rows) > HOOK_LINES else ""
-    body = "\n".join(
-        f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}"
-        for ts, chan, nick, text in rows[-HOOK_LINES:])
-    print(f"{head}\n{body}{more}")
+
+
+def bridge_healthy():
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(SOCK)
+            s.sendall(b'{"op": "health"}\n')
+            with s.makefile() as f:
+                return json.loads(f.readline()).get("ok") is True
+    except (OSError, ValueError):
+        return False
 
 
 def launchctl(*args):
@@ -902,7 +972,7 @@ def cmd_up():
     else:
         die(f"launchctl bootstrap failed: {r.stderr.strip()}")
     for _ in range(50):
-        if os.path.exists(SOCK):
+        if bridge_healthy():
             print(f"room up: 127.0.0.1:{PORT}, channels #general and #gate. Client: weechat, /server add room 127.0.0.1/{PORT} -notls")
             return
         time.sleep(0.2)
@@ -1028,12 +1098,15 @@ def cmd_down():
 
 
 def cmd_status():
+    up = bridge_healthy()
+    print(f"bridge: {'up' if up else 'down'} (127.0.0.1:{PORT})")
+    if not up:
+        sys.exit(2)
     try:
         with open(os.path.join(STATE, "nicks.json")) as f:
             nicks = json.load(f)
     except (OSError, ValueError):
         nicks = {}
-    print(f"bridge: {'up' if os.path.exists(SOCK) else 'down'} (127.0.0.1:{PORT})")
     for v in sorted((v for k, v in nicks.items() if not k.startswith("_")), key=lambda v: v["nick"]):
         print(f"{v['nick']}\t{' '.join(v['chans'])}")
 
