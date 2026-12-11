@@ -83,7 +83,7 @@ VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
 VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Waiting:": "13", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
-    "#general": "Talk and asks. Every lane reads the talk here. Need: <lane> wakes that lane, @all wakes every lane.",
+    "#general": f"Talk and asks, read at each lane's next step. Need: <lane> wakes that lane. Only {OWNER}'s @all wakes other idle lanes; the gate is exempt.",
     "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
     "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
@@ -552,7 +552,7 @@ class Bridge:
                 mine.pop(topic, None)
                 waiting = [w for k, w in self.clients.items() if self.state.get(k, {}).get(topic, [""])[0] == "waiting"]
                 for w in waiting:
-                    if w.status == "idle":
+                    if w.status in ("idle", "shell"):
                         asyncio.ensure_future(self.wake(w, "#using", c.nick, text))
                 if waiting:
                     note = f"{topic}: waiting {', '.join(w.nick for w in waiting)} (told)"
@@ -587,7 +587,7 @@ class Bridge:
                 # It names nobody: it answers the lane that spoke before it.
                 said = [r for r in before(chan) if r[1] != OWNER]
                 for c in lanes:
-                    if said and c.nick == said[-1][1] and c.status == "idle":
+                    if said and c.nick == said[-1][1] and c.status in ("idle", "shell"):
                         asyncio.ensure_future(self.wake(c, chan, nick, text))
             # The owner's line that names a lane on hold for them is the answer: the hold ends.
             for key, topics in list(self.state.items()):
@@ -600,7 +600,7 @@ class Bridge:
         for c in list(self.clients.values()):
             if c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
                 continue
-            if (everyone or mentions(text, c.nick, c.role, self.state.get(c.key, {}))) and c.status == "idle":
+            if (everyone or mentions(text, c.nick, c.role, self.state.get(c.key, {}))) and c.status in ("idle", "shell"):
                 asyncio.ensure_future(self.wake(c, chan, nick, text))
 
     async def wake(self, c, chan, nick, text):

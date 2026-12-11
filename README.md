@@ -266,6 +266,8 @@ nobody is marked, for the lane that spoke before it, as the answer to their line
 An idle lane is woken (a ring, with the three lines before it) only by a line addressed to it,
 by the release of a topic it waits for, by the owner's answer to its line, or by `@all` from the
 owner. A session with the gate role is never woken.
+An assistant whose turn has ended with background shells still running can also be woken.
+The ring still requires an empty prompt box; text in that box leaves the ring queued.
 
 #### The bridge
 

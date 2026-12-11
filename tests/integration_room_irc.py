@@ -525,6 +525,19 @@ class Room(unittest.TestCase):
             got.extend(rows)
         self.assertEqual(got, expected)
 
+    def test_9k_background_shells_do_not_prevent_a_wake(self):
+        name = f"t{TAG}-shell"
+        self.sids[name] = self.session(name, "acct2", status="shell")
+        self.assertTrue(wait_for(lambda: self.sids[name] in self.nicks()))
+        self.say_as(self.names[1], f"Need: {name} read this message")
+        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 1))
+        self.ask(name, "say", "Waiting: shell-topic for the resource", "")
+        self.ask(self.names[1], "say", "Released: shell-topic done", "")
+        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 2))
+        self.say_as(name, "can the owner confirm this?")
+        self.lc("say", "yes, confirmed", sender="Lex")
+        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 3))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
