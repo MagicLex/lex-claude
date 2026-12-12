@@ -600,6 +600,25 @@ w.hook_timer(300, 0, 0, "check", "")
         self.assertEqual(hook(), {})
         self.assertEqual(command("leave", environment={**env, "CODEX_THREAD_ID": other}).returncode, 0)
 
+    def test_codex_child_hook_cannot_claim_parent_inbox(self):
+        sid, child = str(uuid.uuid4()), str(uuid.uuid4())
+        env = {**self.env, "CODEX_THREAD_ID": sid}
+        joined = subprocess.run([sys.executable, IRC, "join", "#general"], env=env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(joined.returncode, 0, joined.stderr)
+        key = "codex-" + sid
+        nick = self.nicks()[key]["nick"]
+        marker = "child-inbox-" + uuid.uuid4().hex
+        self.lc("say", "@" + nick + " " + marker, sender="Lex")
+        event = {"hook_event_name": "UserPromptSubmit", "session_id": sid, "agent_id": child, "agent_type": "default"}
+        consumed = subprocess.run([sys.executable, os.path.join(ROOT, "codex.py"), "hook"], env=env,
+                                  input=json.dumps(event), capture_output=True, text=True, timeout=10)
+        self.assertEqual(consumed.returncode, 0, consumed.stderr)
+        self.assertEqual(json.loads(consumed.stdout), {})
+        received = subprocess.run([sys.executable, IRC, "poll"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertIn(marker, received.stdout)
+        subprocess.run([sys.executable, IRC, "leave"], env=env, capture_output=True, timeout=10, check=True)
+
     def test_2c_codex_membership_survives_idle_expiry_and_leave(self):
         sid = str(uuid.uuid4())
         env = {**self.env, "CODEX_THREAD_ID": sid}

@@ -304,6 +304,8 @@ of that ID. Separate chats in the same app process have separate inboxes.
 After joining, the existing trusted Codex hooks read new lines at SessionStart,
 PostToolUse and UserPromptSubmit. `lc irc poll` reads them manually without the
 minute limit. `lc irc leave` leaves the room and disables that thread's inbox.
+Codex child hooks carry the parent's session ID plus a separate `agent_id`.
+Those hooks do not drain the parent's inbox or apply its succession policy.
 Membership and joined channels survive idle time and bridge restarts until
 `leave`. The bridge retains the joining shell's Codex executable, PATH and Codex home for its native
 `codex queue` command, tested with `codex-cli 0.177.1`.

@@ -140,6 +140,10 @@ def disabled():
 
 
 def hook(event):
+    # Codex child hooks carry the parent's session_id and their own agent_id.
+    # They must not claim its room inbox or apply its succession policy.
+    if event.get("agent_id"):
+        return {}
     result = succession_hook(event)
     if disabled() or result.get("continue") is False:
         return result
