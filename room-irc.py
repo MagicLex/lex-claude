@@ -7,6 +7,7 @@
   room-irc.py read [#chan] [-n N]      the last N lines of a channel (default #general, 50)
   room-irc.py join|part #chan          this session joins or leaves a channel
   room-irc.py poll|leave              read this session's new lines, or leave the room
+  room-irc.py name [NAME]             show or set this Codex thread's persistent room name
   room-irc.py who [TOPIC]              who uses and who waits for what
   room-irc.py sub|unsub WORD...        verb, topic or Verb:@topic; sub accepts --once and --ttl SECONDS
   room-irc.py feed focused|all         select relevant messages or include all general talk
@@ -372,12 +373,6 @@ def lines(chan, after=0):
         return
 
 
-def before(chan, ts=None):
-    """The lines said in a channel in the CONTEXT_S before ts (now when None), oldest first, mirrors and ring records left out."""
-    end = ts or time.time_ns() + 1
-    return [r for r in lines(chan, end - CONTEXT_S * 10**9) if r[0] < end and not r[3]]
-
-
 def short(text, n=CONTEXT_CHARS):
     text = " ".join(text.split())
     return text[:n] + ("…" if len(text) > n else "")
@@ -406,6 +401,8 @@ class Client:
         self.cwd, self.status, self.role = "", "", ""
         self.pid = None
         self.pings = {}
+        self.rename_lock = asyncio.Lock()
+        self.rename_waiter = None
 
     def send(self, line):
         wire = line.encode()[:510].decode(errors="ignore")
@@ -454,6 +451,15 @@ class Client:
                     pending = self.pings.get(line.rsplit(" ", 1)[-1].lstrip(":"))
                     if pending is not None and not pending.done():
                         pending.set_result(None)
+                elif re.match(r":\S+ NICK :?", line):
+                    old = line[1:].split("!", 1)[0]
+                    if old.lower() == self.nick.lower():
+                        self.nick = line.rsplit(" ", 1)[-1].lstrip(":")
+                        if self.rename_waiter and not self.rename_waiter.done():
+                            self.rename_waiter.set_result(None)
+                elif self.rename_waiter and re.match(r":\S+ (432|433|436) ", line):
+                    if not self.rename_waiter.done():
+                        self.rename_waiter.set_exception(ValueError("IRC refused the name: " + line.split(" :", 1)[-1]))
                 elif self is self.bridge.logger:
                     self.bridge.heard(line)
         except (ConnectionError, OSError):
@@ -465,10 +471,15 @@ class Client:
             self.send(f"JOIN {chan}")
             self.chans.add(chan)
 
-    def rename(self, want):
-        if want != self.nick:
-            self.send(f"NICK {want}")
-            self.nick = want
+    async def rename(self, want):
+        async with self.rename_lock:
+            if want != self.nick:
+                self.rename_waiter = asyncio.get_running_loop().create_future()
+                try:
+                    self.send(f"NICK {want}")
+                    await asyncio.wait_for(self.rename_waiter, 2)
+                finally:
+                    self.rename_waiter = None
 
 
 class Bridge:
@@ -633,13 +644,17 @@ class Bridge:
             raise ValueError(f"no live recipient for {target}; use lc irc status")
         return targets
 
-    def expand_mentions(self, text):
+    def expand_mentions(self, text, require_roles=False):
         live = [c for k, c in self.clients.items() if k not in self.gone]
         reserved = {"all", "lead", "leads", "memory", "gate"}
         reserved.update(t for topics in self.state.values() for t in topics)
 
         def expand(match):
             value = match[1].lower()
+            if require_roles and value in {"lead", "leads", "memory", "gate"} and not any(
+                    mentions("@" + value, c.nick, c.role, self.state.get(c.key, {})) for c in live):
+                available = ", ".join(sorted({"@" + c.role + " (" + c.nick + ")" for c in live if c.role}))
+                raise ValueError(f"no live recipient for @{value}. Available roles: {available or 'none'}")
             if value in reserved:
                 return match[0]
             exact = [c.nick for c in live if value in (c.nick.lower(), c.name.lower())]
@@ -688,7 +703,7 @@ class Bridge:
     def publish(self, c, chan, text, targets=None, resource=None):
         if SECRET.search(text):
             raise ValueError("refused: the line looks like a secret")
-        text = self.expand_mentions(text)
+        text = self.expand_mentions(text, require_roles=c.key == "owner-phone" or c.nick == OWNER)
         verb, topic = parse(text, self.verbs)
         if verb == "Need:" and targets is None:
             m = re.match(r"Need: ([a-z0-9][a-z0-9_-]*) (@[A-Za-z0-9_-]+) .+", text)
@@ -730,7 +745,7 @@ class Bridge:
             note += f"\nrequest {req['id']}: {req['state']}; lc irc receipts {event_id(ts)}"
             for key in recipients:
                 other = self.clients[key]
-                if other.status in ("idle", "shell") and not mentions(text, other.nick, other.role, self.state.get(key, {})):
+                if not mentions(text, other.nick, other.role, self.state.get(key, {})):
                     asyncio.ensure_future(self.wake(other, home, c.nick, short(text, HOOK_CHARS) + f" [get {event_id(ts)}]"))
         return ts, note.strip()
 
@@ -751,8 +766,11 @@ class Bridge:
                 self.join(c, chan)
             self.save()
         elif name and name != c.name:
+            try:
+                await c.rename(sanitize(name))
+            except ValueError:
+                await c.rename(sanitize(name)[:NICK_MAX - 5] + "-" + re.sub(r"[^A-Za-z0-9]", "", key)[-4:])
             c.name = name
-            c.rename(sanitize(name))
             self.save()
         c.used = time.monotonic()
         return c
@@ -833,7 +851,7 @@ class Bridge:
             if SECRET.search(text):
                 text = "[refused: the line looked like a secret]"
             try:
-                text = self.expand_mentions(text)
+                text = self.expand_mentions(text, require_roles=nick == OWNER)
             except ValueError as e:
                 for piece in message_pieces(str(e)):
                     self.logger.send(f"PRIVMSG {chan} :{piece}")
@@ -866,9 +884,9 @@ class Bridge:
             lanes = [c for c in self.clients.values() if c.cwd]
             if not everyone and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and not any(mentions(text, c.nick, c.role, self.state.get(c.key, {})) for c in lanes):
                 # It names nobody: it answers the lane that spoke before it.
-                said = [r for r in before(chan) if r[1] != OWNER]
+                previous = self.events.previous_speaker(chan, ts, OWNER)
                 for c in lanes:
-                    if said and c.nick == said[-1][1]:
+                    if previous and c.key == previous["sender"]:
                         asyncio.ensure_future(self.wake(c, chan, nick, text))
             # The owner's line that names a lane on hold for them is the answer: the hold ends.
             for key, topics in list(self.state.items()):
@@ -927,7 +945,7 @@ class Bridge:
                     raise ValueError("invalid Codex runtime")
                 self.joins[key] = set(chans)
                 self.codex_env[key] = runtime
-                await self.client(key, "codex-" + key[-12:])
+                await self.client(key, membership.get("name") or "codex-" + key[-12:])
             except (OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError) as e:
                 print(f"membership {key}: {e}", file=sys.stderr, flush=True)
         live = {}
@@ -943,7 +961,7 @@ class Bridge:
                 if role != c.role:
                     c.role = role
                     self.save()
-            except (OSError, asyncio.TimeoutError) as e:
+            except (OSError, ValueError, asyncio.TimeoutError) as e:
                 print(f"session {sid}: {e}", file=sys.stderr, flush=True)
         now = time.monotonic()
         for key, c in list(self.clients.items()):
@@ -1037,11 +1055,32 @@ class Bridge:
                 if not isinstance(runtime, dict) or any(not isinstance(runtime.get(k), str) for k in ("path", "home", "executable")):
                     raise ValueError("invalid Codex runtime")
                 self.codex_env[req["key"]] = runtime
+            membership = codex_membership(req["key"])
+            if membership:
+                try:
+                    with open(membership) as f:
+                        req["name"] = json.load(f).get("name") or req["name"]
+                except (OSError, ValueError):
+                    pass
             c = await self.client(req["key"], req["name"])
             chan, info, ref = req.get("chan") or "", "", None
             if chan and not chan_ok(chan):
                 raise ValueError("bad channel: use # followed by lowercase letters, digits, - or _")
-            if req["op"] == "cmd":
+            if req["op"] == "name":
+                if req["text"]:
+                    if not membership:
+                        raise ValueError("Claude room names follow the native session name; use /rename or RenameSession")
+                    name = req["text"]
+                    if len(name) > NICK_MAX or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
+                        raise ValueError(f"name must start with a letter and use at most {NICK_MAX} letters, digits, - or _")
+                    if name.lower() in {OWNER.lower(), "room", "all", "lead", "leads", "memory", "gate"} or any(
+                            other.key != c.key and name.lower() in (other.nick.lower(), other.name.lower())
+                            for other in self.clients.values()):
+                        raise ValueError("name is already in use: " + name)
+                    await c.rename(name)
+                    c.name = name
+                info = c.name
+            elif req["op"] == "cmd":
                 info = self.command(c.key, req["text"])
             elif req["op"] == "observe":
                 item = json.loads(req["text"])
@@ -1113,7 +1152,7 @@ class Bridge:
                 if path:
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     self.write("codex/" + c.key[6:] + ".json",
-                               {"chans": sorted(c.chans), "runtime": self.codex_env.get(c.key, {})})
+                               {"name": c.name, "chans": sorted(c.chans), "runtime": self.codex_env.get(c.key, {})})
             self.save()
             out = {"ok": True, "nick": c.nick, "chan": chan, "chans": sorted(c.chans), "info": info,
                    "event": event_id(ref) if ref else None}
@@ -1339,7 +1378,9 @@ def hook_lines(args, events):
                 continue
             verb, topic = parse(text, every.get("_verbs", list(VERBS)))
             earlier = [r for r in said[:i] if r[1] != owner]
-            answers_me = (nick == owner and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and earlier and earlier[-1][1] == mine["nick"]
+            previous = events.previous_speaker(chan, ts, owner) if events and nick == owner else None
+            to_me = previous["sender"] == sid if previous else bool(earlier and earlier[-1][1] == mine["nick"])
+            answers_me = (nick == owner and not roll_call(text) and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and to_me
                           and not any(mentions(text, v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes))
             replay = archived and nick != owner and not archived["thread"] and mine.get("feed", FEED) == "all" and chan in mine["chans"] and chan not in views
             if archived and sid not in recipients.get(ts, set()) and not answers_me and not replay:
@@ -1594,6 +1635,8 @@ def main(argv):
         cmd_say(args, cmd == "ring")
     elif cmd == "read":
         cmd_read(args)
+    elif cmd == "name":
+        print(call("name", "", " ".join(args))["info"])
     elif cmd in ("who", "sub", "unsub", "subs", "view", "unview", "views", "verb", "verbs", "feed",
                  "request", "get", "thread", "receipts", "react", "unreact", "reactions", "board", "check", "metrics"):
         print(call("cmd", "", shlex.join(argv))["info"])

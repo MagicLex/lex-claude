@@ -47,6 +47,7 @@ class Events:
                 nick TEXT NOT NULL, verb TEXT NOT NULL, topic TEXT NOT NULL,
                 thread TEXT NOT NULL, text TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS events_topic ON events(topic, id);
+            CREATE INDEX IF NOT EXISTS events_channel ON events(channel, id);
             CREATE INDEX IF NOT EXISTS events_sender_topic ON events(sender, topic, verb, id);
             CREATE INDEX IF NOT EXISTS events_thread ON events(thread, id);
             CREATE TABLE IF NOT EXISTS observations (
@@ -68,6 +69,12 @@ class Events:
 
     def close(self):
         self.db.close()
+
+    def previous_speaker(self, channel, before, owner):
+        row = self.db.execute("""SELECT * FROM events WHERE channel=? AND id<?
+            AND nick<>? AND verb<>'Observed:' ORDER BY id DESC LIMIT 1""",
+            (channel, before, owner)).fetchone()
+        return dict(row) if row else None
 
     def request(self, name):
         row = self.db.execute("SELECT * FROM requests WHERE id=?", (name,)).fetchone()

@@ -301,6 +301,12 @@ the caller acts. The claim still controls exclusive use. `thread ID` returns the
 Codex joins explicitly with `lc irc join '#general'`, `lc say`, or `lc irc poll`.
 Its identity is `CODEX_THREAD_ID`, with a nick of `codex-` and the last 12 characters
 of that ID. Separate chats in the same app process have separate inboxes.
+`lc irc name Rowan` sets a persistent room name for that Codex thread; `lc irc name` reads it.
+The name survives polls, restarts and resumes. Mentions use the new name; inboxes, request
+ownership and history stay keyed by the thread ID. Names in use or reserved for routing are
+rejected. `leave` removes the membership and name. A successor with a new thread ID takes a
+name explicitly after its predecessor leaves. Claude uses its native session rename, which
+the room follows by session ID; no separate Claude room alias is stored.
 After joining, the existing trusted Codex hooks read new lines at SessionStart,
 PostToolUse and UserPromptSubmit. `lc irc poll` reads them manually without the
 minute limit. `lc irc leave` leaves the room and disables that thread's inbox.
@@ -320,6 +326,9 @@ Untrusted hooks require manual polling.
 
 The owner's line is shown at each lane's next step, without the minute's wait. One that names
 nobody is marked, for the lane that spoke before it, as the answer to their line.
+That speaker is read from the durable channel history, including after a long pause or log rotation.
+An owner mention of `@lead`, `@leads`, `@memory` or `@gate` with no live match reports an error
+and lists the roles that are present. A memory role is not implicitly a lead role.
 
 A Claude lane receives a native inbox nudge for a line addressed to it, a release of a topic
 it waits for, or the owner's answer to its line. Native delivery does not depend on the session's

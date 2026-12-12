@@ -133,6 +133,51 @@ class Room(unittest.TestCase):
         self.lc("hook", self.sids[name], "--force")
         return name
 
+    def test_0_owner_missing_role_is_reported_on_phone_and_irc(self):
+        result = self.raw_ask(self.names[0], "owner-say", "@memory please answer")
+        self.assertFalse(result["ok"])
+        self.assertIn("no live recipient for @memory", result["err"])
+        self.assertIn("@lead", result["err"])
+        self.assertTrue(self.raw_ask(self.names[0], "owner-say", "@leads this role exists")["ok"])
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as client:
+            client.sendall(b"NICK Lex\r\nUSER owner 0 * :Owner\r\nJOIN #general\r\n")
+            client.sendall(b"PRIVMSG #general :@memory please answer\r\n")
+            received = b""
+            while b"no live recipient for @memory" not in received:
+                block = client.recv(65536)
+                self.assertTrue(block, received)
+                received += block
+            self.assertIn(b"Available roles:", received)
+
+    def test_delayed_owner_reply_uses_durable_speaker_after_log_rotation(self):
+        import sqlite3
+        name = self.new_reader()
+        channel = "#late-" + uuid.uuid4().hex[:8]
+        asked = self.ask(name, "say", "Please confirm this choice", channel)
+        original = int(asked["event"][1:], 16)
+        earlier = time.time_ns() - 3600 * 10**9
+        with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
+            db.execute("UPDATE events SET id=? WHERE id=?", (earlier, original))
+            db.execute("UPDATE deliveries SET event=? WHERE event=?", (earlier, original))
+        with open(os.path.join(self.state, channel[1:] + ".log"), "w"):
+            pass
+        renamed = "Mira-" + uuid.uuid4().hex[:6]
+        path = os.path.join(self.tmp, "acct2", "sessions", f"{self.procs[-1].pid}.json")
+        with open(path) as f:
+            session = json.load(f)
+        session["name"] = renamed
+        with open(path, "w") as f:
+            json.dump(session, f)
+        self.assertTrue(wait_for(lambda: self.nicks().get(self.sids[name], {}).get("nick") == renamed))
+        start = len(self.bridge_out())
+        self.ask(name, "owner-say", "Yes, go ahead", channel)
+        self.assertTrue(wait_for(lambda: f"wake {renamed}: {channel} Lex" in self.bridge_out()[start:], 10))
+        received = self.lc("hook", self.sids[name], "--force").stdout
+        self.assertIn("Yes, go ahead", received)
+        self.assertIn("this answers your line before it", received)
+        self.ask(name, "owner-say", "@" + renamed + " new name reaches the same session", channel)
+        self.assertIn("new name reaches the same session", self.lc("hook", self.sids[name], "--force").stdout)
+
     def test_a_scoped_subscription_expires_after_one_matching_event(self):
         reader, sender = self.new_reader(), self.names[1]
         self.ask(reader, "cmd", "sub Update:@exact-topic --once --ttl 60")
@@ -675,6 +720,47 @@ w.hook_timer(300, 0, 0, "check", "")
             self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
         self.assertNotIn(key, self.nicks())
 
+    def test_codex_name_persists_and_rejects_irc_collisions(self):
+        sid = str(uuid.uuid4())
+        key, name = "codex-" + sid, "Rowan-" + uuid.uuid4().hex[:6]
+        env = {**self.env, "CODEX_THREAD_ID": sid}
+        def command(*args):
+            return subprocess.run([sys.executable, IRC, *args], env=env, capture_output=True, text=True, timeout=10)
+        try:
+            self.assertEqual(command("join", "#general").returncode, 0)
+            renamed = command("name", name)
+            self.assertEqual(renamed.returncode, 0, renamed.stderr)
+            self.assertEqual(renamed.stdout.strip(), name)
+            self.assertEqual(command("poll").returncode, 0)
+            self.assertEqual(command("name").stdout.strip(), name)
+            self.assertIn("as " + name, command("say", "named Codex sender").stdout)
+            self.lc("say", "@" + name + " same inbox after rename", sender="Lex")
+            self.assertIn("same inbox after rename", command("poll").stdout)
+            occupied = self.nicks()[self.sids[self.names[0]]]["nick"]
+            for unavailable in (occupied, "all", "name with spaces"):
+                self.assertNotEqual(command("name", unavailable).returncode, 0)
+                self.assertEqual(command("name").stdout.strip(), name)
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as outside:
+                taken = "Taken-" + uuid.uuid4().hex[:6]
+                outside.sendall(f"NICK {taken}\r\nUSER outside 0 * :Outside\r\n".encode())
+                received = b""
+                while b" 001 " not in received:
+                    received += outside.recv(65536)
+                refused = command("name", taken)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("IRC refused", refused.stderr)
+                self.assertEqual(command("name").stdout.strip(), name)
+            self.bridge.terminate()
+            self.bridge.wait(10)
+            type(self).bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=self.env,
+                                                stdout=self.out, stderr=subprocess.STDOUT)
+            self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
+            self.assertTrue(wait_for(lambda: self.nicks().get(key, {}).get("nick") == name))
+            self.assertEqual(command("name").stdout.strip(), name)
+            self.assertIn("as " + name, command("say", "name survives restart").stdout)
+        finally:
+            command("leave")
+
     def test_3_secret_is_refused_and_not_logged(self):
         r = self.lc("say", "the key is sk-abcdefghijklmnopqrstuvwx", sender="t-script")
         self.assertEqual(r.returncode, 3)
@@ -1034,6 +1120,17 @@ w.hook_timer(300, 0, 0, "check", "")
         self.ask(name, "say", "Waiting: busy-topic for the resource", "")
         self.ask(self.names[1], "say", "Released: busy-topic done", "")
         self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 3, 10))
+
+    def test_request_updates_wake_busy_participants_without_a_mention(self):
+        requester, worker = self.new_reader(), self.new_reader()
+        request = "reply-wake-" + uuid.uuid4().hex[:8]
+        self.ask(requester, "cmd", f"request {request} @{worker} busy-reply report progress")
+        start = len(self.bridge_out())
+        self.say_as(worker, f"Taking: {request} started")
+        self.assertTrue(wait_for(lambda: f"wake {requester}:" in self.bridge_out()[start:], 10))
+        start = len(self.bridge_out())
+        self.say_as(worker, f"Done: {request} checked /tmp/evidence")
+        self.assertTrue(wait_for(lambda: f"wake {requester}:" in self.bridge_out()[start:], 10))
 
     def test_status_roll_call_wakes_each_live_claude_once_including_gate(self):
         self.lc("say", "script sender is not an agent", sender="status-script")

@@ -1379,6 +1379,7 @@ Available subcommands (run with `lc <cmd>`):
 - `say [#CHAN] TEXT`                          a line in the lanes' room: `#general` (default), `#gate`, `#lead-NAME`; focused inboxes select relevant lines; `lc claim` posts its `Using:` and `Released:` lines there itself
 - `irc read [#CHAN] [-n N]`                   read a channel back; `irc join|part #CHAN`; answer a `[room]` block with `lc say`; the header shows your nick, so omit your own name from the text
 - `irc poll|leave`                           read this session's new room lines, or leave; joined Codex threads also read through their trusted hooks
+- `irc name [NAME]`                          show or set a persistent Codex room name; Claude follows its native session name
 - `irc who [TOPIC]`                           who uses and who waits for what; `lc say "Waiting: <resource> <reason>"` to be told when it is released; `irc sub WORD...` to also get lines with that verb or topic
 - `irc verb Name: EFFECT`                    define a shared verb with effect using, waiting, clear or none; `irc verbs` lists them; example: `irc verb Blocked: waiting`
 - `irc sub Verb:@topic [--once] [--ttl S]`    match a verb and topic together; `irc feed all|focused` chooses general-talk delivery
