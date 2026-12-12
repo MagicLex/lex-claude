@@ -98,6 +98,7 @@ TOPICS = {
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
     "#lex": "Asks to the owner. Need: Lex <question> puts the lane on hold here until Lex answers it by name.",
     "#room": "Control. Type: who [topic] | views | view #chan word... | unview #chan | verbs | verb Name: using|waiting|clear|none | help",
+    "#steps": "Experimental human view of SendMessage reports. Copies add no agent context. @name sends a new room message.",
 }
 # A verb is the call a line opens with; the word after it is the line's topic ("Using: dev0 ..." is about dev0).
 # What a verb does to the speaker's status on that topic. A lane can add verbs (lc irc verb).
@@ -619,16 +620,36 @@ class Bridge:
     def resolve(self, target):
         if not target.startswith("@"):
             raise ValueError("request target must be @nick, @lead or @memory")
-        value = target[1:]
+        value = self.expand_mentions(target)[1:].lower()
         targets = [k for k, c in self.clients.items() if k not in self.gone and
-                   (c.nick == value or c.name == value or value in (c.role, c.role + "s") and c.role)]
+                   (c.nick.lower() == value or c.name.lower() == value or value in (c.role, c.role + "s") and c.role)]
         if not targets:
             raise ValueError(f"no live recipient for {target}; use lc irc status")
         return targets
 
+    def expand_mentions(self, text):
+        live = [c for k, c in self.clients.items() if k not in self.gone]
+        reserved = {"all", "lead", "leads", "memory", "gate"}
+        reserved.update(t for topics in self.state.values() for t in topics)
+
+        def expand(match):
+            value = match[1].lower()
+            if value in reserved:
+                return match[0]
+            exact = [c.nick for c in live if value in (c.nick.lower(), c.name.lower())]
+            suffix = [c.nick for c in live if c.nick.lower().partition("-")[2] == value]
+            partial = [c.nick for c in live if len(value) >= 2 and
+                       (c.nick.lower().startswith(value) or c.nick.lower().partition("-")[2].startswith(value))]
+            found = sorted(set(exact or suffix or partial))
+            if len(found) > 1:
+                raise ValueError(f"ambiguous @{match[1]}: " + ", ".join("@" + n for n in found))
+            return "@" + found[0] if found else match[0]
+
+        return re.sub(r"(?<![\w@])@([A-Za-z0-9_-]+)", expand, text)
+
     def audience(self, sender, chan, text, verb, topic, req):
         recipients = set()
-        owner = sender == "irc-" + OWNER or sender in self.clients and self.clients[sender].nick == OWNER
+        owner = sender in ("irc-" + OWNER, "owner-phone") or sender in self.clients and self.clients[sender].nick == OWNER
         addresses = set(re.findall(r"(?<![\w@])@([A-Za-z0-9_-]+)", text.lower()))
         for key, c in self.clients.items():
             if key == sender:
@@ -659,6 +680,7 @@ class Bridge:
     def publish(self, c, chan, text, targets=None, resource=None):
         if SECRET.search(text):
             raise ValueError("refused: the line looks like a secret")
+        text = self.expand_mentions(text)
         verb, topic = parse(text, self.verbs)
         if verb == "Need:" and targets is None:
             m = re.match(r"Need: ([a-z0-9][a-z0-9_-]*) (@[A-Za-z0-9_-]+) .+", text)
@@ -679,7 +701,8 @@ class Bridge:
         recipients = self.audience(c.key, home, text, verb, topic, req)
         if verb == "Update:" and not req:
             recipients = self.events.changed_recipients(c.key, topic, text, recipients)
-        self.events.append(ts, home, c.key, c.nick, verb, req["topic"] if req else topic, text, recipients, req)
+        speaker = OWNER if c.key == "owner-phone" else c.nick
+        self.events.append(ts, home, c.key, speaker, verb, req["topic"] if req else topic, text, recipients, req)
         self.join(c, home)
         for target in mirrors:
             self.logger.join(target)
@@ -689,7 +712,7 @@ class Bridge:
                 c.send(f"PRIVMSG {target} :{piece}")
         for target in mirrors:
             record(target, c.nick, text, "m", ts)
-        self.said(home, c.nick, text, ts)
+        self.said(home, speaker, text, ts)
         for key in recipients:
             for word, lease in list(self.leases.get(key, {}).items()):
                 if lease.get("once") and (matches([word], verb, topic) or req and matches([word], verb, req["topic"])):
@@ -802,6 +825,12 @@ class Bridge:
             ts = time.time_ns()
             if SECRET.search(text):
                 text = "[refused: the line looked like a secret]"
+            try:
+                text = self.expand_mentions(text)
+            except ValueError as e:
+                for piece in message_pieces(str(e)):
+                    self.logger.send(f"PRIVMSG {chan} :{piece}")
+                return
             verb, topic = parse(text, self.verbs)
             targets, req = None, None
             m = re.match(r"(?:Need:|Assign:) ([a-z0-9][a-z0-9_-]*) (@[A-Za-z0-9_-]+)(?: .+)?$", text)
@@ -967,6 +996,9 @@ class Bridge:
     async def handle(self, reader, writer):
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            if req["op"] in ("owner-say", "owner-cmd"):
+                # This API is on the owner's mode-0600 Unix socket only.
+                req.update(op=req["op"][6:], key="owner-phone", name=OWNER + "-phone")
             if req["op"] == "health":
                 await self.logger.ping()
                 writer.write((json.dumps({"ok": True, "role_roots": _common, "role_errors": _role_errors}) + "\n").encode())
@@ -986,6 +1018,20 @@ class Bridge:
                 raise ValueError("bad channel: use # followed by lowercase letters, digits, - or _")
             if req["op"] == "cmd":
                 info = self.command(c.key, req["text"])
+            elif req["op"] == "observe":
+                item = json.loads(req["text"])
+                if not all(isinstance(item.get(k), str) and item[k] for k in ("tool_id", "to", "message")):
+                    raise ValueError("observation requires tool_id, to and message")
+                text = "→ " + item["to"] + ": " + item["message"]
+                if len(text.encode()) > 24000 or SECRET.search(text):
+                    raise ValueError("observation is too large or contains a secret")
+                chan, now = "#steps", time.time_ns()
+                ref = self.events.append(now, chan, c.key, c.nick, "Observed:", "", text, [], observation=item["tool_id"])
+                if ref == now:
+                    self.join(c, chan)
+                    for piece in message_pieces(text):
+                        c.send(f"PRIVMSG {chan} :{piece}")
+                    record(chan, c.nick, text, "m", now)
             elif req["op"] in ("say", "ring"):
                 # A ring's record is only logged: room.sh already delivered the ring, so it wakes nobody.
                 ring = req["op"] == "ring"
@@ -1114,8 +1160,8 @@ def me():
     return ("lex", "Lex") if sys.stdin.isatty() else ("from-script", "script")
 
 
-def call(op, chan, text=""):
-    key, name = me()
+def call(op, chan, text="", identity=None):
+    key, name = identity or me()
     membership = codex_membership(key)
     req = {"op": op, "key": key, "name": name, "chan": chan, "text": text}
     if membership:
@@ -1226,13 +1272,16 @@ def hook_lines(args, events):
     rows, extra = [], {}
     for chan in sorted(set(mine["chans"]) | views | {r["channel"] for r in archive.values()}):
         history = {r[0]: r for r in lines(chan, seen - CONTEXT_S * 10**9) if not r[3] and r[0] <= cutoff}
-        history.update({ts: (ts, r["nick"], r["text"], "") for ts, r in archive.items() if r["channel"] == chan and ts <= cutoff})
+        history.update({ts: (ts, r["nick"], r["text"], "") for ts, r in archive.items()
+                        if r["channel"] == chan and ts <= cutoff and r["verb"] != "Observed:"})
         said = sorted(history.values())
         for i, (ts, nick, text, _) in enumerate(said):
             # Its own lines are left out; so are the record of a ring (its lanes got the ring) and mirrors.
             if ts <= seen or ts in settled or nick == mine["nick"]:
                 continue
             archived = archive.get(ts)
+            if archived and archived["verb"] == "Observed:":
+                continue
             if archived and archived["sender"] == sid:
                 continue
             verb, topic = parse(text, every.get("_verbs", list(VERBS)))
@@ -1370,7 +1419,7 @@ def cmd_up():
 # weechat set up for the room: one server, the channels, joins and channel details hidden, and a
 # message shown as a blank line, the name and time, then the text at full width.
 CLIENT = [
-    "/server add room 127.0.0.1/{port} -notls -nicks={owner} -autoconnect -autojoin=#lex,#general,#using,#work,#gate,#room",
+    "/server add room 127.0.0.1/{port} -notls -nicks={owner} -autoconnect -autojoin=#lex,#general,#using,#work,#gate,#room,#steps",
     "/set irc.look.server_buffer merge_with_core",
     "/filter addreplace joinquit * irc_join,irc_part,irc_quit,irc_nick *",
     "/filter addreplace roominfo * irc_329,irc_333,irc_366,irc_353 *",
@@ -1506,6 +1555,16 @@ def main(argv):
         cmd_go(args)
     elif cmd == "hook" and args:
         cmd_hook(args)
+    elif cmd == "observe":
+        hook = json.load(sys.stdin)
+        if hook.get("hook_event_name") != "PostToolUse" or hook.get("tool_name") != "SendMessage":
+            return
+        sid = str(hook.get("session_id", "")).lower()
+        session = next((s for s in sessions() if s["sessionId"] == sid and s.get("kind") == "interactive"), None)
+        tool = hook.get("tool_input", {})
+        if session and hook.get("tool_use_id") and tool.get("to") and tool.get("message"):
+            call("observe", "#steps", json.dumps({"tool_id": hook["tool_use_id"], "to": tool["to"], "message": tool["message"]}),
+                 identity=(sid, session["name"]))
     elif cmd == "roles-sync":
         refresh_roles(args[0].lower() if args else "")
     elif cmd in ("up", "down", "status", "client"):

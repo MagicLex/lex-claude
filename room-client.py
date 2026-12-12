@@ -19,6 +19,7 @@ groups = {}
 reactions = {}
 originals = {}
 pending_body = {}
+last_click = ("", 0.0)
 MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9_-]+)")
 
 
@@ -34,9 +35,21 @@ def nick_names(buffer):
 
 
 def room_at(data, item, buffer, completion):
-    for name in [*nick_names(buffer).values(), "all", "leads", "memory"]:
+    names = list(nick_names(buffer).values())
+    for name in [*names, *(n.partition("-")[2] for n in names if "-" in n), "all", "leads", "memory"]:
         w.completion_list_add(completion, "@" + name, 0, w.WEECHAT_LIST_POS_SORT)
     return w.WEECHAT_RC_OK
+
+
+def mention_name(value, names):
+    value = value.lower()
+    if value in names:
+        return names[value]
+    exact = [n for n in names.values() if n.lower().partition("-")[2] == value]
+    partial = [n for n in names.values() if len(value) >= 2 and
+               (n.lower().startswith(value) or n.lower().partition("-")[2].startswith(value))]
+    found = exact or partial
+    return found[0] if len(found) == 1 else ""
 
 
 def color(name, shaded=False):
@@ -84,7 +97,7 @@ def body(buffer, text, shaded, inset=True):
     names = nick_names(buffer)
 
     def mention(match):
-        name = names.get(match[1].lower())
+        name = mention_name(match[1], names)
         if name:
             shade = w.info_get("nick_color_name", name)
         elif match[1].lower() in ("all", "lead", "leads", "memory", "gate"):
@@ -131,7 +144,8 @@ def room_line(data, line):
     plain = w.string_remove_color(text, "")
     key = (buffer, nick)
     shaded = line.get("highlight") == "1"
-    if nick == w.buffer_get_string(buffer, "localvar_nick"):
+    owner = w.buffer_get_string(buffer, "localvar_nick")
+    if nick in (owner, owner + "-phone"):
         shaded = "own"
     if plain.startswith("\u2060"):
         shaded = shaded or continuations.get(key, False)
@@ -199,10 +213,14 @@ def update_reactions(data, remaining):
             used = {(r["buffer"], r["event"]) for r in reactions.values() if r["event"]}
             for ptr, row in reactions.items():
                 if row["event"] is None:
+                    owner = w.buffer_get_string(row["buffer"], "localvar_nick")
+                    speaker = owner if row["nick"] == owner + "-phone" else row["nick"]
                     candidates = db.execute("""SELECT id,text FROM events WHERE nick=?
                         AND id BETWEEN ? AND ? ORDER BY id""",
-                        (row["nick"], (row["stamp"] - 3) * 10**9, (row["stamp"] + 30) * 10**9))
+                        (speaker, (row["stamp"] - 3) * 10**9, (row["stamp"] + 30) * 10**9))
                     shown = w.string_remove_color(row["text"], "")
+                    names = nick_names(row["buffer"])
+                    shown = MENTION.sub(lambda m: "@" + (mention_name(m[1], names) or m[1]), shown)
                     row["event"] = next((r[0] for r in candidates if (row["buffer"], r[0]) not in used and
                                          re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m[1] or m[2], r[1]).startswith(shown)), None)
                     if row["event"] is None:
@@ -313,14 +331,15 @@ def restyle(data, remaining):
                     text = " ".join(part.rstrip() for part in text.split("\n")).strip()
                 nick = next((tag[5:] for tag in tags if tag.startswith("nick_")), "")
                 shaded = bool(w.hdata_char(hd, ptr, "highlight"))
-                if nick == w.buffer_get_string(buffer, "localvar_nick"):
+                owner = w.buffer_get_string(buffer, "localvar_nick")
+                if nick in (owner, owner + "-phone"):
                     shaded = "own"
                     stamp = w.hdata_time(hd, ptr, "date")
                     try:
                         path = os.path.join(w.config_get_plugin("state"), "events.sqlite3")
                         with closing(sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=0.05)) as db:
                             saved = db.execute("SELECT text FROM events WHERE nick=? AND id BETWEEN ? AND ? ORDER BY id",
-                                               (nick, (stamp - 3) * 10**9, (stamp + 30) * 10**9))
+                                               (owner, (stamp - 3) * 10**9, (stamp + 30) * 10**9))
                             text = next((r[0] for r in saved if r[0].startswith(text.rstrip())), text)
                     except sqlite3.Error:
                         pass
@@ -370,8 +389,45 @@ def reaction_click(data, signal, focus):
     return w.WEECHAT_RC_OK
 
 
+def reply_click(data, signal, focus):
+    global last_click
+    line = focus.get("_chat_line", "")
+    pointer = w.hdata_pointer(w.hdata_get("line"), line, "data") if line else ""
+    if not pointer:
+        return w.WEECHAT_RC_OK
+    if "slack_hdr" in focus.get("_chat_line_tags", ""):
+        w.hook_hsignal_send("room_go", focus)
+        return w.WEECHAT_RC_OK
+    now = time.monotonic()
+    previous, stamp = last_click
+    last_click = (pointer, now)
+    if previous != pointer or now - stamp > 0.45:
+        return w.WEECHAT_RC_OK
+    last_click = ("", 0.0)
+    buffer = w.hdata_pointer(w.hdata_get("line_data"), pointer, "buffer")
+    # Continuation rows belong to the closest message header above them.
+    for _ in range(50):
+        if not line:
+            break
+        ptr = w.hdata_pointer(w.hdata_get("line"), line, "data")
+        row = reactions.get(ptr)
+        if row:
+            prefix = "@" + row["nick"] + " "
+            if row.get("event"):
+                prefix += "[" + "e" + format(row["event"], "x") + "] "
+            draft = w.buffer_get_string(buffer, "input")
+            if not draft.startswith(prefix):
+                w.buffer_set(buffer, "input", prefix + draft)
+                w.buffer_set(buffer, "input_pos", str(len(prefix + draft)))
+            break
+        line = w.hdata_pointer(w.hdata_get("line"), line, "prev_line")
+    return w.WEECHAT_RC_OK
+
+
+w.hook_hsignal("room_reply", "reply_click", "")
 w.hook_hsignal("room_reactions", "reaction_click", "")
-w.key_bind("mouse", {"@chat(irc.room.*):button2": "hsignal:room_reactions"})
+w.key_bind("mouse", {"@chat(irc.room.*):button1": "hsignal:room_reply",
+                     "@chat(irc.room.*):button2": "hsignal:room_reactions"})
 
 w.hook_completion("room_at", "@names of the lanes' room", "room_at", "")
 w.hook_line("formatted", "irc.room.*", "irc_privmsg", "room_line", "")

@@ -49,6 +49,9 @@ class Events:
             CREATE INDEX IF NOT EXISTS events_topic ON events(topic, id);
             CREATE INDEX IF NOT EXISTS events_sender_topic ON events(sender, topic, verb, id);
             CREATE INDEX IF NOT EXISTS events_thread ON events(thread, id);
+            CREATE TABLE IF NOT EXISTS observations (
+                sender TEXT NOT NULL, tool_id TEXT NOT NULL, event INTEGER NOT NULL,
+                PRIMARY KEY(sender, tool_id));
             CREATE TABLE IF NOT EXISTS reactions (
                 event INTEGER NOT NULL REFERENCES events(id), actor TEXT NOT NULL,
                 nick TEXT NOT NULL, emoji TEXT NOT NULL, updated INTEGER NOT NULL,
@@ -70,9 +73,14 @@ class Events:
         row = self.db.execute("SELECT * FROM requests WHERE id=?", (name,)).fetchone()
         return dict(row) if row else None
 
-    def append(self, ts, channel, sender, nick, verb, topic, text, recipients, request=None):
+    def append(self, ts, channel, sender, nick, verb, topic, text, recipients, request=None, observation=None):
         thread = request["id"] if request else ""
         with self.db:
+            if observation:
+                prior = self.db.execute("SELECT event FROM observations WHERE sender=? AND tool_id=?", (sender, observation)).fetchone()
+                if prior:
+                    return prior[0]
+                self.db.execute("INSERT INTO observations VALUES (?,?,?)", (sender, observation, ts))
             if request:
                 self.db.execute("""INSERT INTO requests VALUES (:id,:requester,:targets,:topic,
                     :owner,:state,:updated,:first_event,:last_event)
@@ -82,6 +90,7 @@ class Events:
                             (ts, channel, sender, nick, verb, topic, thread, text))
             self.db.executemany("INSERT INTO deliveries(event,recipient) VALUES (?,?)",
                                 [(ts, sid) for sid in set(recipients) if sid != sender])
+        return ts
 
     def changed_recipients(self, sender, topic, text, recipients):
         changed = set()

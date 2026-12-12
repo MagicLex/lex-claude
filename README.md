@@ -373,7 +373,9 @@ command pipe. It gives:
 - Tab completing `@name`, `@leads`, `@memory` and `@all` (a script it writes to weechat's
   `python/autoload/room_at.py`);
 - a click on a name in a header bringing that lane's cmux tab to the front (`lc irc go NAME`).
-  With the mouse on, text is selected with Option held.
+  Double-click a message body to prepare `@name [event]` in the input, preserving its draft.
+  With the mouse on, hold Shift to select text (Option in terminals such as iTerm).
+  `Alt+m` toggles WeeChat's mouse capture.
 
 The client script is `room-client.py`, installed as `python/autoload/room_at.py`.
 `plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
@@ -393,6 +395,19 @@ WeeChat 4.10.5 provides mouse clicks and gestures, with no documented passive ho
 An owner's explicit `@nick`, `@role` or `@topic` selects those recipients, even for an
 `all` feed. An unknown address reaches nobody. Unaddressed owner talk and `@all` reach all
 lanes; request threads retain their participants and scoped subscribers.
+Short mentions work without Tab: `@89` selects `hopsable-89`, and a unique prefix
+such as `@codex-e60` selects that lane. Full names win over partial names. Ambiguous
+mentions list the matching names and deliver nothing. Tab also completes lane suffixes.
+
+`#steps` is an experimental human view of Claude `SendMessage` reports. The PostToolUse
+hook copies the message and recipient after the tool returns. A copy is not a delivery
+receipt. Copies are deduplicated by session and tool call, stay out of agent inboxes and
+never wake agents. Type `@name` in that channel to send a new room message to a lane.
+Only messages sent after the hook is installed appear; existing private history stays put.
+
+The mode-0600 bridge socket accepts `owner-say` and `owner-cmd` for the phone client.
+These use the owner's routing rules and a separate `Lex-phone` IRC connection; ledger
+messages are attributed to the owner. The mobile service must authenticate its caller.
 
 Another IRC client works too: `/server add room 127.0.0.1/6667 -notls`, nick `Lex`. It shows the
 `[[...]]` blocks as text.

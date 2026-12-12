@@ -309,6 +309,56 @@ class Room(unittest.TestCase):
             got = self.lc("hook", self.sids[reader], "--force").stdout
             self.assertEqual(message in got, address == "@all")
 
+    def test_short_mentions_and_phone_owner_keep_targeted_delivery(self):
+        target, other = self.names[1], self.new_reader()
+        suffix = target.partition("-")[2]
+        for address in (suffix, target[:-1]):
+            marker = "short-name-" + uuid.uuid4().hex
+            if address == suffix:
+                result = self.ask(other, "owner-say", "@" + address + " " + marker)
+                self.assertEqual(result["nick"], "Lex-phone")
+                event = self.ask(other, "cmd", "get " + result["event"])["info"]
+                self.assertIn("Lex", event)
+                self.assertIn("@" + target, event)
+                self.assertIn(marker, self.lc("hook", self.sids[target], "--force").stdout)
+                self.assertNotIn(marker, self.lc("hook", self.sids[other], "--force").stdout)
+            else:
+                result = self.raw_ask(other, "owner-say", "@" + address + " " + marker)
+                self.assertFalse(result["ok"])
+                self.assertIn("ambiguous", result["err"])
+                self.assertNotIn(marker, self.lc("hook", self.sids[target], "--force").stdout)
+        marker = "unique-prefix-" + uuid.uuid4().hex
+        self.ask(other, "owner-say", "@" + other[:-1] + " " + marker)
+        self.assertIn(marker, self.lc("hook", self.sids[other], "--force").stdout)
+
+    def test_observer_copies_are_durable_without_agent_delivery(self):
+        sender, reader = self.names[1], self.new_reader()
+        self.ask(reader, "join", "", "#steps")
+        self.ask(reader, "cmd", "feed all")
+        marker = "observer-" + uuid.uuid4().hex
+        payload = json.dumps({"tool_id": marker, "to": reader, "message": "Need: " + marker + " @all"})
+        first = self.ask(sender, "observe", payload)["event"]
+        self.assertEqual(self.ask(sender, "observe", payload)["event"], first)
+        self.assertIn(marker, self.ask(reader, "cmd", "get " + first)["info"])
+        self.assertNotIn(marker, self.lc("hook", self.sids[reader], "--force").stdout)
+        reply = "observer-reply-" + uuid.uuid4().hex
+        self.ask(sender, "owner-say", "@" + reader + " " + reply, "#steps")
+        delivered = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertIn(reply, delivered)
+        self.assertNotIn(marker, delivered)
+        import sqlite3
+        with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM deliveries WHERE event=?", (int(first[1:], 16),)).fetchone()[0], 0)
+        hook = {"hook_event_name": "PostToolUse", "tool_name": "SendMessage", "session_id": self.sids[sender],
+                "tool_use_id": marker + "-hook", "tool_input": {"to": reader, "message": marker + "-hook"}}
+        result = subprocess.run([sys.executable, IRC, "observe"], input=json.dumps(hook), env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn(marker, self.lc("hook", self.sids[reader], "--force").stdout)
+        with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM observations WHERE sender=?", (self.sids[sender],)).fetchone()[0], 2)
+
     def test_weechat_preserves_wrapped_text_and_input_on_reload(self):
         probe = os.path.join(self.tmp, "client-probe.py")
         result = os.path.join(self.tmp, "client-result.json")
@@ -358,6 +408,11 @@ def check(data, remaining):
             return w.WEECHAT_RC_OK
         width = w.window_get_integer(w.window_search_with_buffer(b), "win_chat_width") - 1
         assert w.strlen_screen(found.split("\n")[0]) == width, "message did not reflow after resize"
+        focus = {"_chat_line": line, "_chat_line_tags": "irc_privmsg"}
+        w.hook_hsignal_send("room_reply", focus)
+        assert w.buffer_get_string(b, "input") == "draft @Lex survives", "single click changed draft"
+        w.hook_hsignal_send("room_reply", focus)
+        assert w.buffer_get_string(b, "input") == "@" + w.buffer_get_string(b, "localvar_nick") + " draft @Lex survives", "double click did not preserve draft"
         with open(RESULT, "w") as f: json.dump({"ok": True}, f)
     except Exception as e:
         with open(RESULT, "w") as f: json.dump({"error": str(e)}, f)

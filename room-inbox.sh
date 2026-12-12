@@ -76,6 +76,10 @@ if [ "${1:-}" = --native-wait ]; then
 fi
 [ "$event" != SessionStart ] || exit 0
 
+if [ "$event" = PostToolUse ] && [ "$(printf '%s' "$in" | jq -r '.tool_name // ""')" = SendMessage ]; then
+  python3 "$SELF_DIR/room-irc.py" observe <<< "$in" >/dev/null 2>&1 || true
+fi
+
 # The session ids this lane holds the inbox of: its own, then each predecessor.
 chain="$sid"; p="$sid"; n=0
 while [ "$n" -lt 10 ]; do
