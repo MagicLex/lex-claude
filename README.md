@@ -414,6 +414,10 @@ messages are attributed to the owner. The mobile service must authenticate its c
 Another IRC client works too: `/server add room 127.0.0.1/6667 -notls`, nick `Lex`. It shows the
 `[[...]]` blocks as text.
 
+The [Android Room app](phone/README.md) shares this ledger over Tailscale. It has
+channels, short mentions, reply drafts and reactions. Its authenticated service runs
+on the Mac's tailnet address; opening the app does not consume agent inboxes.
+
 ```bash
 /usr/bin/python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratch state, no live lane reached
 ```
