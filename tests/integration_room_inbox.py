@@ -924,6 +924,38 @@ class Cmux(Base):
 
 
 class NativeBus(Base):
+    def test_stale_room_nudge_keeps_waiter_armed_and_preserves_direct_messages(self):
+        (self.room / ".legacy").unlink()
+        sink = Sink(self.home)
+        self.addCleanup(sink.close)
+        self.session(SID, status="idle")
+        state = self.home / "irc"
+        env = {**self.env, "CMUX_SURFACE_ID": Path(str(sink.file) + ".surface-id").read_text(),
+               "LC_IRC_STATE": str(state)}
+        nudge = "[room] Pending IRC asks. Run lc irc poll; reply to the asks in the room. If the inbox is empty, the hooks already delivered them; no duplicate ACK is needed."
+        stale = "[room 1] Ring from Lex\n\n" + nudge
+        cmux("agent", "message", sink.surface, "--from", "room-test", "--", stale)
+        waiter = subprocess.Popen(["bash", str(HOOK), "--native-wait"], env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiter.poll() is None and (waiter.terminate(), waiter.wait(5)))
+        waiter.stdin.write(json.dumps({"hook_event_name": "Stop", "session_id": SID}))
+        waiter.stdin.close()
+        waiter.stdin = None
+        self.assertTrue(wait_for(lambda: (state / "seen" / (SID.lower() + ".lock")).exists(), 10))
+        self.assertIsNone(waiter.poll(), "a stale nudge must not wake the model")
+        message = "Direct message still reaches the waiting lane"
+        cmux("agent", "message", sink.surface, "--from", "room-test", "--", message)
+        stdout, stderr = waiter.communicate(timeout=15)
+        self.assertEqual(waiter.returncode, 2, stdout + stderr)
+        self.assertIn(message, stderr)
+        self.assertNotIn(nudge, stderr)
+        cmux("agent", "message", sink.surface, "--from", "room-test", "--", stale)
+        cmux("agent", "message", sink.surface, "--from", "room-test", "--", "Keep this busy direct message")
+        context = self.context(self.hook("PostToolUse", SID, env=env))
+        self.assertIn("Keep this busy direct message", context)
+        self.assertNotIn(nudge, context)
+        self.assertEqual(self.context(self.hook("PostToolUse", SID, env=env)), "")
+
     def test_cmux_native_delivery_preserves_draft_and_wakes_once(self):
         (self.room / ".legacy").unlink()
         funcs = extract(ROOM.read_text(), ["mode_for"])

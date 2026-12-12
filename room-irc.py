@@ -938,7 +938,9 @@ class Bridge:
                         or mentions(r["text"], c.nick)
                         or r["verb"] == "Released:" and r["topic"] in topics]
                 previous = self.codex_wakes.get(key, {})
-                if asks and previous.get("status") != "queued" and previous.get("event") != event_id(asks[0]["id"]):
+                from codex import room_idle
+                home = self.codex_env.get(key, {}).get("home") or os.path.expanduser("~/.codex")
+                if asks and previous.get("status") != "queued" and previous.get("event") != event_id(asks[0]["id"]) and room_idle(key[6:], home):
                     self.codex_waking.add(key)
                     asyncio.ensure_future(self.wake_codex(c, asks[0]["id"]))
         for key, leases in list(self.leases.items()):
@@ -1071,6 +1073,16 @@ class Bridge:
             elif req["op"] != "poll":
                 raise ValueError("unknown room operation")
             if req["op"] == "poll":
+                if codex_membership(c.key):
+                    from codex import clear_room_wakes
+                    runtime = self.codex_env.get(c.key, {})
+                    try:
+                        removed = await asyncio.to_thread(clear_room_wakes, c.key[6:], ROOM_NUDGE,
+                                                          runtime.get("executable") or "codex", runtime.get("home"))
+                        if removed:
+                            print(f"codex wake {c.nick}: removed {removed} obsolete nudges", flush=True)
+                    except (OSError, ValueError, RuntimeError, TimeoutError) as e:
+                        print(f"codex wake cleanup {c.nick}: {e}", file=sys.stderr, flush=True)
                 self.codex_wakes.pop(c.key, None)
             if req["op"] != "leave":
                 await c.writer.drain()
@@ -1214,6 +1226,24 @@ def cmd_read(args):
     n = int(rest[1]) if len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() else 50
     for ts, nick, text, _ in list(lines(chan))[-n:]:
         print(f"{time.strftime('%m-%d %H:%M', time.localtime(ts / 1e9))} {nick}: " + text.replace("\n", "\n    "))
+
+
+def native_context(sid, text):
+    removed = False
+
+    def filter_message(match):
+        nonlocal removed
+        body = match[1].strip()
+        if body == ROOM_NUDGE or body.startswith("[room ") and body.split("\n", 1)[-1].strip() == ROOM_NUDGE:
+            removed = True
+            return ""
+        return match[0]
+
+    text = re.sub(r"(?ms)^\[cmux agent message(?: \(\d+ of \d+\))?\].*?\n---\n(.*?)\n--- end of message [a-z0-9-]+ ---", filter_message, text).strip()
+    if text:
+        print(text)
+    if removed:
+        cmd_hook([sid, "--force"])
 
 
 def cmd_hook(args):
@@ -1555,6 +1585,8 @@ def main(argv):
         cmd_go(args)
     elif cmd == "hook" and args:
         cmd_hook(args)
+    elif cmd == "native-context" and args:
+        native_context(args[0].lower(), sys.stdin.read())
     elif cmd == "observe":
         hook = json.load(sys.stdin)
         if hook.get("hook_event_name") != "PostToolUse" or hook.get("tool_name") != "SendMessage":

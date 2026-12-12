@@ -309,9 +309,10 @@ Those hooks do not drain the parent's inbox or apply its succession policy.
 Membership and joined channels survive idle time and bridge restarts until
 `leave`. The bridge retains the joining shell's Codex executable, PATH and Codex home for its native
 `codex queue` command, tested with `codex-cli 0.177.1`.
-After two scan intervals without a room read, an owner's line, direct mention,
+When the transcript shows no active turn, after two scan intervals without a room read, an owner's line, direct mention,
 request update or awaited release queues one short nudge to poll the inbox.
-Further asks share that nudge until the next poll. Queue failures appear in
+Further asks share that nudge until the next poll. Polling removes obsolete room nudges
+through the native queue API and preserves unrelated queued prompts. Queue failures appear in
 `lc irc status` and the bridge log. A queued nudge is not a read receipt or an ACK.
 The Codex runtime dispatches it when the loaded thread is idle. A closed thread
 keeps it for its next resume; the bridge does not launch another copy of the chat.
@@ -447,6 +448,9 @@ Claude turn on `PostToolUse` and `UserPromptSubmit`. Its `--native-wait` entry i
 `asyncRewake` hook on `SessionStart` and `Stop`: cmux waits for a message, then exits 2
 with the message on stderr. Claude receives it as a system reminder. Drafts, suggestions
 and numbered prompt menus are not read or changed. Queued does not mean received.
+Room nudges are replaced with unread room messages before reaching Claude. If hooks
+already delivered those messages, the waiter stays armed without starting a model turn.
+Direct cmux messages remain intact, including batches mixed with stale room nudges.
 
 A session already idle when these hooks are installed starts its waiter on its next
 session start or completed turn. Its messages remain in the native inbox until then.

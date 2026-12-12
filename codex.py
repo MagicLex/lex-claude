@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import select
 
 
 def codex_home():
@@ -50,6 +51,86 @@ def records(path, reverse=False):
                 continue  # A running session may still be writing its last record.
             if isinstance(value, dict):
                 yield value
+
+
+_activity_paths = {}
+
+
+def room_idle(sid, home):
+    key = (home, sid)
+    path = _activity_paths.get(key)
+    if path is None or not path.exists():
+        paths = list((Path(home) / "sessions").glob(f"**/*{sid}.jsonl"))
+        if len(paths) != 1:
+            return True
+        path = _activity_paths[key] = paths[0]
+    try:
+        for row in records(path, reverse=True):
+            if row.get("type") == "event_msg":
+                kind = row.get("payload", {}).get("type")
+                if kind in ("task_started", "task_complete", "turn_aborted"):
+                    return kind != "task_started"
+    except OSError:
+        pass
+    return True
+
+
+def clear_room_wakes(sid, message, executable="codex", home=None):
+    """Remove only our obsolete nudges through Codex's native queue API."""
+    env = dict(os.environ)
+    if home:
+        env["CODEX_HOME"] = home
+    process = subprocess.Popen([executable, "app-server", "--listen", "stdio://"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, env=env)
+    buffered, sequence = b"", 0
+
+    def request(method, params):
+        nonlocal buffered, sequence
+        sequence += 1
+        process.stdin.write((json.dumps({"id": sequence, "method": method, "params": params}) + "\n").encode())
+        process.stdin.flush()
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            if b"\n" not in buffered:
+                if not select.select([process.stdout], [], [], max(0, until - time.monotonic()))[0]:
+                    break
+                part = os.read(process.stdout.fileno(), 65536)
+                if not part:
+                    raise RuntimeError("Codex queue API closed")
+                buffered += part
+            while b"\n" in buffered:
+                line, buffered = buffered.split(b"\n", 1)
+                reply = json.loads(line)
+                if reply.get("id") == sequence:
+                    if "error" in reply:
+                        raise RuntimeError(str(reply["error"]))
+                    return reply["result"]
+        raise TimeoutError("Codex queue API timed out")
+
+    try:
+        request("initialize", {"clientInfo": {"name": "lc_room", "version": "1"},
+                               "capabilities": {"experimentalApi": True}})
+        cursor, matches = None, []
+        while True:
+            page = request("thread/queue/list", {"threadId": sid, "limit": 100, "cursor": cursor})
+            for row in page["data"]:
+                content = row.get("input", [])
+                if len(content) == 1 and content[0].get("type") == "text" and content[0].get("text") == message:
+                    matches.append(row["id"])
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+        for item in matches:
+            request("thread/queue/delete", {"threadId": sid, "queuedSubmissionId": item})
+        return len(matches)
+    finally:
+        process.terminate()
+        try:
+            process.wait(2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 def transcript(sid):

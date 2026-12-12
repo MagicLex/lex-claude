@@ -426,6 +426,8 @@ def reply_click(data, signal, focus):
 
 w.hook_hsignal("room_reply", "reply_click", "")
 w.hook_hsignal("room_reactions", "reaction_click", "")
+# key_bind only adds missing bindings; clear the room's binding before replacing it.
+w.key_unbind("mouse", "@chat(irc.room.*):button1")
 w.key_bind("mouse", {"@chat(irc.room.*):button1": "hsignal:room_reply",
                      "@chat(irc.room.*):button2": "hsignal:room_reactions"})
 

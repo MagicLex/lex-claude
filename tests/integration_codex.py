@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import sqlite3
 import unittest
 
@@ -107,7 +108,15 @@ class CodexIntegration(unittest.TestCase):
             bridge = start()
             self.assertTrue(wait_for(lambda: command("status").returncode == 0))
             self.assertEqual(command("join", "#general").returncode, 0)
+            started = next(e for e in reversed(events) if e.get("type") == "event_msg" and e.get("payload", {}).get("type") == "task_started")
+            completed = next(e for e in reversed(events) if e.get("type") == "event_msg" and e.get("payload", {}).get("type") == "task_complete")
+            with self.path.open("a") as stream:
+                stream.write(json.dumps(started) + "\n")
             self.assertEqual(command("say", "native queue probe", sender="Lex").returncode, 0)
+            time.sleep(0.6)
+            self.assertEqual(queued(), 0, "an active turn reads through its hooks without a queued wake")
+            with self.path.open("a") as stream:
+                stream.write(json.dumps(completed) + "\n")
             self.assertTrue(wait_for(lambda: "wake queued:" in command("status").stdout), (self.home / "bridge.out").read_text())
             self.assertEqual(queued(), 1)
             self.assertEqual(command("say", "second ask in the batch", sender="Lex").returncode, 0)
@@ -120,18 +129,23 @@ class CodexIntegration(unittest.TestCase):
             self.assertIn("native queue probe", received)
             self.assertIn("second ask in the batch", received)
             self.assertNotIn("wake queued:", command("status").stdout)
+            self.assertEqual(queued(), 0, "poll must remove the obsolete nudge")
+            subprocess.run([env.get("CMUX_AGENT_LAUNCH_EXECUTABLE", "codex"), "queue", "--thread", self.sid, "--message", "Keep this unrelated queued prompt"],
+                           env=env, capture_output=True, timeout=10, check=True)
             self.assertEqual(command("say", "new batch after poll", sender="Lex").returncode, 0)
             self.assertTrue(wait_for(lambda: "wake queued:" in command("status").stdout))
             self.assertEqual(queued(), 2)
-            env["CMUX_AGENT_LAUNCH_EXECUTABLE"] = str(self.home / "missing-codex")
             self.assertIn("new batch after poll", command("poll").stdout)
+            self.assertEqual(queued(), 1, "unrelated queued prompts must remain")
+            env["CMUX_AGENT_LAUNCH_EXECUTABLE"] = str(self.home / "missing-codex")
+            command("poll")
             self.assertEqual(command("say", "keep this unread on wake failure", sender="Lex").returncode, 0)
             self.assertTrue(wait_for(lambda: "wake failed:" in command("status").stdout))
             with closing(sqlite3.connect(room / "events.sqlite3")) as db:
                 emitted = db.execute("""SELECT d.emitted FROM deliveries d JOIN events e ON d.event=e.id
                     WHERE d.recipient=? AND e.text=?""", ("codex-" + self.sid, "keep this unread on wake failure")).fetchone()
             self.assertEqual(emitted, (None,))
-            self.assertEqual(queued(), 2)
+            self.assertEqual(queued(), 1)
             self.assertIn("keep this unread on wake failure", command("poll").stdout)
         finally:
             if bridge:

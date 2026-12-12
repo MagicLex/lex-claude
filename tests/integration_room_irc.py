@@ -374,6 +374,12 @@ def check(data, remaining):
         return w.WEECHAT_RC_OK
     try:
         if phase == 0:
+            keys = w.infolist_get("key", "", "mouse")
+            bound = {}
+            while w.infolist_next(keys):
+                bound[w.infolist_string(keys, "key")] = w.infolist_string(keys, "command")
+            w.infolist_free(keys)
+            assert bound.get("@chat(irc.room.*):button1") == "hsignal:room_reply", "old click binding survived script load"
             w.command(b, "/buffer " + w.buffer_get_string(b, "full_name"))
             w.buffer_set(b, "input", "draft @Lex survives")
             nick = w.buffer_get_string(b, "localvar_nick")
@@ -427,6 +433,7 @@ w.hook_timer(300, 0, 0, "check", "")
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
         client = subprocess.Popen(["weechat", "-d", os.path.join(self.tmp, "weechat"), "-a",
             "-r", "/server add room 127.0.0.1/" + str(self.port) + " -notls -nicks=Lex -autojoin=#general",
+            "-r", "/key bindctxt mouse @chat(irc.room.*):button1 hsignal:room_go",
             "-r", "/python load " + os.path.join(ROOT, "room-client.py"),
             "-r", "/set plugins.var.python.room_at.state " + self.state,
             "-r", "/python load " + probe, "-r", "/connect room"],
@@ -467,6 +474,20 @@ w.hook_timer(300, 0, 0, "check", "")
         with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
             rows = db.execute("SELECT actor,nick,emoji FROM reactions WHERE event=?", (int(ref[1:], 16),)).fetchall()
         self.assertEqual(rows, [(self.sids[other], other, "✅")])
+
+    def test_native_nudge_reads_unread_room_context_once(self):
+        reader = self.new_reader()
+        marker = "native-context-" + uuid.uuid4().hex
+        self.lc("say", "@" + reader + " " + marker, sender="Lex")
+        nudge = "[room] Pending IRC asks. Run lc irc poll; reply to the asks in the room. If the inbox is empty, the hooks already delivered them; no duplicate ACK is needed."
+        envelope = "[cmux agent message] from room-test\nMessage id: 123\n---\n[room 1] Ring from Lex\n\n" + nudge + "\n--- end of message 123 ---"
+        def receive():
+            result = subprocess.run([sys.executable, IRC, "native-context", self.sids[reader]],
+                                    env=self.env, input=envelope, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        self.assertIn(marker, receive())
+        self.assertEqual(receive(), "")
 
     def test_h_concurrent_hooks_and_claim_state_read(self):
         reader, requester = self.new_reader(), self.new_reader()
@@ -723,20 +744,22 @@ w.hook_timer(300, 0, 0, "check", "")
 
     def test_7_only_a_named_idle_lane_is_woken_never_the_gate(self):
         idle, gate, busy = f"t{TAG}-idle", f"t{TAG}-gate", self.names[2]
+        def wakes():
+            return re.findall(r"(?m)^wake (\S+):", self.bridge_out())
         self.say_as(self.names[1], "Landed: abc1234 a line that names nobody")
         self.say_as(self.names[1], f"Need: {idle} {gate} {busy} answer this")
         self.assertTrue(wait_for(lambda: f"wake {idle}: #general" in self.bridge_out()))
         time.sleep(2)
-        self.assertEqual(self.bridge_out().count("wake "), 1, self.bridge_out())
+        self.assertEqual(wakes(), [idle], self.bridge_out())
         # The record of a ring names the lane room.sh already rang: it is logged, wakes nobody again
         # and is left out of that lane's hook.
         r = self.lc("ring", "#gate", f"→ {idle}: some-id: PASS.", sender="t-leash")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"\tt-leash\t→ {idle}: some-id: PASS.\n", self.log("gate"))
         self.say_as(self.names[1], f"Need: {idle} a second ask")
-        self.assertTrue(wait_for(lambda: self.bridge_out().count("wake ") == 2))
+        self.assertTrue(wait_for(lambda: len(wakes()) == 2))
         time.sleep(2)
-        self.assertEqual(self.bridge_out().count("wake "), 2, self.bridge_out())
+        self.assertEqual(wakes(), [idle, idle], self.bridge_out())
         hook = self.lc("hook", self.sids[idle]).stdout
         self.assertIn("a second ask", hook)
         self.assertNotIn("some-id", hook)
@@ -780,12 +803,12 @@ w.hook_timer(300, 0, 0, "check", "")
         self.assertIn(idle, who)
         self.assertIn(f"\t{waiter}\tWaiting: dev9 for my own build\n", self.log("using"))
         self.assertIn(f"m\t{waiter}\tWaiting: dev9 for my own build\n", self.log("dev9"))
-        wakes = self.bridge_out().count("wake ")
+        wakes = len(re.findall(r"(?m)^wake ", self.bridge_out()))
         out = self.ask(user, "say", "Released: dev9 build done", "")
         self.assertIn(waiter, out["info"])
         self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {idle}: #using") >= 1))
         time.sleep(1)
-        self.assertEqual(self.bridge_out().count("wake "), wakes + 1)
+        self.assertEqual(len(re.findall(r"(?m)^wake ", self.bridge_out())), wakes + 1)
         self.assertNotIn(f"using {user}", self.lc("who", "dev9", sender="t-script").stdout)
         # The waiter's hook shows the release; a lane with no status on dev9 does not get it.
         self.assertIn("Released: dev9 build done", self.lc("hook", self.sids[waiter]).stdout)

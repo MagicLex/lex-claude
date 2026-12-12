@@ -72,7 +72,17 @@ if [ "${1:-}" = --native-wait ]; then
   [ -n "${CMUX_SURFACE_ID:-}" ] && [ "${CMUX_CLAUDE_HEADLESS:-}" != 1 ] && [ "${CMUX_CLAUDE_HOOKS_DISABLED:-}" != 1 ] || exit 0
   command -v cmux >/dev/null 2>&1 || exit 0
   export CMUX_CLAUDE_PID="$native_pid"
-  exec cmux hooks claude inbox-wait <<< "$in"
+  wake=$(mktemp "$INBOX/$sid/.wake.XXXXXX") || exit 0
+  trap 'rm -f "$wake"' EXIT
+  while true; do
+    cmux hooks claude inbox-wait <<< "$in" > /dev/null 2> "$wake"
+    status=$?
+    native=$(cat "$wake")
+    [ "$status" = 2 ] || { [ -z "$native" ] || printf '%s\n' "$native" >&2; exit "$status"; }
+    filtered=$(python3 "$SELF_DIR/room-irc.py" native-context "$sid" <<< "$native" 2>/dev/null) || filtered="$native"
+    # A stale room nudge leaves the native waiter armed without waking the model.
+    [ -z "$filtered" ] || { printf '%s\n' "$filtered" >&2; exit 2; }
+  done
 fi
 [ "$event" != SessionStart ] || exit 0
 
@@ -183,6 +193,9 @@ if [ -n "${CMUX_SURFACE_ID:-}" ] && [ "${CMUX_CLAUDE_HEADLESS:-}" != 1 ] && [ "$
   native=$(cmux hooks claude inbox-drain <<< "$in" 2>/dev/null) || native=""
   if printf '%s' "$native" | jq -e 'type == "object"' >/dev/null 2>&1; then
     native=$(printf '%s' "$native" | jq -r '.hookSpecificOutput.additionalContext // empty')
+    if [ -n "$native" ]; then
+      filtered=$(python3 "$SELF_DIR/room-irc.py" native-context "$sid" <<< "$native" 2>/dev/null) && native="$filtered"
+    fi
     [ -z "$native" ] || text="${text:+$text
 
 }$native"
