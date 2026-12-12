@@ -742,24 +742,25 @@ w.hook_timer(300, 0, 0, "check", "")
         self.assertNotIn("bookkeeping", r.stdout)
         self.assertIn("Using: hopsabl2 the test user, filming [earlier line, for context]", r.stdout)
 
-    def test_7_only_a_named_idle_lane_is_woken_never_the_gate(self):
+    def test_7_named_native_lanes_are_woken_never_the_gate(self):
         idle, gate, busy = f"t{TAG}-idle", f"t{TAG}-gate", self.names[2]
+        start = len(self.bridge_out())
         def wakes():
-            return re.findall(r"(?m)^wake (\S+):", self.bridge_out())
+            return re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
         self.say_as(self.names[1], "Landed: abc1234 a line that names nobody")
         self.say_as(self.names[1], f"Need: {idle} {gate} {busy} answer this")
         self.assertTrue(wait_for(lambda: f"wake {idle}: #general" in self.bridge_out()))
         time.sleep(2)
-        self.assertEqual(wakes(), [idle], self.bridge_out())
+        self.assertCountEqual(wakes(), [idle, busy], self.bridge_out())
         # The record of a ring names the lane room.sh already rang: it is logged, wakes nobody again
         # and is left out of that lane's hook.
         r = self.lc("ring", "#gate", f"→ {idle}: some-id: PASS.", sender="t-leash")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"\tt-leash\t→ {idle}: some-id: PASS.\n", self.log("gate"))
         self.say_as(self.names[1], f"Need: {idle} a second ask")
-        self.assertTrue(wait_for(lambda: len(wakes()) == 2))
+        self.assertTrue(wait_for(lambda: len(wakes()) == 3))
         time.sleep(2)
-        self.assertEqual(wakes(), [idle, idle], self.bridge_out())
+        self.assertCountEqual(wakes(), [idle, busy, idle], self.bridge_out())
         hook = self.lc("hook", self.sids[idle]).stdout
         self.assertIn("a second ask", hook)
         self.assertNotIn("some-id", hook)
@@ -803,12 +804,12 @@ w.hook_timer(300, 0, 0, "check", "")
         self.assertIn(idle, who)
         self.assertIn(f"\t{waiter}\tWaiting: dev9 for my own build\n", self.log("using"))
         self.assertIn(f"m\t{waiter}\tWaiting: dev9 for my own build\n", self.log("dev9"))
-        wakes = len(re.findall(r"(?m)^wake ", self.bridge_out()))
+        start = len(self.bridge_out())
         out = self.ask(user, "say", "Released: dev9 build done", "")
         self.assertIn(waiter, out["info"])
-        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {idle}: #using") >= 1))
+        self.assertTrue(wait_for(lambda: len(re.findall(r"(?m)^wake ", self.bridge_out()[start:])) >= 2))
         time.sleep(1)
-        self.assertEqual(len(re.findall(r"(?m)^wake ", self.bridge_out())), wakes + 1)
+        self.assertCountEqual(re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:]), [waiter, idle])
         self.assertNotIn(f"using {user}", self.lc("who", "dev9", sender="t-script").stdout)
         # The waiter's hook shows the release; a lane with no status on dev9 does not get it.
         self.assertIn("Released: dev9 build done", self.lc("hook", self.sids[waiter]).stdout)
@@ -1022,6 +1023,49 @@ w.hook_timer(300, 0, 0, "check", "")
         self.say_as(name, "can the owner confirm this?")
         self.lc("say", "yes, confirmed", sender="Lex")
         self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 3))
+
+    def test_native_busy_lane_wakes_for_mention_reply_and_release(self):
+        name = self.new_reader()
+        self.say_as(self.names[1], f"Need: {name} read this message")
+        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 1, 10))
+        self.say_as(name, "can the owner confirm this?")
+        self.lc("say", "yes, confirmed", sender="Lex")
+        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 2, 10))
+        self.ask(name, "say", "Waiting: busy-topic for the resource", "")
+        self.ask(self.names[1], "say", "Released: busy-topic done", "")
+        self.assertTrue(wait_for(lambda: self.bridge_out().count(f"wake {name}:") == 3, 10))
+
+    def test_status_roll_call_wakes_each_live_claude_once_including_gate(self):
+        self.lc("say", "script sender is not an agent", sender="status-script")
+        start = len(self.bridge_out())
+        expected = [v["nick"] for k, v in self.nicks().items() if k in self.sids.values()]
+        sent = self.lc("say", "Status", sender="Lex")
+        ref = re.search(r"\((e[0-9a-f]+)\)", sent.stdout)[1]
+        import sqlite3
+        with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
+            recipients = {row[0] for row in db.execute("SELECT recipient FROM deliveries WHERE event=?", (int(ref[1:], 16),))}
+        self.assertNotIn("from-status-script", recipients)
+        def wakes():
+            return re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
+        self.assertTrue(wait_for(lambda: len(wakes()) >= len(expected), 10), self.bridge_out()[start:])
+        self.assertCountEqual(wakes(), expected)
+
+    def test_dead_claude_leaves_promptly_but_missing_metadata_has_grace(self):
+        name = self.new_reader()
+        sid = self.sids[name]
+        process = self.procs[-1]
+        path = os.path.join(self.tmp, "acct2", "sessions", f"{process.pid}.json")
+        with open(path) as f:
+            original = f.read()
+        with open(path, "w") as f:
+            f.write("{")
+        time.sleep(6)
+        self.assertIn(sid, self.nicks(), "a live process keeps its grace period")
+        with open(path, "w") as f:
+            f.write(original)
+        process.terminate()
+        process.wait(5)
+        self.assertTrue(wait_for(lambda: sid not in self.nicks(), 10), "a dead process must leave without the ten-minute grace")
 
 
 if __name__ == "__main__":

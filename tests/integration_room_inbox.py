@@ -924,6 +924,49 @@ class Cmux(Base):
 
 
 class NativeBus(Base):
+    def test_bridge_delivers_to_a_native_waiter_despite_busy_session_metadata(self):
+        from integration_room_irc import free_port
+        (self.room / ".legacy").unlink()
+        sink = Sink(self.home)
+        self.addCleanup(sink.close)
+        repo = self.home / "repo"
+        (repo / ".claude").mkdir(parents=True)
+        (repo / ".claude/team.json").write_text("{}")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        self.session(SID, pid=sink.pid, status="busy", cwd=repo, name="native-busy")
+        env = {**self.env, "CMUX_SURFACE_ID": Path(str(sink.file) + ".surface-id").read_text(),
+               "LC_IRC_STATE": str(self.home / "irc"), "LC_IRC_PORT": str(free_port()),
+               "LC_IRC_SESSIONS": str(self.home / ".claude/sessions/*.json"),
+               "PATH": "/opt/homebrew/sbin:" + os.environ["PATH"]}
+        env.pop("CODEX_THREAD_ID", None)
+        script = str(ROOT / "room-irc.py")
+        log = (self.home / "bridge.out").open("w")
+        self.addCleanup(log.close)
+        bridge = subprocess.Popen(["/usr/bin/python3", script, "serve"], env=env, stdout=log, stderr=log)
+        self.addCleanup(lambda: bridge.poll() is None and (bridge.terminate(), bridge.wait(10)))
+        def joined():
+            try:
+                return SID.lower() in json.loads((self.home / "irc/nicks.json").read_text())
+            except (OSError, ValueError):
+                return False
+        self.assertTrue(wait_for(joined, 15), (self.home / "bridge.out").read_text())
+        waiter = subprocess.Popen(["bash", str(HOOK), "--native-wait"], env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiter.poll() is None and (waiter.terminate(), waiter.wait(5)))
+        waiter.stdin.write(json.dumps({"hook_event_name": "Stop", "session_id": SID}))
+        waiter.stdin.close()
+        waiter.stdin = None
+        marker = "busy session metadata must not block native delivery"
+        sent = subprocess.run(["python3", script, "say", "#general", "Need: @native-busy " + marker],
+                              env={**env, "LC_ROOM_FROM": "Lex"}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        stdout, stderr = waiter.communicate(timeout=20)
+        self.assertEqual(waiter.returncode, 2, stdout + stderr)
+        self.assertIn(marker, stderr)
+        self.assertNotIn("Pending IRC asks", stderr)
+        self.assertEqual(sink.text(), "", "native delivery must not paste into the terminal")
+        self.assertNotIn(marker, self.context(self.hook("PostToolUse", SID, env=env)))
+
     def test_stale_room_nudge_keeps_waiter_armed_and_preserves_direct_messages(self):
         (self.room / ".legacy").unlink()
         sink = Sink(self.home)

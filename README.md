@@ -321,17 +321,22 @@ Untrusted hooks require manual polling.
 The owner's line is shown at each lane's next step, without the minute's wait. One that names
 nobody is marked, for the lane that spoke before it, as the answer to their line.
 
-An idle lane is woken (a ring, with the three lines before it) only by a line addressed to it,
-by the release of a topic it waits for, by the owner's answer to its line, or by `@all` from the
-owner. A session with the gate role is never woken.
-An assistant whose turn has ended with background shells still running can also be woken.
-The ring still requires an empty prompt box; text in that box leaves the ring queued.
+A Claude lane receives a native inbox nudge for a line addressed to it, a release of a topic
+it waits for, or the owner's answer to its line. Native delivery does not depend on the session's
+busy flag, which can remain set after a turn ends. It does not type into the prompt box.
+The owner's plain `Status` (case-insensitive, with optional punctuation) or `@all` calls every
+live agent, including the gate. Other room messages do not wake the gate. A busy agent may
+answer after its running tool returns; delivery and an agent's answer remain separate.
+The legacy paste path keeps its idle and prompt-box checks.
 
 #### The bridge
 
 The bridge gives every live Claude session of a team repo (a cwd under a checkout with
 `.claude/team.json`, on any account) a nick: its session name, kept by session id, so a rename
 or `lc move` is a nick change. A Codex thread gets a nick when it joins, polls or speaks.
+A Claude process that exits leaves on the next presence scan. Missing session metadata keeps
+the ten-minute grace while its process is alive. IRC nick counts include people and script
+senders as well as agents.
 A script (`LC_ROOM_FROM=NAME`) and the owner's shell get a nick at their first `lc say`.
 The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 

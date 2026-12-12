@@ -40,8 +40,8 @@ State in ~/.claude/lex-claude/state/irc:
 
 A lane's focused inbox shows mentions, subscriptions, resource talk and request threads.
 The all feed includes general talk. Full messages and hook receipts live in events.sqlite3.
-An idle lane can be woken by a mention, request update, resource release or the owner's reply.
-The gate is never woken from here (team/TEAM.md, Gate queue).
+A lane receives native nudges for mentions, resource releases or the owner's reply.
+The gate receives wake nudges only for the owner's Status or @all broadcast.
 """
 
 import asyncio
@@ -92,7 +92,7 @@ VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
 VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Waiting:": "13", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
-    "#general": f"Shared talk and asks. Agent inboxes select mentions, subscriptions and request threads. Only {OWNER}'s @all wakes other idle lanes; the gate is exempt.",
+    "#general": f"Shared talk and asks. Agent inboxes select mentions, subscriptions and request threads. {OWNER}'s Status or @all calls every live agent, including the gate.",
     "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
     "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
@@ -392,6 +392,11 @@ def mentions(text, nick, role="", topics=()):
     return bool(groups & ({role, role + "s"} if role else set()) or groups & set(topics))
 
 
+def roll_call(text):
+    return bool(re.search(r"(?<![\w@])@all(?![\w-])", text, re.I) or
+                re.fullmatch(r"status[.!?]?", text.strip(), re.I))
+
+
 class Client:
     """One IRC connection: a nick, its channels, and a reader that answers PING."""
 
@@ -399,6 +404,7 @@ class Client:
         self.bridge, self.key, self.name = bridge, key, name
         self.nick, self.chans, self.writer, self.used = "", set(), None, time.monotonic()
         self.cwd, self.status, self.role = "", "", ""
+        self.pid = None
         self.pings = {}
 
     def send(self, line):
@@ -652,7 +658,9 @@ class Bridge:
         owner = sender in ("irc-" + OWNER, "owner-phone") or sender in self.clients and self.clients[sender].nick == OWNER
         addresses = set(re.findall(r"(?<![\w@])@([A-Za-z0-9_-]+)", text.lower()))
         for key, c in self.clients.items():
-            if key == sender:
+            if key == sender or key in self.gone:
+                continue
+            if owner and roll_call(text) and not (c.cwd or codex_membership(key)):
                 continue
             words = [w for w in self.subs.get(key, SUBS)
                      if not self.leases.get(key, {}).get(w, {}).get("expires") or
@@ -796,8 +804,7 @@ class Bridge:
                     self.autojoins[c.key].remove(room)
                 waiting = [w for k, w in self.clients.items() if self.state.get(k, {}).get(topic, [""])[0] == "waiting"]
                 for w in waiting:
-                    if w.status in ("idle", "shell"):
-                        asyncio.ensure_future(self.wake(w, "#using", c.nick, text))
+                    asyncio.ensure_future(self.wake(w, "#using", c.nick, text))
                 if waiting:
                     note = f"{topic}: waiting {', '.join(w.nick for w in waiting)} (told)"
             else:
@@ -850,18 +857,18 @@ class Bridge:
                 recipients = self.events.changed_recipients("irc-" + nick, topic, text, recipients)
             self.events.append(ts, chan, "irc-" + nick, nick, verb, req["topic"] if req else topic, text, recipients, req)
         text = record(chan, nick, text, ts=ts)
-        everyone = nick == OWNER and "@all" in text
+        everyone = nick == OWNER and roll_call(text)
         if nick == OWNER:
             # The owner's line is shown at each lane's next step, not at its next minute.
             old = time.time() - HOOK_FLOOR_S - 1
             for f in glob.glob(os.path.join(STATE, "seen", "*")):
                 os.utime(f, (old, old))
             lanes = [c for c in self.clients.values() if c.cwd]
-            if not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and not any(mentions(text, c.nick, c.role, self.state.get(c.key, {})) for c in lanes):
+            if not everyone and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and not any(mentions(text, c.nick, c.role, self.state.get(c.key, {})) for c in lanes):
                 # It names nobody: it answers the lane that spoke before it.
                 said = [r for r in before(chan) if r[1] != OWNER]
                 for c in lanes:
-                    if said and c.nick == said[-1][1] and c.status in ("idle", "shell"):
+                    if said and c.nick == said[-1][1]:
                         asyncio.ensure_future(self.wake(c, chan, nick, text))
             # The owner's line that names a lane on hold for them is the answer: the hold ends.
             for key, topics in list(self.state.items()):
@@ -872,20 +879,36 @@ class Bridge:
                         self.state.pop(key)
                     self.save()
         for c in list(self.clients.values()):
-            if c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
+            if c.key in self.gone or c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
                 continue
-            if (everyone or mentions(text, c.nick, c.role, self.state.get(c.key, {}))) and c.status in ("idle", "shell"):
-                asyncio.ensure_future(self.wake(c, chan, nick, text))
+            if everyone or mentions(text, c.nick, c.role, self.state.get(c.key, {})):
+                asyncio.ensure_future(self.wake(c, chan, nick, text, include_gate=bool(everyone)))
 
-    async def wake(self, c, chan, nick, text):
-        if c.role == "gate":
+    async def wake(self, c, chan, nick, text, include_gate=False):
+        if not c.cwd or c.key in self.gone or c.role == "gate" and not include_gate:
+            return
+        room = os.environ.get("LEX_CLAUDE_ROOM_DIR") or os.path.expanduser("~/.claude/lex-claude/state/room")
+        # Native inboxes accept busy lanes; only the legacy paste path needs this guard.
+        if c.status not in ("idle", "shell") and any(os.path.exists(os.path.join(room, f)) for f in (".legacy", ".noqueue")):
             return
         print(f"wake {c.nick}: {chan} {nick}", flush=True)
         env = {**os.environ, "LC_ROOM_FROM": nick, "LC_ROOM_NOLOG": "1"}
-        p = await asyncio.create_subprocess_exec(
-            "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", ROOM_NUDGE,
-            cwd=c.cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        await p.wait()
+        try:
+            p = await asyncio.create_subprocess_exec(
+                "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", ROOM_NUDGE,
+                cwd=c.cwd, env=env, stdin=subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except OSError as e:
+            print(f"room delivery failed {c.nick}: {e}", file=sys.stderr, flush=True)
+            return
+        try:
+            stdout, stderr = await asyncio.wait_for(p.communicate(), 30)
+            if p.returncode:
+                detail = short((stderr or stdout).decode(errors="replace"), HOOK_CHARS)
+                print(f"room delivery failed {c.nick}: {detail}", file=sys.stderr, flush=True)
+        except asyncio.TimeoutError:
+            p.kill()
+            await p.wait()
+            print(f"room delivery failed {c.nick}: timed out", file=sys.stderr, flush=True)
 
     async def scan(self):
         """Claude presence follows its process; Codex membership lasts until an explicit leave."""
@@ -915,7 +938,7 @@ class Bridge:
             self.gone.pop(sid, None)
             try:
                 c = await self.client(sid, d.get("name") or "lane-" + sid[:4])
-                c.cwd, c.status = d["cwd"], d.get("status", "")
+                c.cwd, c.status, c.pid = d["cwd"], d.get("status", ""), d["pid"]
                 role = await asyncio.to_thread(role_of, sid, c.cwd)
                 if role != c.role:
                     c.role = role
@@ -927,7 +950,7 @@ class Bridge:
             membership = codex_membership(key)
             joined_codex = membership and os.path.isfile(membership)
             if c.cwd and key not in live:
-                if now - self.gone.setdefault(key, now) > GONE_S:
+                if (c.pid and not alive(c.pid)) or now - self.gone.setdefault(key, now) > GONE_S:
                     self.quit(c)
             elif not c.cwd and not joined_codex and now - c.used > GONE_S:
                 self.quit(c)
