@@ -17,7 +17,7 @@ phone/build.sh
 python3 phone/install.py --device PHONE:5555 --service
 ```
 
-The installer reads the Mac address from `tailscale status --json`, creates the private token if absent, and installs the `com.lex-claude.room-phone` LaunchAgent. `--endpoint` and `--token-file` override the defaults. Omit `--service` to update only the phone.
+The installer reads the Mac address from `tailscale status --json`, creates the private token if absent, and installs the `com.lex-claude.room-phone` LaunchAgent. `--endpoint` and `--token-file` override the defaults. Omit `--service` to update only the phone. Add `--pin-shortcut` to request a home-screen icon through the launcher. Confirm its Add dialog. Existing pinned Room shortcuts are kept.
 
 The build creates a persistent signing key under `state/phone/`, mode 0600. Rebuilds update the installed app and preserve its drafts. `build/room.apk` contains no credentials.
 

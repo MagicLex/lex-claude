@@ -17,6 +17,7 @@ parser.add_argument("--device", required=True)
 parser.add_argument("--endpoint", help="Defaults to this Mac's tailnet address on port 8766")
 parser.add_argument("--token-file", type=Path, default=Path.home() / ".claude/lex-claude/state/phone/token")
 parser.add_argument("--service", action="store_true", help="Install or replace the local LaunchAgent")
+parser.add_argument("--pin-shortcut", action="store_true", help="Ask the launcher to add Room to the home screen")
 parser.add_argument("--debug", action="store_true", help="Enable WebView inspection for this local install")
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
@@ -52,5 +53,8 @@ subprocess.run(adb + ["shell", "am", "force-stop", "com.lex.room"], check=True)
 subprocess.run(adb + ["shell", "run-as", "com.lex.room", "mkdir", "-p", "files"], check=True)
 config = json.dumps({"endpoint": args.endpoint.rstrip("/"), "token": args.token_file.read_text().strip(), "debug": args.debug})
 subprocess.run(adb + ["shell", "run-as", "com.lex.room", "sh", "-c", "'cat > files/room.json && chmod 600 files/room.json'"], input=config.encode(), check=True)
-subprocess.run(adb + ["shell", "am", "start", "-n", "com.lex.room/.RoomActivity"], check=True, stdout=subprocess.DEVNULL)
+launch = ["shell", "am", "start", "-n", "com.lex.room/.RoomActivity"]
+if args.pin_shortcut:
+    launch += ["--ez", "room_pin", "true"]
+subprocess.run(adb + launch, check=True, stdout=subprocess.DEVNULL)
 print("Room installed and opened. Private settings provisioned through ADB.")

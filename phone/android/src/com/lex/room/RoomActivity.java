@@ -1,6 +1,10 @@
 package com.lex.room;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -64,6 +68,7 @@ public final class RoomActivity extends Activity {
             });
             setContentView(web);
             loadRoom();
+            if (getIntent().getBooleanExtra("room_pin", false)) web.post(() -> pinHome());
         } catch (Exception error) {
             TextView message = new TextView(this);
             message.setPadding(32, 64, 32, 32);
@@ -71,6 +76,21 @@ public final class RoomActivity extends Activity {
             message.setText("Room needs its private connection settings. Run phone/install.py from the Mac.");
             setContentView(message);
         }
+    }
+
+    private void pinHome() {
+        ShortcutManager manager = getSystemService(ShortcutManager.class);
+        if (manager == null || !manager.isRequestPinShortcutSupported()) return;
+        for (ShortcutInfo shortcut : manager.getPinnedShortcuts()) {
+            if ("room".equals(shortcut.getId())) return;
+        }
+        int icon = getResources().getIdentifier("icon", "drawable", getPackageName());
+        ShortcutInfo shortcut = new ShortcutInfo.Builder(this, "room")
+            .setShortLabel("Room")
+            .setIcon(Icon.createWithResource(this, icon))
+            .setIntent(new Intent(Intent.ACTION_VIEW).setClass(this, RoomActivity.class))
+            .build();
+        manager.requestPinShortcut(shortcut, null);
     }
 
     private boolean tailnetAddress(String host) {
