@@ -129,6 +129,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path)
         try:
+            if path.path == "/private":
+                try:
+                    note = self.server.private_note.read_text()
+                except FileNotFoundError:
+                    note = "No private note."
+                page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                        '<title>Private note</title><link rel="stylesheet" href="/app.css"></head>'
+                        '<body><header id="top"><div><strong>Private note</strong>'
+                        '<span id="status">Only in this phone view. Not sent to the room.</span></div>'
+                        '<a href="/">Room</a></header><main><article class="message"><p>'
+                        + html.escape(note) + '</p></article></main></body></html>')
+                self.reply(200, page, "text/html")
+                return
             if path.path in ("/app.js", "/app.css"):
                 kind = "text/javascript" if path.path.endswith(".js") else "text/css"
                 self.reply(200, (HERE / path.path[1:]).read_bytes(), kind)
@@ -203,6 +217,7 @@ def main():
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     server.daemon_threads = True
     server.state, server.token, server.authority = args.state.resolve(), token, f"{args.bind}:{args.port}"
+    server.private_note = args.token_file.resolve().with_name("private.txt")
     print(f"Mobile room listening on {server.authority}", flush=True)
     server.serve_forever()
 

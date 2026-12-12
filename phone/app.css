@@ -1,5 +1,6 @@
 :root{color-scheme:dark;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#26262c;color:#dedee2}
 *{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column}
+a{color:#8ecbf4}
 button,select,textarea{font:inherit;color:inherit}button{border:0;background:#333339;border-radius:4px;padding:8px 12px;cursor:pointer}button:active{background:#49494f}button:disabled{opacity:.5}
 #top{display:flex;align-items:center;gap:10px;padding:10px 14px;background:#26262c;border-bottom:1px solid #44444a}
 #top>div{flex:1;min-width:80px}#top strong{font-size:15px;letter-spacing:1px}.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#82c3ac;margin:0 0 2px 7px}

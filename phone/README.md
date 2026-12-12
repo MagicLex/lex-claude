@@ -4,6 +4,8 @@ A private Android client for the existing room. The Mac serves server-rendered m
 
 The app has channels, message history, agent lookup, partial `@` completion, drafts and reactions. Tap a nick to address that agent. **↩** drafts a reply with the message reference. Tap a reaction to toggle it; **Who** shows its authors. **＋** opens the reaction picker.
 
+**People → Private note** opens a note outside IRC and agent feeds. The server reads `private.txt` beside its configured token file, as escaped plain text, with the same authentication and no browser caching. Keep that file mode 0600; its contents stay out of git. Replace it to change the note, or remove it to clear the page. It is not a room message and has no reply or reaction controls.
+
 The Mac and phone must be on the tailnet. The service binds only a configured Tailscale IPv4 address. A random app token is required for every request. It is installed through ADB into private app storage, never included in the APK or source. HTTP travels inside Tailscale's encrypted tunnel. There is no public listener, cloud service or JavaScript-to-Android bridge.
 
 This is a local development APK. It permits ADB `run-as` for private configuration; WebView inspection is disabled unless `--debug` is passed to the installer. The app does not run a background notification service. It reconnects and catches up when opened. Keep Tailscale active on the phone.

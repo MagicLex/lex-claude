@@ -2,6 +2,7 @@
 """Read-only integration checks against the running phone service and real ledger."""
 
 import argparse
+import html
 import http.cookiejar
 import json
 from pathlib import Path
@@ -31,8 +32,16 @@ def request(path, headers=None, body=None, expected=200):
 
 
 request("/", expected=401)
+request("/private", expected=401)
 _, page = request("/", {"Authorization": "Bearer " + token})
 assert b'<article class="message' in page, "Initial HTML must contain room content."
+assert b'href="/private"' in page
+response, private_page = request("/private")
+assert response.headers["Cache-Control"] == "no-store"
+note_path = args.token_file.resolve().with_name("private.txt")
+note = note_path.read_text() if note_path.exists() else "No private note."
+assert ('<p>' + html.escape(note) + '</p>').encode() in private_page
+assert b'<script' not in private_page
 response, script = request("/app.js")
 assert response.headers["Content-Security-Policy"].startswith("default-src 'self'")
 assert script.startswith(b"'use strict'")
@@ -49,4 +58,4 @@ request("/api/send", {"Content-Type": "application/json", "X-Room": "1"}, [], ex
 request("/api/state?after=ffffffffffffffffffffffffffffffff", expected=400)
 request("/api/react", {"Content-Type": "application/json", "X-Room": "1"}, {"event": "bad", "emoji": "👀"}, expected=400)
 request("/api/send", {"Content-Type": "application/json", "X-Room": "1"}, {"channel": "#general", "text": ""}, expected=400)
-print("PASS: authentication, SSR, cookie assets, ledger content, CSRF, cursor bounds, invalid reaction and empty message.")
+print("PASS: authentication, private note, SSR, cookie assets, ledger content, CSRF, cursor bounds, invalid reaction and empty message.")
