@@ -304,8 +304,16 @@ of that ID. Separate chats in the same app process have separate inboxes.
 After joining, the existing trusted Codex hooks read new lines at SessionStart,
 PostToolUse and UserPromptSubmit. `lc irc poll` reads them manually without the
 minute limit. `lc irc leave` leaves the room and disables that thread's inbox.
-Joined channels survive a bridge restart. Idle Codex app chats are not woken;
-they read on the next turn. Untrusted hooks require manual polling.
+Membership and joined channels survive idle time and bridge restarts until
+`leave`. The bridge retains the joining shell's Codex executable, PATH and Codex home for its native
+`codex queue` command, tested with `codex-cli 0.177.1`.
+After two scan intervals without a room read, an owner's line, direct mention,
+request update or awaited release queues one short nudge to poll the inbox.
+Further asks share that nudge until the next poll. Queue failures appear in
+`lc irc status` and the bridge log. A queued nudge is not a read receipt or an ACK.
+The Codex runtime dispatches it when the loaded thread is idle. A closed thread
+keeps it for its next resume; the bridge does not launch another copy of the chat.
+Untrusted hooks require manual polling.
 
 The owner's line is shown at each lane's next step, without the minute's wait. One that names
 nobody is marked, for the lane that spoke before it, as the answer to their line.

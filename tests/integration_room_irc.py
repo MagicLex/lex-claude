@@ -283,7 +283,9 @@ class Room(unittest.TestCase):
                     pass
                 c.sendall(f"PRIVMSG #general :Need: {name} @{target} check /tmp/evidence\r\n".encode())
                 self.assertTrue(wait_for(lambda: name in self.ask(reader, "cmd", "board")["info"]))
-                self.assertIn(name, self.lc("hook", self.sids[reader], "--force").stdout)
+                result = self.lc("hook", self.sids[reader], "--force")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(name, result.stdout, result.stderr)
                 self.say_as(target, f"Taking: {name} reading evidence")
                 self.say_as(target, f"Assign: {name} @{successor}")
                 self.assertIn("unclaimed", self.ask(reader, "cmd", "board " + name)["info"])
@@ -413,6 +415,11 @@ class Room(unittest.TestCase):
         type(self).bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=self.env,
                                             stdout=self.out, stderr=subprocess.STDOUT)
         self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(self.state, "bridge.sock"))))
+        # A dormant thread must be a recipient before its next hook reconnects.
+        self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
+        self.lc("say", "Codex restart delivery probe", sender="Lex")
+        context = command("poll").stdout
+        self.assertIn("Codex restart delivery probe", context)
         self.assertEqual(command("poll").returncode, 0)
         self.assertIn("#codex-test", self.nicks()[key]["chans"])
         self.assertEqual(command("leave").returncode, 0)
@@ -420,6 +427,41 @@ class Room(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "codex", sid + ".json")))
         self.assertEqual(hook(), {})
         self.assertEqual(command("leave", environment={**env, "CODEX_THREAD_ID": other}).returncode, 0)
+
+    def test_2c_codex_membership_survives_idle_expiry_and_leave(self):
+        sid = str(uuid.uuid4())
+        env = {**self.env, "CODEX_THREAD_ID": sid}
+        key = "codex-" + sid
+
+        def command(*args):
+            return subprocess.run([sys.executable, IRC, *args], env=env,
+                                  capture_output=True, text=True, timeout=10)
+
+        self.assertEqual(command("join", "#general").returncode, 0)
+        self.bridge.terminate()
+        self.bridge.wait(10)
+        # Shorten only the clock thresholds, using the real bridge and IRC server.
+        script = (f"import sys, importlib; sys.path.insert(0, {ROOT!r}); "
+                  "m=importlib.import_module('room-irc'); m.GONE_S=0.1; m.SCAN_S=0.1; m.serve()")
+        type(self).bridge = subprocess.Popen(["/usr/bin/python3", "-c", script], env=self.env,
+                                            stdout=self.out, stderr=subprocess.STDOUT)
+        try:
+            self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
+            self.assertEqual(self.lc("say", "ephemeral sender", sender="expiry-control").returncode, 0)
+            self.assertTrue(wait_for(lambda: "from-expiry-control" not in self.nicks()))
+            self.assertIn(key, self.nicks())
+            self.assertEqual(self.lc("say", "Codex idle delivery probe", sender="Lex").returncode, 0)
+            self.assertIn("Codex idle delivery probe", command("poll").stdout)
+            self.assertEqual(command("leave").returncode, 0)
+            self.assertNotIn(key, self.nicks())
+            self.assertFalse(os.path.exists(os.path.join(self.state, "codex", sid + ".json")))
+        finally:
+            self.bridge.terminate()
+            self.bridge.wait(10)
+            type(self).bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=self.env,
+                                                stdout=self.out, stderr=subprocess.STDOUT)
+            self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
+        self.assertNotIn(key, self.nicks())
 
     def test_3_secret_is_refused_and_not_logged(self):
         r = self.lc("say", "the key is sk-abcdefghijklmnopqrstuvwx", sender="t-script")

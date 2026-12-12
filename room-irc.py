@@ -148,6 +148,16 @@ def sanitize(name):
     return re.sub(r"[^A-Za-z0-9_-]", "_", name).strip("_")[:NICK_MAX] or "lane"
 
 
+def codex_membership(key):
+    if not key.startswith("codex-"):
+        return None
+    try:
+        sid = str(uuid.UUID(key[6:]))
+    except ValueError:
+        return None
+    return os.path.join(STATE, "codex", sid + ".json")
+
+
 def sessions():
     """Session files of every account: dicts with sessionId (lower), name, pid, cwd, status, kind."""
     out = []
@@ -456,6 +466,8 @@ class Bridge:
         self.clients = {}  # key -> Client; a Claude session's key is its session id
         self.logger = None
         self.gone = {}  # session id -> when its process was last seen missing
+        self.codex_waking = set()
+        self.codex_env = {}
         self.joins = self.load_joins()
         self.load_room()
         self.events = Events(STATE)
@@ -479,6 +491,7 @@ class Bridge:
         self.leases = d.get("leases", {})
         self.feeds = d.get("feeds", {})
         self.autojoins = d.get("autojoins", {})
+        self.codex_wakes = d.get("codex_wakes", {})
         self.verbs = {**VERBS, **d.get("verbs", {})}
         self.views = {**VIEWS, **d.get("views", {})}
 
@@ -491,11 +504,14 @@ class Bridge:
     def save(self):
         self.write("room.json", {
             "status": self.state, "subs": self.subs, "leases": self.leases, "feeds": self.feeds, "autojoins": self.autojoins,
+            "codex_wakes": self.codex_wakes,
             "verbs": {k: v for k, v in self.verbs.items() if VERBS.get(k) != v},
             "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
         data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
                     "subs": self.subs.get(k, SUBS), "leases": self.leases.get(k, {}),
-                    "feed": self.feeds.get(k, FEED)} for k, c in self.clients.items()}
+                    "feed": self.feeds.get(k, FEED),
+                    **({"wake": self.codex_wakes.get(k)} if codex_membership(k) else {})}
+                for k, c in self.clients.items()}
         self.write("nicks.json", {**data, "_verbs": sorted(self.verbs), "_who": self.who(), "_owner": OWNER})
 
     def who(self, topic="", but=""):
@@ -836,7 +852,25 @@ class Bridge:
         await p.wait()
 
     async def scan(self):
-        """Every live Claude session of a team repo holds its nick; one gone for GONE_S quits."""
+        """Claude presence follows its process; Codex membership lasts until an explicit leave."""
+        for path in glob.glob(os.path.join(STATE, "codex", "*.json")):
+            key = "codex-" + os.path.basename(path)[:-5]
+            if codex_membership(key) != path or key in self.clients:
+                continue
+            try:
+                with open(path) as f:
+                    membership = json.load(f)
+                    chans = membership["chans"]
+                if not isinstance(chans, list) or not all(isinstance(c, str) and chan_ok(c) for c in chans):
+                    raise ValueError("invalid Codex channels")
+                runtime = membership.get("runtime", {})
+                if not isinstance(runtime, dict) or any(not isinstance(value, str) for value in runtime.values()):
+                    raise ValueError("invalid Codex runtime")
+                self.joins[key] = set(chans)
+                self.codex_env[key] = runtime
+                await self.client(key, "codex-" + key[-12:])
+            except (OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError) as e:
+                print(f"membership {key}: {e}", file=sys.stderr, flush=True)
         live = {}
         for d in sessions():
             if d.get("kind", "interactive") == "interactive" and alive(d["pid"]) and team_root(d.get("cwd") or ""):
@@ -854,11 +888,23 @@ class Bridge:
                 print(f"session {sid}: {e}", file=sys.stderr, flush=True)
         now = time.monotonic()
         for key, c in list(self.clients.items()):
+            membership = codex_membership(key)
+            joined_codex = membership and os.path.isfile(membership)
             if c.cwd and key not in live:
                 if now - self.gone.setdefault(key, now) > GONE_S:
                     self.quit(c)
-            elif not c.cwd and now - c.used > GONE_S:
+            elif not c.cwd and not joined_codex and now - c.used > GONE_S:
                 self.quit(c)
+            elif joined_codex and now - c.used > 2 * SCAN_S and key not in self.codex_waking:
+                pending = self.events.pending(key)
+                topics = self.state.get(key, {})
+                asks = [r for r in pending if r["nick"] == OWNER or r["thread"]
+                        or mentions(r["text"], c.nick)
+                        or r["verb"] == "Released:" and r["topic"] in topics]
+                previous = self.codex_wakes.get(key, {})
+                if asks and previous.get("status") != "queued" and previous.get("event") != event_id(asks[0]["id"]):
+                    self.codex_waking.add(key)
+                    asyncio.ensure_future(self.wake_codex(c, asks[0]["id"]))
         for key, leases in list(self.leases.items()):
             for word, lease in list(leases.items()):
                 if lease.get("expires") and lease["expires"] <= time.time():
@@ -866,6 +912,40 @@ class Bridge:
                     del leases[word]
         self.save()
         self.logger.send("LIST")
+
+    async def wake_codex(self, c, event):
+        """The native queue starts a loaded idle thread without touching its prompt box."""
+        result = {"event": event_id(event), "status": "failed"}
+        used = c.used
+        process = None
+        try:
+            runtime = self.codex_env.get(c.key, {})
+            env = dict(os.environ)
+            if runtime.get("path"):
+                env["PATH"] = runtime["path"]
+            if runtime.get("home"):
+                env["CODEX_HOME"] = runtime["home"]
+            process = await asyncio.create_subprocess_exec(
+                runtime.get("executable") or "codex", "queue", "--thread", c.key[6:], "--message",
+                "[room] Pending IRC asks. Run lc irc poll; reply to the asks in the room. "
+                "If the inbox is empty, the hooks already delivered them; no duplicate ACK is needed.",
+                env=env, stdin=subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdout, stderr = await asyncio.wait_for(process.communicate(), 15)
+            if process.returncode:
+                raise RuntimeError(short(stderr.decode(errors="replace"), HOOK_CHARS))
+            result.update(status="queued", detail=short(stdout.decode(errors="replace"), HOOK_CHARS))
+        except (OSError, ValueError, RuntimeError, asyncio.TimeoutError) as e:
+            if process and process.returncode is None:
+                process.kill()
+                await process.wait()
+            result["detail"] = str(e) or "queue command timed out"
+        finally:
+            self.codex_waking.discard(c.key)
+        if self.clients.get(c.key) is c and c.used == used and os.path.isfile(codex_membership(c.key)):
+            self.codex_wakes[c.key] = result
+            self.save()
+        print(f"codex wake {c.nick}: {result['status']} {result.get('detail', '')}", flush=True)
 
     def quit(self, c):
         self.clients.pop(c.key, None)
@@ -889,6 +969,11 @@ class Bridge:
                 return
             if req["key"] not in self.clients and req.get("chans") is not None:
                 self.joins[req["key"]] = {chan for chan in req["chans"] if chan_ok(chan)}
+            if codex_membership(req["key"]) and req.get("runtime"):
+                runtime = req["runtime"]
+                if not isinstance(runtime, dict) or any(not isinstance(runtime.get(k), str) for k in ("path", "home", "executable")):
+                    raise ValueError("invalid Codex runtime")
+                self.codex_env[req["key"]] = runtime
             c = await self.client(req["key"], req["name"])
             chan, info, ref = req.get("chan") or "", "", None
             if chan and not chan_ok(chan):
@@ -922,12 +1007,26 @@ class Bridge:
                 c.chans.discard(chan)
                 self.joins.get(c.key, set()).discard(chan)
             elif req["op"] == "leave":
+                path = codex_membership(c.key)
+                if path:
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        pass
                 self.quit(c)
+                self.codex_wakes.pop(c.key, None)
                 self.joins.pop(c.key, None)
             elif req["op"] != "poll":
                 raise ValueError("unknown room operation")
+            if req["op"] == "poll":
+                self.codex_wakes.pop(c.key, None)
             if req["op"] != "leave":
                 await c.writer.drain()
+                path = codex_membership(c.key)
+                if path:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    self.write("codex/" + c.key[6:] + ".json",
+                               {"chans": sorted(c.chans), "runtime": self.codex_env.get(c.key, {})})
             self.save()
             out = {"ok": True, "nick": c.nick, "chan": chan, "chans": sorted(c.chans), "info": info,
                    "event": event_id(ref) if ref else None}
@@ -952,6 +1051,7 @@ class Bridge:
             self.logger.send(f"TOPIC {chan} :{topic}")
         if os.path.exists(SOCK):
             os.remove(SOCK)
+        await self.scan()
         await asyncio.start_unix_server(self.handle, SOCK)
         os.chmod(SOCK, 0o600)
         while True:
@@ -1010,9 +1110,13 @@ def me():
 
 def call(op, chan, text=""):
     key, name = me()
-    membership = os.path.join(STATE, "codex", key[6:] + ".json") if key.startswith("codex-") else None
+    membership = codex_membership(key)
     req = {"op": op, "key": key, "name": name, "chan": chan, "text": text}
     if membership:
+        req["runtime"] = {"path": os.environ.get("PATH", ""),
+                          "home": os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"),
+                          "executable": os.path.realpath(os.environ.get("CMUX_AGENT_LAUNCH_EXECUTABLE")
+                                                         or shutil.which("codex") or "codex")}
         try:
             with open(membership) as f:
                 req["chans"] = json.load(f)["chans"]
@@ -1028,18 +1132,6 @@ def call(op, chan, text=""):
         die(f"irc down ({e}): nothing was sent. Use SendMessage; start it with lc irc up", 2)
     if not out.get("ok"):
         die(f"not sent: {out.get('err')}", 2)
-    if membership:
-        if op == "leave":
-            try:
-                os.remove(membership)
-            except FileNotFoundError:
-                pass
-        else:
-            os.makedirs(os.path.dirname(membership), exist_ok=True)
-            tmp = membership + f".{os.getpid()}.tmp"
-            with open(tmp, "w") as f:
-                json.dump({"chans": out.get("chans", ["#general", "#using", "#work"])}, f)
-            os.replace(tmp, membership)
     return out
 
 
@@ -1396,7 +1488,9 @@ def cmd_status():
     except (OSError, ValueError):
         nicks = {}
     for v in sorted((v for k, v in nicks.items() if not k.startswith("_")), key=lambda v: v["nick"]):
-        print(f"{v['nick']}\t{' '.join(v['chans'])}")
+        wake = v.get("wake")
+        detail = f"; wake {wake['status']}: {wake.get('detail', '')}" if wake else ""
+        print(f"{v['nick']}\t{' '.join(v['chans'])}{detail}")
 
 
 def main(argv):

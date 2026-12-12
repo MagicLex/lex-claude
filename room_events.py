@@ -88,6 +88,11 @@ class Events:
                 changed.add(sid)
         return changed
 
+    def pending(self, sid):
+        return [dict(row) for row in self.db.execute("""SELECT e.* FROM events e
+            JOIN deliveries d ON d.event=e.id WHERE d.recipient=? AND d.emitted IS NULL
+            AND d.superseded IS NULL ORDER BY e.id DESC LIMIT ?""", (sid, PAGE_SIZE))]
+
     def transition(self, sender, verb, topic, text, targets=None, resource=None):
         """Validate before publishing. Delivery alone never accepts a request."""
         req = self.request(topic)

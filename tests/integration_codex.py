@@ -6,12 +6,14 @@ python3 tests/integration_codex.py --transcript /path/to/rollout.jsonl
 
 import argparse
 import copy
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import sqlite3
 import unittest
 
 
@@ -73,6 +75,69 @@ class CodexIntegration(unittest.TestCase):
         self.assertEqual(result["model"], context["payload"]["model"])
         self.assertLess(result["handoff_threshold"], result["auto_compact_token_limit"])
         self.assertGreater(result["handoff_threshold"], result["model_context_window"] * 75 // 100)
+
+    def test_room_queues_one_native_nudge_until_poll(self):
+        from integration_room_irc import free_port, wait_for
+
+        room = self.home / "room"
+        env = {**self.env, "LC_IRC_STATE": str(room), "LC_IRC_PORT": str(free_port()),
+               "LC_IRC_SESSIONS": str(self.home / "no-sessions/*.json")}
+        env.pop("LC_ROOM_FROM", None)
+        script = (f"import sys, importlib; sys.path.insert(0, {str(ROOT)!r}); "
+                  "m=importlib.import_module('room-irc'); m.SCAN_S=0.1; m.serve()")
+        log = (self.home / "bridge.out").open("w")
+        bridge = None
+
+        def start():
+            return subprocess.Popen([sys.executable, "-c", script], env=env, stdout=log, stderr=subprocess.STDOUT)
+
+        def command(*args, sender=None):
+            return subprocess.run([sys.executable, str(ROOT / "room-irc.py"), *args],
+                                  env={**env, **({"LC_ROOM_FROM": sender} if sender else {})},
+                                  capture_output=True, text=True, timeout=20)
+
+        def queued():
+            path = self.home / ".codex/queue_1.sqlite"
+            if not path.exists():
+                return 0
+            with closing(sqlite3.connect(path)) as db:
+                return db.execute("SELECT count(*) FROM queued_items WHERE thread_id=?", (self.sid,)).fetchone()[0]
+
+        try:
+            bridge = start()
+            self.assertTrue(wait_for(lambda: command("status").returncode == 0))
+            self.assertEqual(command("join", "#general").returncode, 0)
+            self.assertEqual(command("say", "native queue probe", sender="Lex").returncode, 0)
+            self.assertTrue(wait_for(lambda: "wake queued:" in command("status").stdout), (self.home / "bridge.out").read_text())
+            self.assertEqual(queued(), 1)
+            self.assertEqual(command("say", "second ask in the batch", sender="Lex").returncode, 0)
+            bridge.terminate()
+            bridge.wait(10)
+            bridge = start()
+            self.assertTrue(wait_for(lambda: "wake queued:" in command("status").stdout))
+            self.assertEqual(queued(), 1)
+            received = command("poll").stdout
+            self.assertIn("native queue probe", received)
+            self.assertIn("second ask in the batch", received)
+            self.assertNotIn("wake queued:", command("status").stdout)
+            self.assertEqual(command("say", "new batch after poll", sender="Lex").returncode, 0)
+            self.assertTrue(wait_for(lambda: "wake queued:" in command("status").stdout))
+            self.assertEqual(queued(), 2)
+            env["CMUX_AGENT_LAUNCH_EXECUTABLE"] = str(self.home / "missing-codex")
+            self.assertIn("new batch after poll", command("poll").stdout)
+            self.assertEqual(command("say", "keep this unread on wake failure", sender="Lex").returncode, 0)
+            self.assertTrue(wait_for(lambda: "wake failed:" in command("status").stdout))
+            with closing(sqlite3.connect(room / "events.sqlite3")) as db:
+                emitted = db.execute("""SELECT d.emitted FROM deliveries d JOIN events e ON d.event=e.id
+                    WHERE d.recipient=? AND e.text=?""", ("codex-" + self.sid, "keep this unread on wake failure")).fetchone()
+            self.assertEqual(emitted, (None,))
+            self.assertEqual(queued(), 2)
+            self.assertIn("keep this unread on wake failure", command("poll").stdout)
+        finally:
+            if bridge:
+                bridge.terminate()
+                bridge.wait(10)
+            log.close()
 
     def test_configured_compaction_and_profile(self):
         config = self.home / ".codex/config.toml"
