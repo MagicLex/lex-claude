@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Native cmux inbox and legacy room queue hooks. --native-wait runs as an
+# asyncRewake hook on SessionStart/Stop; cmux exits 2 with the incoming message.
 # PostToolUse, Stop and UserPromptSubmit hook: hand a lane the room messages
 # that room.sh queued while its turn ran (room.sh queues only for a busy lane,
 # because a paste into a running tool call can cancel it).
@@ -35,7 +37,7 @@ STALE_S=60
 
 in=$(cat)
 IFS=$'\t' read -r event orig agent transcript < <(printf '%s' "$in" | jq -r '[.hook_event_name // "-", .session_id // "-", .agent_id // "-", .transcript_path // "-"] | @tsv' 2>/dev/null) || exit 0
-case "$event" in PostToolUse|Stop|UserPromptSubmit) ;; *) exit 0 ;; esac
+case "$event" in SessionStart|PostToolUse|Stop|UserPromptSubmit) ;; *) exit 0 ;; esac
 [ "$agent" = "-" ] || exit 0
 [ "$orig" != "-" ] || exit 0
 sid=$(sid_key "$orig")
@@ -59,12 +61,20 @@ if r=$(ci_file "$RETIRED_DIR" "$orig" .json) && jq -e '.ready == true' "$r" >/de
 interactive=""
 for f in "$HOME"/.claude/sessions/*.json "$HOME"/.claude-*/sessions/*.json; do
   [ -f "$f" ] || continue
-  jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_downcase) == $s) | .kind // ""' "$f" 2>/dev/null | grep -qx interactive && { interactive=1; break; }
+  jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_downcase) == $s) | .kind // ""' "$f" 2>/dev/null | grep -qx interactive && { interactive=1; native_pid=$(jq -r '.pid' "$f"); break; }
 done
 [ -n "$interactive" ] || exit 0
 
 mkdir -p "$INBOX/$sid" 2>/dev/null || exit 0
 touch "$INBOX/$sid/.armed" 2>/dev/null
+
+if [ "${1:-}" = --native-wait ]; then
+  [ -n "${CMUX_SURFACE_ID:-}" ] && [ "${CMUX_CLAUDE_HEADLESS:-}" != 1 ] && [ "${CMUX_CLAUDE_HOOKS_DISABLED:-}" != 1 ] || exit 0
+  command -v cmux >/dev/null 2>&1 || exit 0
+  export CMUX_CLAUDE_PID="$native_pid"
+  exec cmux hooks claude inbox-wait <<< "$in"
+fi
+[ "$event" != SessionStart ] || exit 0
 
 # The session ids this lane holds the inbox of: its own, then each predecessor.
 chain="$sid"; p="$sid"; n=0
@@ -164,6 +174,16 @@ if [ "$event" = Stop ]; then
 fi
 
 for s in $chain; do drain "$s"; done
+
+if [ -n "${CMUX_SURFACE_ID:-}" ] && [ "${CMUX_CLAUDE_HEADLESS:-}" != 1 ] && [ "${CMUX_CLAUDE_HOOKS_DISABLED:-}" != 1 ] && command -v cmux >/dev/null 2>&1; then
+  native=$(cmux hooks claude inbox-drain <<< "$in" 2>/dev/null) || native=""
+  if printf '%s' "$native" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    native=$(printf '%s' "$native" | jq -r '.hookSpecificOutput.additionalContext // empty')
+    [ -z "$native" ] || text="${text:+$text
+
+}$native"
+  fi
+fi
 
 # New lines of the lanes' room (room-irc.py), at most once a minute.
 seen="$STATE_ROOT/irc/seen/$sid"

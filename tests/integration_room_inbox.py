@@ -109,6 +109,7 @@ def narrow(text, width=40):
 SCREEN_SCRIPT = """
 import os, shutil, subprocess, sys, time
 scr, sink = sys.argv[1:3]
+open(sink + ".surface-id", "w").write(os.environ["CMUX_SURFACE_ID"])
 os.system("stty -echo")
 subprocess.Popen(["cat"], stdin=open("/dev/tty"), stdout=open(sink, "ab"))
 last = None
@@ -202,13 +203,15 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name).resolve()
         self.room = self.home / "room"
+        self.room.mkdir()
+        (self.room / ".legacy").touch()
         self.inbox = self.room / "inbox"
         self.state = self.home / ".claude/lex-claude/state"
         for account in (".claude", ".claude-alt"):
             (self.home / account / "sessions").mkdir(parents=True)
             (self.home / account / "projects/-p").mkdir(parents=True)
         self.env = {**os.environ, "HOME": str(self.home), "LEX_CLAUDE_ROOM_DIR": str(self.room)}
-        for key in ("LEX_CLAUDE_DISABLE", "LEX_CLAUDE_LINEAGE_DIR", "ROOM_STALL_S"):
+        for key in ("LEX_CLAUDE_DISABLE", "LEX_CLAUDE_LINEAGE_DIR", "ROOM_STALL_S", "CMUX_SURFACE_ID", "CMUX_CLAUDE_HEADLESS", "CMUX_CLAUDE_HOOKS_DISABLED"):
             self.env.pop(key, None)
         self.sleepers = []
         self.addCleanup(self.cleanup)
@@ -920,6 +923,34 @@ class Cmux(Base):
         self.assertEqual(self.sink.text().count("left by the predecessor"), 1)
 
 
+class NativeBus(Base):
+    def test_cmux_native_delivery_preserves_draft_and_wakes_once(self):
+        (self.room / ".legacy").unlink()
+        funcs = extract(ROOM.read_text(), ["mode_for"])
+        mode = subprocess.run(["bash", "-c", 'ROOM_DIR="$LEX_CLAUDE_ROOM_DIR"\n' + funcs + '\nmode_for "' + SID + '"'],
+                              env=self.env, capture_output=True, text=True, check=True)
+        self.assertEqual(mode.stdout.strip(), "native")
+        sink = Sink(self.home)
+        self.addCleanup(sink.close)
+        self.session(SID, status="idle")
+        env = {**self.env, "CMUX_SURFACE_ID": Path(str(sink.file) + ".surface-id").read_text()}
+        sink.show(screen(box=GLYPH + "unfinished draft"))
+        message = "[room] native transport integration probe"
+        cmux("agent", "message", sink.surface, "--from", "room-test", "--", message)
+        result = subprocess.run(["bash", str(HOOK), "--native-wait"], env=env,
+            input=json.dumps({"hook_event_name": "Stop", "session_id": SID}),
+            text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(sink.text(), "")
+        self.assertIn("unfinished draft", sink.read())
+        self.assertNotIn(message, self.context(self.hook("PostToolUse", SID, env=env)))
+        next_message = "[room] busy native transport probe"
+        cmux("agent", "message", sink.surface, "--from", "room-test", "--", next_message)
+        self.assertIn(next_message, self.context(self.hook("PostToolUse", SID, env=env)))
+        self.assertEqual(self.context(self.hook("PostToolUse", SID, env=env)), "")
+
+
 class FailedPaste(Base):
     @unittest.skipUnless(cmux_up(), "not run: cmux is not running")
     def test_an_unreadable_surface_is_not_pasted_to_and_the_file_stays_queued(self):
@@ -1016,7 +1047,7 @@ class Waiter(Base):
 
 class Prune(Base):
     def test_prune_case_folds_and_leaves_the_switch_and_the_root(self):
-        self.room.mkdir(parents=True)
+        self.room.mkdir(parents=True, exist_ok=True)
         (self.room / ".noqueue").touch()
         old = self.room / "20200101-000000-1.log"
         old.write_text("")
@@ -1082,7 +1113,7 @@ wire_hook"""
         for path in (main, alt, real):
             self.assertIs(json.loads(path.read_text()).get("promptSuggestionEnabled"), False)
             for event in ("PostToolUse", "Stop", "UserPromptSubmit"):
-                self.assertEqual(self.commands(path, event), [script], f"{path} {event}")
+                self.assertEqual(self.commands(path, event), [script, script + " --native-wait"] if event == "Stop" else [script], f"{path} {event}")
         self.assertTrue(alt3.is_symlink(), "a symlinked settings file stays a symlink")
         self.assertIn("echo mine", alt.read_text(), "the account's own hooks stay")
         self.assertEqual(oct(alt.stat().st_mode & 0o777), "0o644")
@@ -1093,7 +1124,7 @@ wire_hook"""
         commands = [h["command"] for g in stop for h in g["hooks"]]
         self.assertTrue(any(c.endswith("succeed.sh check") for c in commands), "both Stop hooks are wired")
         timeouts = [h.get("timeout") for g in stop for h in g["hooks"] if "room-inbox" in h["command"]]
-        self.assertEqual(timeouts, [5])
+        self.assertEqual(timeouts, [5, 86400])
 
     def test_strip_replaces_an_old_room_inbox_entry(self):
         main = self.home / ".claude/settings.json"
@@ -1101,7 +1132,7 @@ wire_hook"""
                          for e in ("PostToolUse", "Stop", "UserPromptSubmit")}}
         main.write_text(json.dumps(old))
         self.assertEqual(self.wire().returncode, 0)
-        self.assertEqual(self.commands(main, "Stop"), [f"bash {self.home}/.claude/lex-claude/room-inbox.sh"])
+        self.assertEqual(self.commands(main, "Stop"), [f"bash {self.home}/.claude/lex-claude/room-inbox.sh", f"bash {self.home}/.claude/lex-claude/room-inbox.sh --native-wait"])
 
 
 class Doctor(Base):
@@ -1170,7 +1201,7 @@ class Fixes(Base):
         self.assertEqual(self.queue(SID, "surface:99999999", "[room f] never lands", env=env).returncode, 0)
         self.assertTrue(wait_for(lambda: "gave up, prompt busy at the bound, left 1 queued" in self.log(), 60), self.log())
         d = self.inbox_dir(SID)
-        self.assertFalse((d / ".waiter").exists())
+        self.assertTrue(wait_for(lambda: not (d / ".waiter").exists()), self.log())
         self.assertEqual(len(list(d.glob("*.msg"))), 1)
         self.assertEqual(self.log().count("prompt busy ("), 1, "one line per episode, not one per tick")
 

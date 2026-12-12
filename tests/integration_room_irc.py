@@ -285,7 +285,8 @@ class Room(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: name in self.ask(reader, "cmd", "board")["info"]))
                 result = self.lc("hook", self.sids[reader], "--force")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(name, result.stdout, result.stderr)
+                self.assertNotIn(name, result.stdout, result.stderr)
+                self.assertIn(name, self.lc("hook", self.sids[target], "--force").stdout)
                 self.say_as(target, f"Taking: {name} reading evidence")
                 self.say_as(target, f"Assign: {name} @{successor}")
                 self.assertIn("unclaimed", self.ask(reader, "cmd", "board " + name)["info"])
@@ -295,6 +296,122 @@ class Room(unittest.TestCase):
                 c.sendall(b"PRIVMSG #general :please acknowledge this owner message\r\n")
                 self.assertTrue(wait_for(lambda: "please acknowledge this owner message" in self.log()))
                 self.assertIn("please acknowledge this owner message", self.lc("hook", self.sids[reader], "--force").stdout)
+
+    def test_owner_mentions_isolate_inboxes_even_with_full_feed(self):
+        target, reader = self.new_reader(), self.new_reader()
+        self.ask(reader, "cmd", "feed all")
+        self.say_as(reader, "owner-isolation previous speaker")
+        for address, expected in (("@" + target, True), ("@unknown-lane", False), ("@all", True)):
+            message = address + " owner-isolation " + uuid.uuid4().hex
+            self.assertEqual(self.lc("say", message, sender="Lex").returncode, 0)
+            got = self.lc("hook", self.sids[target], "--force").stdout
+            self.assertEqual(message in got, expected)
+            got = self.lc("hook", self.sids[reader], "--force").stdout
+            self.assertEqual(message in got, address == "@all")
+
+    def test_weechat_preserves_wrapped_text_and_input_on_reload(self):
+        probe = os.path.join(self.tmp, "client-probe.py")
+        result = os.path.join(self.tmp, "client-result.json")
+        script = r'''import json, time
+import weechat as w
+w.register("room_probe", "lc", "1", "MIT", "Room rendering integration", "", "")
+phase = 0
+original = "@Lex " + "padding αβ 中文 " * 24 + "ENDMARK"
+def check(data, remaining):
+    global phase
+    b = w.buffer_search("irc", "room.#general")
+    if not b:
+        return w.WEECHAT_RC_OK
+    try:
+        if phase == 0:
+            w.command(b, "/buffer " + w.buffer_get_string(b, "full_name"))
+            w.buffer_set(b, "input", "draft @Lex survives")
+            nick = w.buffer_get_string(b, "localvar_nick")
+            w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_" + nick + ",notify_highlight", nick + "\t" + original)
+            phase = 1
+            return w.WEECHAT_RC_OK
+        hd = w.hdata_get("line_data")
+        lines = w.hdata_pointer(w.hdata_get("buffer"), b, "own_lines")
+        line = w.hdata_pointer(w.hdata_get("lines"), lines, "last_line")
+        found = ""
+        for _ in range(30):
+            if not line: break
+            ptr = w.hdata_pointer(w.hdata_get("line"), line, "data")
+            msg = w.string_remove_color(w.hdata_string(hd, ptr, "message"), "")
+            if "ENDMARK" in msg:
+                found = msg
+                break
+            line = w.hdata_pointer(w.hdata_get("line"), line, "prev_line")
+        assert found, "wrapped message tail missing at phase " + str(phase)
+        assert " ".join(found.split()) == original, "text changed while wrapping"
+        assert "\n" in found, "message did not use explicit rows: " + repr((phase, w.buffer_get_string(b, "localvar_nick"), found[:80]))
+        assert len({w.strlen_screen(row) for row in found.split("\n")}) == 1, "background rows have unequal widths"
+        assert w.buffer_get_integer(b, "input_multiline") == 0, "paste behavior changed"
+        assert w.buffer_get_string(b, "input") == "draft @Lex survives", "input draft changed"
+        if phase == 1:
+            phase = 2
+            w.command(b, "/python reload room_at")
+            return w.WEECHAT_RC_OK
+        if phase == 2:
+            phase = 3
+            w.command(b, "/window splitv 50")
+            return w.WEECHAT_RC_OK
+        width = w.window_get_integer(w.window_search_with_buffer(b), "win_chat_width") - 1
+        assert w.strlen_screen(found.split("\n")[0]) == width, "message did not reflow after resize"
+        with open(RESULT, "w") as f: json.dump({"ok": True}, f)
+    except Exception as e:
+        with open(RESULT, "w") as f: json.dump({"error": str(e)}, f)
+    w.command("", "/quit")
+    return w.WEECHAT_RC_OK
+w.hook_timer(300, 0, 0, "check", "")
+'''
+        with open(probe, "w") as f:
+            f.write("RESULT = " + repr(result) + "\n" + script)
+        import pty, fcntl, termios, struct, select
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        client = subprocess.Popen(["weechat", "-d", os.path.join(self.tmp, "weechat"), "-a",
+            "-r", "/server add room 127.0.0.1/" + str(self.port) + " -notls -nicks=Lex -autojoin=#general",
+            "-r", "/python load " + os.path.join(ROOT, "room-client.py"),
+            "-r", "/set plugins.var.python.room_at.state " + self.state,
+            "-r", "/python load " + probe, "-r", "/connect room"],
+            stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm-256color"})
+        os.close(slave)
+        deadline = time.time() + 30
+        try:
+            while client.poll() is None and time.time() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    try: os.read(master, 65536)
+                    except OSError: break
+            self.assertEqual(client.poll(), 0)
+        finally:
+            if client.poll() is None:
+                client.kill()
+            client.wait()
+            os.close(master)
+        with open(result) as f:
+            self.assertEqual(json.load(f), {"ok": True})
+
+    def test_reactions_are_deliberate_durable_and_actor_scoped(self):
+        sender, actor, other = self.new_reader(), self.new_reader(), self.new_reader()
+        ref = self.ask(sender, "say", "@all reaction-test")['event']
+        self.lc("hook", self.sids[actor], "--force")
+        self.assertEqual(self.ask(sender, "cmd", "reactions " + ref)['info'], "No reactions.")
+        for _ in range(2):
+            self.ask(actor, "cmd", "react " + ref + " 👀")
+        self.assertEqual(self.ask(sender, "cmd", "reactions " + ref)['info'], "👀 " + actor)
+        self.ask(other, "cmd", "unreact " + ref + " 👀")
+        self.assertEqual(self.ask(sender, "cmd", "reactions " + ref)['info'], "👀 " + actor)
+        self.assertFalse(self.raw_ask(actor, "cmd", "react e1 ✅")['ok'])
+        self.assertFalse(self.raw_ask(actor, "cmd", "react " + ref + " nope")['ok'])
+        self.ask(other, "cmd", "react " + ref + " ✅")
+        self.ask(actor, "cmd", "unreact " + ref + " 👀")
+        self.assertEqual(self.ask(sender, "cmd", "reactions " + ref)['info'], "✅ " + other)
+        self.assertEqual(self.lc("hook", self.sids[actor], "--force").stdout, "")
+        import sqlite3
+        with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
+            rows = db.execute("SELECT actor,nick,emoji FROM reactions WHERE event=?", (int(ref[1:], 16),)).fetchall()
+        self.assertEqual(rows, [(self.sids[other], other, "✅")])
 
     def test_h_concurrent_hooks_and_claim_state_read(self):
         reader, requester = self.new_reader(), self.new_reader()

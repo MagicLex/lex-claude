@@ -302,12 +302,13 @@ wire_hook_file() {
     .hooks.SessionStart //= [] |
     .hooks.SessionStart = [
       .hooks.SessionStart[]
-      | select(all(.hooks[]?; (.command // "") | (test("JeanJean") or test("lex-claude/hook") or test("lex-claude/watch") or test("lex-claude/cmux-name")) | not))
+      | select(all(.hooks[]?; (.command // "") | (test("JeanJean") or test("lex-claude/hook") or test("lex-claude/watch") or test("lex-claude/cmux-name") or test("lex-claude/room-inbox")) | not))
     ] |
     .hooks.SessionStart += [
       {"hooks":[{"type":"command","command":$cmd}]},
       {"hooks":[{"type":"command","command":$wcmd}]},
-      {"hooks":[{"type":"command","command":$ncmd}]}
+      {"hooks":[{"type":"command","command":$ncmd}]},
+      {"hooks":[{"type":"command","command":($ricmd + " --native-wait"),"async":true,"asyncRewake":true,"timeout":86400}]}
     ] |
     .hooks.FileChanged //= [] |
     .hooks.FileChanged = [
@@ -357,7 +358,8 @@ wire_hook_file() {
     ] |
     .hooks.Stop += [
       {"hooks":[{"type":"command","command":($sucmd + " check")}]},
-      {"hooks":[{"type":"command","command":$ricmd,"timeout":5}]}
+      {"hooks":[{"type":"command","command":$ricmd,"timeout":5}]},
+      {"hooks":[{"type":"command","command":($ricmd + " --native-wait"),"async":true,"asyncRewake":true,"timeout":86400}]}
     ] |
     .hooks.SessionEnd //= [] |
     .hooks.SessionEnd = [

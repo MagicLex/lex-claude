@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 
 PAGE_SIZE = 1000
 
@@ -48,6 +49,10 @@ class Events:
             CREATE INDEX IF NOT EXISTS events_topic ON events(topic, id);
             CREATE INDEX IF NOT EXISTS events_sender_topic ON events(sender, topic, verb, id);
             CREATE INDEX IF NOT EXISTS events_thread ON events(thread, id);
+            CREATE TABLE IF NOT EXISTS reactions (
+                event INTEGER NOT NULL REFERENCES events(id), actor TEXT NOT NULL,
+                nick TEXT NOT NULL, emoji TEXT NOT NULL, updated INTEGER NOT NULL,
+                PRIMARY KEY(event, actor, emoji));
             CREATE TABLE IF NOT EXISTS deliveries (
                 event INTEGER NOT NULL REFERENCES events(id), recipient TEXT NOT NULL,
                 emitted INTEGER, superseded INTEGER, PRIMARY KEY(event, recipient));
@@ -141,6 +146,27 @@ class Events:
         if row is None:
             raise ValueError(f"event {ref} not found")
         return dict(row)
+
+    def react(self, ref, actor, nick, emoji, remove=False):
+        row = self.get(ref)
+        if not emoji or len(emoji) > 16 or any(
+                ch != "\u200d" and unicodedata.category(ch)[0] not in "SM" for ch in emoji):
+            raise ValueError("a reaction must be a short emoji or symbol, without text or whitespace")
+        with self.db:
+            if remove:
+                self.db.execute("DELETE FROM reactions WHERE event=? AND actor=? AND emoji=?", (row["id"], actor, emoji))
+            else:
+                self.db.execute("""INSERT INTO reactions VALUES (?,?,?,?,?)
+                    ON CONFLICT(event,actor,emoji) DO UPDATE SET nick=excluded.nick, updated=excluded.updated""",
+                                (row["id"], actor, nick, emoji, time.time_ns()))
+        return self.reactions(ref)
+
+    def reactions(self, ref):
+        row = self.get(ref)
+        groups = {}
+        for r in self.db.execute("SELECT emoji,nick FROM reactions WHERE event=? ORDER BY emoji,nick", (row["id"],)):
+            groups.setdefault(r["emoji"], []).append(r["nick"])
+        return "\n".join(emoji + " " + ", ".join(names) for emoji, names in groups.items()) or "No reactions."
 
     def rows(self, after=0):
         return [dict(r) for r in self.db.execute("SELECT * FROM events WHERE id>? ORDER BY id LIMIT ?", (after, PAGE_SIZE))]

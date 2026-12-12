@@ -17,13 +17,11 @@
 #   room.sh __queue SESSION_ID SURFACE   queue stdin for a lane and start its waiter (the tests use it)
 #   room.sh __start SESSION_ID       start the lane's waiter (the Stop hook calls it)
 #
-# A ring pastes MESSAGE, under a header naming it a room message, into the cmux
-# surface of each named live session whose cwd is in this repo or one of its
-# worktrees, except the caller's own and, from a Claude lane, the Claude
-# sessions on its own account (those take SendMessage). Not cmux agent message: in cmux 0.65.1 it
-# stays queued for a Claude lane that cmux does not see as idle, with no error. A Claude session is named by its session
-# name, a Codex session by its cmux workspace title. It prints "sent to NAME. N failed.";
-# a lane answers in the room with lc say.
+# Claude rings use the native cmux inbox and asyncRewake hooks. They never type
+# into the prompt. Codex terminal rings use a paste. The legacy file queue and
+# guarded paste are available with ROOM_DIR/.legacy; old queued files still drain.
+# Sessions are addressed by their lane name, or a Codex workspace title. A Claude
+# sender skips sessions on its own account, which use SendMessage.
 #
 # Files per old room ID in ROOM_DIR, kept until the prune, lines "time<TAB>name<TAB>text":
 #   ID.log  lane replies only
@@ -280,11 +278,11 @@ paste_to() {
   return 1
 }
 
-# "queue" for a Claude lane whose turn is running and whose hook is armed (it has
-# run room-inbox.sh, so something will deliver the file), else "paste".
+# Claude uses the native inbox. Legacy mode keeps the guarded queue/paste path.
 mode_for() {
   [ -f "$ROOM_DIR/.noqueue" ] && { echo paste; return; }
   [ -n "$1" ] || { echo paste; return; }
+  [ -f "$ROOM_DIR/.legacy" ] || { echo native; return; }
   local status; status=$(session_of "$1" | cut -f3)
   if [ "$status" = busy ] && [ -f "$(inbox_of "$1")/.armed" ]; then echo queue; else echo paste; fi
 }
@@ -486,7 +484,14 @@ cmd_say() {
     mode=$(mode_for "$sid"); why=busy
     # A lane whose box holds text, a dialog or a menu is queued, not pasted into.
     if [ "$mode" = paste ] && [ -n "$sid" ] && [ ! -f "$ROOM_DIR/.noqueue" ] && ! prompt_free "$surface"; then mode=queue; why="prompt busy"; fi
-    if [ "$mode" = queue ] && queue_msg "$sid" "$surface" "$payload"; then
+    if [ "$mode" = native ]; then
+      if err=$(cmux agent message "$surface" --from "$from" -- "$payload" 2>&1); then
+        echo "queued for $name (native bus): awaiting agent receipt."
+        sent_names+="$name"$'\n'; sids+="$name"$'\t'"$sid"$'\n'; sent=$((sent+1))
+      else
+        echo "FAIL $name ($surface): $err"; failed=$((failed+1)); failed_names+="$name"$'\n'
+      fi
+    elif [ "$mode" = queue ] && queue_msg "$sid" "$surface" "$payload"; then
       echo "queued for $name ($why): not delivered yet; the lane's next tool call, turn end or prompt delivers it. For an idle lane, ring it by SendMessage."
       sent_names+="$name"$'\n'; sids+="$name"$'\t'"$sid"$'\n'; sent=$((sent+1))
     elif paste_to "$surface" "$sid" "$payload"; then

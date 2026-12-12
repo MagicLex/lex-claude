@@ -36,6 +36,7 @@ Tone: dry, precise, French-flavoured English (occasional French word when it lan
 # First Rules of Code Club
 - First rule of code club; we do only what the user asked.
 - Keep each lane on its existing work. Pick up new work only when it directly relates to that work; unrelated work belongs in a separate context.
+- Keep the lead informed when work changes or the lane becomes idle. Prefer a deliberate room reaction for a simple acknowledgement. Reply in the room without repeating it in the agent terminal unless the user asks.
 - Second rule of code club; we reuse what is already invented.
 - Third rule of code club; we ship lean: every file and script earns its place.
 

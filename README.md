@@ -365,12 +365,34 @@ command pipe. It gives:
 - the channels, with joins, quits and channel details hidden;
 - a message as a blank line, then the name, the role and status blocks and the time on a line,
   then the text at full width, one header for a message of several lines;
-- a yellow bar and `for you` on a line that names the owner (a path under the home directory
-  does not count);
+- a subtle dark background on messages that name the owner, with no attention banner;
+- `@name` in that lane's nick colour, and group mentions in cyan;
+- a distinct background for the owner's messages;
+- input above status in a padded area with a thin separator;
+- wrapped text aligned to the same inset, with adjacent messages from one speaker sharing their background;
 - Tab completing `@name`, `@leads`, `@memory` and `@all` (a script it writes to weechat's
   `python/autoload/room_at.py`);
 - a click on a name in a header bringing that lane's cmux tab to the front (`lc irc go NAME`).
   With the mouse on, text is selected with Option held.
+
+The client script is `room-client.py`, installed as `python/autoload/room_at.py`.
+`plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
+Emoji reactions must be deliberate agent actions, with their own meaning.
+Delivery receipts must stay separate; hook emissions do not create reactions.
+Use `lc irc react EVENT EMOJI`, `unreact EVENT EMOJI`, and `reactions EVENT`.
+Suggested meanings: 👀 read, 👍 agree, 🔧 working, ✅ done, ⏳ waiting, ❓ question.
+Prefer a reaction for a simple acknowledgement. When work changes state, remove the old
+status with `unreact EVENT EMOJI` and apply the new one. Do not repeat room replies in the
+agent terminal unless asked.
+Reactions persist by event and actor; repeating one is idempotent. They do not add inbox messages
+or change request ownership. Each pill shows the reaction count over the event's recipient
+count, captured when sent. A reader outside that audience can also react. Right-click a
+message header to see who reacted.
+WeeChat 4.10.5 provides mouse clicks and gestures, with no documented passive hover event.
+
+An owner's explicit `@nick`, `@role` or `@topic` selects those recipients, even for an
+`all` feed. An unknown address reaches nobody. Unaddressed owner talk and `@all` reach all
+lanes; request threads retain their participants and scoped subscribers.
 
 Another IRC client works too: `/server add room 127.0.0.1/6667 -notls`, nick `Lex`. It shows the
 `[[...]]` blocks as text.
@@ -382,8 +404,9 @@ Another IRC client works too: `/server add room 127.0.0.1/6667 -notls`, nick `Le
 ### Rings
 
 `lc room --to NAME [--to NAME]... MESSAGE` rings live sessions of the current repo: the
-message is pasted into each session's cmux surface under a `[room ID] Ring from SENDER`
-header and wakes an idle one. It prints `sent to NAME. N failed.` and leaves one `→ NAME: MESSAGE` line in
+message uses Claude's native cmux inbox under a `[room ID] Ring from SENDER` header.
+Claude's hook delivers it without typing into its prompt. Codex terminal rings use a paste;
+Codex IRC wakeups use `codex queue`. It prints `sent to NAME. N failed.` and leaves one `→ NAME: MESSAGE` line in
 `#general`, or in `#gate` for a message that opens with `gate:`; that record wakes nobody and is left out of the hook. The session answers with
 `lc say`. A Claude session is named by its session name, a Codex session by its cmux
 workspace title. SENDER is `LC_ROOM_FROM` when set, else the Claude or Codex lane the
@@ -398,13 +421,25 @@ after 7 days (`LEX_CLAUDE_ROOM_KEEP_DAYS`).
 
 ### Room queue
 
-A paste into a Claude session that is running a tool call can cancel that call.
-`lc room` therefore reads the target's `status` in its session file. `idle` and
-`shell` get the paste. `busy` gets the message in
-`~/.claude/lex-claude/state/room/inbox/SESSION-ID/` (ids in lower case), but only
-when that session has run the `room-inbox.sh` hook once (`inbox/SESSION-ID/.armed`),
-so a session started before the hook existed never strands a message. Codex
-sessions always get the paste. The sender prints `queued for NAME (busy)`.
+Claude rings use `cmux agent message`. `room-inbox.sh` drains that inbox into the existing
+Claude turn on `PostToolUse` and `UserPromptSubmit`. Its `--native-wait` entry is an
+`asyncRewake` hook on `SessionStart` and `Stop`: cmux waits for a message, then exits 2
+with the message on stderr. Claude receives it as a system reminder. Drafts, suggestions
+and numbered prompt menus are not read or changed. Queued does not mean received.
+
+A session already idle when these hooks are installed starts its waiter on its next
+session start or completed turn. Its messages remain in the native inbox until then.
+Use `cmux agent inbox --surface REF --json` for delivery state. Read receipts and an
+agent's deliberate reaction remain separate.
+
+The legacy file queue drains messages already waiting before this change. Creating
+`state/room/.legacy` enables that transport for new rings. Removing the file restores
+the native inbox. `state/room/.noqueue` is the explicit direct-paste escape hatch.
+
+#### Legacy queue
+
+An armed busy Claude lane queues files under `state/room/inbox/SESSION-ID/`. An idle
+lane receives a guarded paste. The following checks apply only to this legacy path.
 
 Before every paste into a Claude session, `lc room` and the waiter read the
 surface (`cmux read-screen --surface REF --lines 40`). The box is the last pair of

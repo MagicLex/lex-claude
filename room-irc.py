@@ -12,6 +12,7 @@
   room-irc.py feed focused|all         select relevant messages or include all general talk
   room-irc.py request ID @TARGET TOPIC TEXT   a request with an explicit recipient and owner
   room-irc.py get EVENT | thread ID | receipts EVENT | board [TOPIC] | check TOPIC | metrics
+  room-irc.py react|unreact EVENT EMOJI | reactions EVENT   deliberate reactions, separate from delivery
   room-irc.py view #chan WORD...       a channel that shows the lines with those verbs or topics; unview, views
   room-irc.py verb Name: using|waiting|clear|none   a new verb and what it does to the speaker's status; verbs
   room-irc.py hook SESSION_ID          new lines for a lane, for room-inbox.sh's additionalContext
@@ -108,8 +109,10 @@ VERBS = {"Using:": "using", "Waiting:": "waiting", "Released:": "clear", "Taking
 VIEWS = {"#using": ["Using:", "Waiting:", "Released:"], "#work": ["Taking:", "Landed:", "Dropped:", "Stood down"], "#gate": ["Filed:"]}
 # What a lane's hook shows it with no subscription of its own: asks, and what stops two lanes doing one piece of work.
 SUBS = ["Need:", "Taking:", "Dropped:"]
+ROOM_NUDGE = ("[room] Pending IRC asks. Run lc irc poll; reply to the asks in the room. "
+              "If the inbox is empty, the hooks already delivered them; no duplicate ACK is needed.")
 HELP = ("who [topic] | sub WORD... [--once] [--ttl SECONDS] | unsub WORD... | subs | feed focused|all | "
-        "request ID @TARGET TOPIC TEXT | get EVENT | thread ID | receipts EVENT | board [TOPIC] | check TOPIC | metrics | "
+        "request ID @TARGET TOPIC TEXT | get EVENT | thread ID | receipts EVENT | react|unreact EVENT EMOJI | reactions EVENT | board [TOPIC] | check TOPIC | metrics | "
         "view #chan word... | unview #chan | views | "
         "verb Name: using|waiting|clear|none | verbs. A word is a verb (Landed:) or a topic (dev0).")
 CONF = """[Global]
@@ -382,7 +385,7 @@ def short(text, n=CONTEXT_CHARS):
 def mentions(text, nick, role="", topics=()):
     """Whether a line is addressed to a lane: by its nick, by its role (@lead, @leads, @memory) or by a
     topic it has a status on (@dev0)."""
-    if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(nick)}(?![A-Za-z0-9_-])", text):
+    if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(nick)}(?![A-Za-z0-9_-])", text, re.I):
         return True
     groups = {g.lower() for g in re.findall(r"@([A-Za-z0-9_-]+)", text)}
     return bool(groups & ({role, role + "s"} if role else set()) or groups & set(topics))
@@ -569,6 +572,10 @@ class Bridge:
             self.feeds[key] = args[0]
             return "inbox feed: " + args[0]
         names = {k: c.nick for k, c in self.clients.items()}
+        if cmd in ("react", "unreact") and len(args) == 2:
+            return self.events.react(args[0], key, self.clients[key].nick, args[1], cmd == "unreact")
+        if cmd == "reactions" and len(args) == 1:
+            return self.events.reactions(args[0])
         if cmd == "get" and len(args) == 1:
             r = self.events.get(args[0])
             return f"{event_id(r['id'])} {r['channel']} {r['nick']}: {r['text']}"
@@ -621,6 +628,8 @@ class Bridge:
 
     def audience(self, sender, chan, text, verb, topic, req):
         recipients = set()
+        owner = sender == "irc-" + OWNER or sender in self.clients and self.clients[sender].nick == OWNER
+        addresses = set(re.findall(r"(?<![\w@])@([A-Za-z0-9_-]+)", text.lower()))
         for key, c in self.clients.items():
             if key == sender:
                 continue
@@ -628,6 +637,10 @@ class Bridge:
                      if not self.leases.get(key, {}).get(w, {}).get("expires") or
                      self.leases[key][w]["expires"] > time.time()]
             topics = self.state.get(key, {})
+            if owner and addresses and "all" not in addresses and not req:
+                if mentions(" ".join("@" + a for a in addresses), c.nick, c.role, topics):
+                    recipients.add(key)
+                continue
             if req:
                 interested = key in {req["requester"], req["owner"], *json.loads(req["targets"])}
                 scoped = [w for w in words if "@" in w or not w.endswith(":")]
@@ -638,6 +651,7 @@ class Bridge:
                 interested |= not verb and (chan in c.chans and chan != "#general" or
                                              self.feeds.get(key, FEED) == "all" and chan == "#general")
             interested |= mentions(text, c.nick, c.role, topics) or "@all" in text
+            interested |= owner and not req and (not addresses or "all" in addresses)
             if interested:
                 recipients.add(key)
         return recipients
@@ -665,8 +679,6 @@ class Bridge:
         recipients = self.audience(c.key, home, text, verb, topic, req)
         if verb == "Update:" and not req:
             recipients = self.events.changed_recipients(c.key, topic, text, recipients)
-        if c.nick == OWNER:
-            recipients.update(self.clients)
         self.events.append(ts, home, c.key, c.nick, verb, req["topic"] if req else topic, text, recipients, req)
         self.join(c, home)
         for target in mirrors:
@@ -807,8 +819,6 @@ class Bridge:
             recipients = self.audience("irc-" + nick, chan, text, verb, topic, req)
             if verb == "Update:" and not req:
                 recipients = self.events.changed_recipients("irc-" + nick, topic, text, recipients)
-            if nick == OWNER:
-                recipients.update(self.clients)
             self.events.append(ts, chan, "irc-" + nick, nick, verb, req["topic"] if req else topic, text, recipients, req)
         text = record(chan, nick, text, ts=ts)
         everyone = nick == OWNER and "@all" in text
@@ -818,7 +828,7 @@ class Bridge:
             for f in glob.glob(os.path.join(STATE, "seen", "*")):
                 os.utime(f, (old, old))
             lanes = [c for c in self.clients.values() if c.cwd]
-            if not everyone and not any(mentions(text, c.nick, c.role, self.state.get(c.key, {})) for c in lanes):
+            if not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and not any(mentions(text, c.nick, c.role, self.state.get(c.key, {})) for c in lanes):
                 # It names nobody: it answers the lane that spoke before it.
                 said = [r for r in before(chan) if r[1] != OWNER]
                 for c in lanes:
@@ -842,12 +852,9 @@ class Bridge:
         if c.role == "gate":
             return
         print(f"wake {c.nick}: {chan} {nick}", flush=True)
-        said = [r for r in before(chan) if r[2] != text][-CONTEXT_LINES:]
-        earlier = "".join(f"\n{time.strftime('%H:%M', time.localtime(ts / 1e9))} {who}: {short(row)}" for ts, who, row, _ in said)
-        earlier = f"\n\nThe lines before it in {chan}:{earlier}" if earlier else ""
         env = {**os.environ, "LC_ROOM_FROM": nick, "LC_ROOM_NOLOG": "1"}
         p = await asyncio.create_subprocess_exec(
-            "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", f"{chan} {nick}: {text}{earlier}",
+            "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", ROOM_NUDGE,
             cwd=c.cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         await p.wait()
 
@@ -927,8 +934,7 @@ class Bridge:
                 env["CODEX_HOME"] = runtime["home"]
             process = await asyncio.create_subprocess_exec(
                 runtime.get("executable") or "codex", "queue", "--thread", c.key[6:], "--message",
-                "[room] Pending IRC asks. Run lc irc poll; reply to the asks in the room. "
-                "If the inbox is empty, the hooks already delivered them; no duplicate ACK is needed.",
+                ROOM_NUDGE,
                 env=env, stdin=subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             stdout, stderr = await asyncio.wait_for(process.communicate(), 15)
@@ -1231,9 +1237,9 @@ def hook_lines(args, events):
                 continue
             verb, topic = parse(text, every.get("_verbs", list(VERBS)))
             earlier = [r for r in said[:i] if r[1] != owner]
-            answers_me = (nick == owner and "@all" not in text and earlier and earlier[-1][1] == mine["nick"]
+            answers_me = (nick == owner and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and earlier and earlier[-1][1] == mine["nick"]
                           and not any(mentions(text, v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes))
-            replay = archived and not archived["thread"] and mine.get("feed", FEED) == "all" and chan in mine["chans"] and chan not in views
+            replay = archived and nick != owner and not archived["thread"] and mine.get("feed", FEED) == "all" and chan in mine["chans"] and chan not in views
             if archived and sid not in recipients.get(ts, set()) and not answers_me and not replay:
                 continue
             if archived and not answers_me:
@@ -1254,6 +1260,8 @@ def hook_lines(args, events):
                 continue
             # Talk comes with the verb lines said just before it that this lane was not shown, so it can be followed.
             for r in said[max(0, i - CONTEXT_LINES):i]:
+                if r[1] == owner and r[0] in archive and sid not in recipients.get(r[0], set()):
+                    continue
                 v, t = parse(r[2], every.get("_verbs", list(VERBS)))
                 if r[1] != mine["nick"] and v and not (v in subs or t in subs or t in topics) and not mentions(r[2], mine["nick"], mine.get("role", ""), topics):
                     extra.setdefault((ts, chan), {})[(r[0], chan)] = (r[0], chan, r[1], short(r[2]) + " [earlier line, for context]")
@@ -1283,7 +1291,7 @@ def hook_lines(args, events):
     rows += [row for key, row in sorted(context.items()) if key not in shown][:spare]
     rows.sort()
     if rows or (first and every.get("_who")):
-        head = "[room] Lines from IRC, not typed in this chat. Reply: lc say [#chan] \"<text>\". Omit your own nick. Full message: lc irc get EVENT. Requests: Taking: ID accepts; Done: ID result + evidence finishes."
+        head = "[room] Lines from IRC, not typed in this chat. Reply: lc say [#chan] \"<text>\". Omit your nick; do not repeat room replies in this chat. Prefer reactions for simple acknowledgements. Full message: lc irc get EVENT. React: lc irc react EVENT EMOJI (👀 read, 👍 agree, 🔧 working, ✅ done, ⏳ waiting, ❓ question). Requests: Taking: ID accepts; Done: ID result + evidence finishes."
         if any(r[2] == owner for r in rows):
             head += " Reply to the owner's asks in the room."
         if first and every.get("_who"):
@@ -1375,53 +1383,37 @@ CLIENT = [
     "/bar hide nicklist",
     # An empty row between the last message and the status bar.
     "/bar add spacer window bottom 1 0 spacer_blank",
-    "/bar set spacer priority 400",
-    # A line that names the owner gets a yellow bar before its header and its text, and "for you" in the header.
-    '/trigger addreplace slack line "formatted;irc.room.*;irc_privmsg" "" "/.*/${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}/prefix"',
+    "/bar set spacer priority 800",
+    "/bar add room_rule window bottom 1 0 room_divider",
+    "/bar set room_rule priority 780",
+    "/bar set input color_bg 234",
+    "/bar set spacer color_bg 234",
+    '/set weechat.bar.input.items "  [input_prompt]+(away),[input_search],[input_paste],input_text"',
+    "/bar set input priority 900",
+    "/bar add room_input_gap window bottom 1 0 spacer_blank",
+    "/bar set room_input_gap priority 950",
+    "/bar set room_input_gap color_bg 234",
+    "/bar set status priority 1000",
+    "/bar add room_bottom window bottom 1 0 spacer_blank",
+    "/bar set room_bottom priority 1100",
+    "/bar set room_bottom color_bg 234",
+    "/mute /trigger del slack",
+    "/mute /trigger del slack_hdr",
     "/set weechat.color.chat_highlight default",
     "/set weechat.color.chat_highlight_bg default",
-    '/trigger addreplace slack_hdr line "formatted;irc.room.*;irc_privmsg" "${{tg_message_nocolor}} !~ ^\u2060" '
-    # The pills "[[a|b]] " that open a line: kept apart in tg_message_nocolor as coloured blocks, cut from the message.
-    '"/^([^[]|\\[[^[]).*$//tg_message_nocolor /^\\[\\[([^]]*)\\]\\].*$/${{re:1}}/tg_message_nocolor '
-    '/\\|/${{esc:\\x20}}${{color:reset}}${{esc:\\x20}}${{color:black,cyan}}${{esc:\\x20}}/tg_message_nocolor '
-    '/^(.+)$/${{color:black,cyan}}${{esc:\\x20}}${{re:1}}${{esc:\\x20}}${{color:reset}}${{esc:\\x20}}${{esc:\\x20}}/tg_message_nocolor '
-    '/^\\[\\[[^]]*\\]\\].//message" '
-    '"/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape \\t ;/print -buffer ${{buffer_name}} -tags no_log,slack_hdr -escape '
-    '\\t${{if:${{highlight}}?${{color:yellow}}▌${{esc:\\x20}}}}${{info:nick_color,${{tg_tag_nick}}}}${{color:bold}}${{tg_tag_nick}}${{color:reset}}  '
-    '${{tg_message_nocolor}}${{color:darkgray}}${{date:%H:%M}}'
-    '${{if:${{highlight}}?${{esc:\\x20}}${{esc:\\x20}}${{color:black,yellow}}${{esc:\\x20}}for${{esc:\\x20}}you${{esc:\\x20}}}}"',
     # A click on a name in a message's header brings that lane's cmux tab to the front.
     "/set weechat.look.mouse on",
     "/mouse enable",
     "/key bindctxt mouse @chat(irc.room.*):button1 hsignal:room_go",
     '/trigger addreplace room_go hsignal room_go "${{_chat_line_tags}} =~ slack_hdr" "" "/exec -bg -nosh python3 {here}/room-irc.py go ${{_chat_word}}"',
-    # Tab completes @name, @leads and @all (the script lc irc client writes, AT_SCRIPT).
+    # The client script owns the layout, mentions, reactions and completion.
     '/set weechat.completion.default_template "%(nicks)|%(irc_channels)|%(room_at)"',
     '/set weechat.completion.nick_completer ""',
+    "/mute /script unload room_at",
     "/script load room_at.py",
     "/save",
     "/connect room",
 ]
-
-
-AT_SCRIPT = '''import weechat
-
-weechat.register("room_at", "lex-claude", "1", "MIT", "Tab completes @name in the lanes' room", "", "")
-
-
-def room_at(data, item, buffer, completion):
-    nicks = weechat.infolist_get("nicklist", buffer, "")
-    while weechat.infolist_next(nicks):
-        if weechat.infolist_string(nicks, "type") == "nick":
-            weechat.completion_list_add(completion, "@" + weechat.infolist_string(nicks, "name"), 0, weechat.WEECHAT_LIST_POS_SORT)
-    weechat.infolist_free(nicks)
-    for group in ("all", "leads", "memory"):
-        weechat.completion_list_add(completion, "@" + group, 0, weechat.WEECHAT_LIST_POS_SORT)
-    return weechat.WEECHAT_RC_OK
-
-
-weechat.hook_completion("room_at", "@names of the lanes' room", "room_at", "")
-'''
 
 
 def cmd_client():
@@ -1431,8 +1423,7 @@ def cmd_client():
         die("weechat missing: brew install weechat")
     scripts = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "weechat", "python", "autoload")
     os.makedirs(scripts, exist_ok=True)
-    with open(os.path.join(scripts, "room_at.py"), "w") as f:
-        f.write(AT_SCRIPT)
+    shutil.copyfile(os.path.join(HERE, "room-client.py"), os.path.join(scripts, "room_at.py"))
     if os.fork() == 0:
         pid = os.getppid()
         dirs = [os.path.join(os.environ["XDG_RUNTIME_DIR"], "weechat")] if os.environ.get("XDG_RUNTIME_DIR") else []
@@ -1502,7 +1493,7 @@ def main(argv):
     elif cmd == "read":
         cmd_read(args)
     elif cmd in ("who", "sub", "unsub", "subs", "view", "unview", "views", "verb", "verbs", "feed",
-                 "request", "get", "thread", "receipts", "board", "check", "metrics"):
+                 "request", "get", "thread", "receipts", "react", "unreact", "reactions", "board", "check", "metrics"):
         print(call("cmd", "", shlex.join(argv))["info"])
     elif cmd in ("join", "part") and args and chan_ok(args[0].lower()):
         print(f"{cmd} {args[0].lower()} as {call(cmd, args[0].lower())['nick']}")
