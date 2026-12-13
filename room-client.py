@@ -1,5 +1,6 @@
 """WeeChat room layout, mentions, completion and deliberate reactions."""
 
+import calendar
 from contextlib import closing
 import os
 import json
@@ -378,6 +379,57 @@ def divider(data, item, window):
     return w.color("238") + "─" * max(1, w.window_get_integer(window, "win_width"))
 
 w.bar_item_new("room_divider", "divider", "")
+
+accounts = {"rows": [], "at": "", "error": ""}
+
+
+def pct_color(row):
+    if row["blocked"] or row["percent"] >= 90:
+        return w.color("red")
+    return w.color("yellow" if row["percent"] >= 75 else "green")
+
+
+def accounts_item(data, item, window):
+    lines = [w.color("bold") + "accounts" + w.color("reset") + w.color("238") + "  " + accounts["at"]]
+    for a in accounts["rows"]:
+        live = w.color("cyan") + f" {a['live']} live" if a.get("live") else ""
+        lines += ["", w.color("bold") + a["name"] + w.color("reset") + live,
+                  w.color("244") + (a.get("email") or "") + " " + (a.get("plan") or "")]
+        if a.get("same_as"):
+            lines.append(w.color("red") + "same account as " + a["same_as"])
+        if a.get("error"):
+            lines.append(w.color("red") + a["error"])
+        for l in a.get("limits", []):
+            reset = time.strftime("%a %H:%M", time.localtime(calendar.timegm(time.strptime(l["resets_at"][:19], "%Y-%m-%dT%H:%M:%S")))) if l.get("resets_at") else ""
+            lines.append(f"{w.color('default')}{l['label']:<6}{pct_color(l)}{l['percent']:>5.1f}%{' full' if l['blocked'] else '     '}{w.color('238')} {reset}")
+    if accounts["error"]:
+        lines.append(w.color("red") + accounts["error"])
+    return "\n".join(lines)
+
+
+def accounts_done(data, command, rc, out, err):
+    accounts.setdefault("buf", "")
+    accounts["buf"] += out or ""
+    if int(rc) >= 0:
+        try:
+            accounts["rows"] = json.loads(accounts["buf"])
+            accounts["error"] = ""
+            accounts["at"] = time.strftime("%H:%M")
+        except ValueError:
+            accounts["error"] = "accounts.py: " + (err or "no output").strip()[:200]
+        accounts["buf"] = ""
+        w.bar_item_update("room_accounts")
+    return w.WEECHAT_RC_OK
+
+
+def accounts_refresh(data, remaining):
+    w.hook_process("python3 " + os.path.expanduser("~/.claude/lex-claude/accounts.py"), 30000, "accounts_done", "")
+    return w.WEECHAT_RC_OK
+
+
+w.bar_item_new("room_accounts", "accounts_item", "")
+w.hook_timer(300000, 0, 0, "accounts_refresh", "")
+w.hook_timer(1, 0, 1, "accounts_refresh", "")
 
 def reaction_click(data, signal, focus):
     line = focus.get("_chat_line", "")

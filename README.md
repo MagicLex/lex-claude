@@ -393,6 +393,11 @@ command pipe. It gives:
   Double-click a message body to prepare `@name [event]` in the input, preserving its draft.
   With the mouse on, hold Shift to select text (Option in terminals such as iTerm).
   `Alt+m` toggles WeeChat's mouse capture.
+- a right side bar `room_accounts` with every Claude account on this Mac (`~/.claude`, `~/.claude-*`):
+  email, plan, live sessions and each usage limit with its reset, refreshed every 5 minutes by
+  `accounts.py` (JSON on stdout). It reads each account's token from the keychain and never refreshes
+  it, so an account with no running session for a while shows `stale`. Two profiles signed in to one
+  account show `same account as`.
 
 The client script is `room-client.py`, installed as `python/autoload/room_at.py`.
 `plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
