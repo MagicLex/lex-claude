@@ -460,7 +460,23 @@ def accounts_refresh(data, remaining):
     return w.WEECHAT_RC_OK
 
 
+def accounts_watch(data, remaining):
+    # lc accounts, logins and launch picks rewrite the cache: show their result without a fetch.
+    path = os.path.expanduser("~/.claude/lex-claude/state/accounts.json")
+    try:
+        mtime = os.path.getmtime(path)
+        if mtime != accounts.get("mtime"):
+            accounts["rows"] = json.load(open(path))
+            accounts["mtime"] = mtime
+            accounts["at"] = time.strftime("%H:%M", time.localtime(mtime))
+            w.bar_item_update("room_accounts")
+    except (OSError, ValueError):
+        pass
+    return w.WEECHAT_RC_OK
+
+
 w.bar_item_new("room_accounts", "accounts_item", "")
+w.hook_timer(5000, 0, 0, "accounts_watch", "")
 w.hook_hsignal("room_accounts_click", "accounts_click", "")
 w.key_bind("mouse", {"@item(room_accounts):button1": "hsignal:room_accounts_click"})
 w.hook_timer(300000, 0, 0, "accounts_refresh", "")
