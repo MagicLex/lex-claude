@@ -101,6 +101,11 @@ limit scoped to that model, skipping full (99.5% and up), unsigned and duplicate
 cached 5 minutes in `state/accounts.json`. `CLAUDE_CONFIG_DIR=...`, `claude-<name>` shell functions,
 `lc lane --account NAME` and `LEX_CLAUDE_POOL=0` keep a fixed account.
 
+A turn that ends on `rate_limit`, `billing_error` or `unknown` runs the `StopFailure` hook
+`accounts.py on-limit`. It reads live usage; when the session's account is full for its model,
+`lc move` resumes the session on the account with the most room. A 429 on an account with room left
+moves nothing. Each decision is a line in `state/accounts-moves.log`.
+
 When one account hits its usage limit, `lc move --to <account>` moves every
 live session of every other account, or the ids given, into the target
 account. `main` is `~/.claude`, any other name is `~/.claude-<name>`
