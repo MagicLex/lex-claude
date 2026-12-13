@@ -1162,7 +1162,7 @@ w.hook_timer(300, 0, 0, "check", "")
         self.assertIn(marker, hook)
         self.assertIn("react to each at once with lc irc react EVENT 👀", hook)
         self.assertNotIn("Reply to the owner's asks in the room", hook)
-        self.assertIn("The reaction is the whole answer", hook)
+        self.assertIn("For an ack or a small change to your own setup the reaction is the whole answer", hook)
         self.assertNotIn("say what you did", hook)
         # Each lane that reacts sees who else has and who has not yet.
         ref = re.search(re.escape(marker) + r".*?\[(e[0-9a-f]+)\]", hook)[1]
