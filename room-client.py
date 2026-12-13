@@ -380,7 +380,8 @@ def divider(data, item, window):
 
 w.bar_item_new("room_divider", "divider", "")
 
-accounts = {"rows": [], "at": "", "error": ""}
+accounts = {"rows": [], "at": "", "error": "", "open": True, "actions": []}
+ACCOUNTS_PY = os.path.expanduser("~/.claude/lex-claude/accounts.py")
 
 
 def pct_color(row):
@@ -390,21 +391,53 @@ def pct_color(row):
 
 
 def accounts_item(data, item, window):
-    lines = [w.color("bold") + "accounts" + w.color("reset") + w.color("238") + "  " + accounts["at"]]
+    # actions[i] is what a click on line i does: fold the bar, open the account's usage page, or log it in.
+    arrow = "▾" if accounts["open"] else "▸"
+    lines = [w.color("bold") + arrow + " accounts" + w.color("reset") + w.color("238") + "  " + accounts["at"]]
+    actions = ["toggle"]
     for a in accounts["rows"]:
         live = w.color("cyan") + f" {a['live']} live" if a.get("live") else ""
-        lines += ["", w.color("bold") + a["name"] + w.color("reset") + live,
-                  w.color("244") + (a.get("email") or "") + " " + (a.get("plan") or "")]
-        if a.get("same_as"):
-            lines.append(w.color("red") + "same account as " + a["same_as"])
-        if a.get("error"):
-            lines.append(w.color("red") + a["error"])
+        problem = a.get("error") or (a.get("same_as") and "same account as " + a["same_as"])
+        if not accounts["open"]:
+            short = " ".join(f"{pct_color(l)}{l['percent']:.0f}%" for l in a.get("limits", []))
+            lines.append(w.color("bold") + f"{a['name']:<6}" + w.color("reset") + (w.color("red") + problem if problem else short) + live)
+            actions.append(("login" if problem else "open", a["name"]))
+            continue
+        lines += ["", w.color("bold") + a["name"] + w.color("reset") + live]
+        actions += [None, ("open", a["name"])]
+        if a.get("email"):
+            lines.append(w.color("244") + a["email"] + " " + (a.get("plan") or ""))
+            actions.append(("open", a["name"]))
+        if problem:
+            lines.append(w.color("red") + problem + w.color("238") + "  click: log in")
+            actions.append(("login", a["name"]))
         for l in a.get("limits", []):
             reset = time.strftime("%a %H:%M", time.localtime(calendar.timegm(time.strptime(l["resets_at"][:19], "%Y-%m-%dT%H:%M:%S")))) if l.get("resets_at") else ""
             lines.append(f"{w.color('default')}{l['label']:<6}{pct_color(l)}{l['percent']:>5.1f}%{' full' if l['blocked'] else '     '}{w.color('238')} {reset}")
+            actions.append(("open", a["name"]))
     if accounts["error"]:
         lines.append(w.color("red") + accounts["error"])
+        actions.append(None)
+    accounts["actions"] = actions
     return "\n".join(lines)
+
+
+def accounts_click(data, signal, focus):
+    try:
+        action = accounts["actions"][int(focus.get("_bar_item_line", "-1"))]
+    except (ValueError, IndexError):
+        return w.WEECHAT_RC_OK
+    if action == "toggle":
+        accounts["open"] = not accounts["open"]
+        w.bar_item_update("room_accounts")
+    elif action:
+        verb = "login-tab" if action[0] == "login" else "open"
+        w.hook_process(f"python3 {ACCOUNTS_PY} {verb} {action[1]}", 30000, "accounts_ran", "")
+    return w.WEECHAT_RC_OK
+
+
+def accounts_ran(data, command, rc, out, err):
+    return w.WEECHAT_RC_OK
 
 
 def accounts_done(data, command, rc, out, err):
@@ -423,11 +456,13 @@ def accounts_done(data, command, rc, out, err):
 
 
 def accounts_refresh(data, remaining):
-    w.hook_process("python3 " + os.path.expanduser("~/.claude/lex-claude/accounts.py"), 30000, "accounts_done", "")
+    w.hook_process(f"python3 {ACCOUNTS_PY} --json", 30000, "accounts_done", "")
     return w.WEECHAT_RC_OK
 
 
 w.bar_item_new("room_accounts", "accounts_item", "")
+w.hook_hsignal("room_accounts_click", "accounts_click", "")
+w.key_bind("mouse", {"@item(room_accounts):button1": "hsignal:room_accounts_click"})
 w.hook_timer(300000, 0, 0, "accounts_refresh", "")
 w.hook_timer(1, 0, 1, "accounts_refresh", "")
 

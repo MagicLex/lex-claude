@@ -12,18 +12,21 @@
 # TASK, or by "open TODO work" without one. TASK "-" reads it from stdin: a
 # task on the command line goes through the caller's shell, which runs its
 # backticks and $( ) first, so quote the heredoc. Without --account the lane runs on
-# the caller's account (CLAUDE_CONFIG_DIR).
+# the account with the most room (lc accounts).
 set -euo pipefail
 
 die() { echo "lane: $*" >&2; exit 1; }
+pool=1
 if [ "${1:-}" = --account ]; then
   case "${2:-}" in
     "") die "--account needs main, alt, alt2, ..." ;;
     # Unset, not ~/.claude: credentials are keyed on the config dir.
-    main) unset CLAUDE_CONFIG_DIR ;;
+    main) unset CLAUDE_CONFIG_DIR; pool=0 ;;
     *) CLAUDE_CONFIG_DIR="$HOME/.claude-$2"; [ -d "$CLAUDE_CONFIG_DIR" ] || die "$CLAUDE_CONFIG_DIR missing" ;;
   esac
   shift 2
+else
+  unset CLAUDE_CONFIG_DIR
 fi
 command -v cmux >/dev/null || die "cmux missing"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repo"
@@ -65,6 +68,7 @@ printf '%s %s\n' "$today" "$lname" >> "$used"
   # A cmux started from a Claude session leaks the child-session marker into its shells.
   printf 'unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION\n'
   if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then printf 'export CLAUDE_CONFIG_DIR=%q\n' "$CLAUDE_CONFIG_DIR"; else printf 'unset CLAUDE_CONFIG_DIR\n'; fi
+  printf 'export LEX_CLAUDE_POOL=%s\n' "$pool"
   printf 'cd %q && exec /bin/zsh -lic %q\n' "$root" "lc claude --name $lname \"\$(cat $(printf '%q' "$dir/$id.prompt"))\""
 } > "$dir/$id.launch"
 chmod +x "$dir/$id.launch"

@@ -92,6 +92,7 @@ Usage:
   lex-claude init claude                             Print the context the SessionStart hook loads into Claude Code.
   lex-claude usage                                   Report which commands/skills get used (and which never do). Debloat aid.
   lex-claude tokens [--session ID] [--json]            Show measured Codex context tokens and the handoff threshold.
+  lex-claude accounts [--json] | login NAME [EMAIL]           Claude accounts with their usage; sign a profile in (main, alt, ...), creating it. A fresh lc claude takes the account with the most room.
   lex-claude move --to main|alt|alt2|... [--dry-run] [ID...]    Resume live sessions on another account in their cmux surfaces.
   lex-claude move --restart [--message TEXT] [ID...]            Restart live sessions in place, each on its own account. --message: the kickoff prompt.
   lex-claude say [#CHAN] TEXT                                   A line in the lanes' room (IRC on 127.0.0.1). Inboxes select mentions, subscriptions and request threads.
@@ -1374,6 +1375,8 @@ Available subcommands (run with `lc <cmd>`):
 - `codex [--lite|--full] [prompt]`            launch Codex with lex-claude context preloaded
 - `codex --print [--lite|--full] [prompt]`    print the generated Codex prompt
 - `tokens [--session ID] [--json]`           measured Codex context usage and handoff threshold
+- `accounts [--json]`                        every Claude account on this Mac, its plan, live sessions and usage limits; a fresh `lc claude` with no CLAUDE_CONFIG_DIR takes the one with the most room
+- `accounts login NAME [EMAIL]`               sign profile NAME (main, alt, alt2, ...) in, creating `~/.claude-NAME`; warns when it is the same account as another
 - `move --to main|alt|alt2|... [--dry-run] [ID...]`  resume live sessions on another account (usage limit hit)
 - `move --restart [--message TEXT] [ID...]`   restart live sessions in place on their own account, so they load changed hooks and env (team mode switched on)
 - `say [#CHAN] TEXT`                          a line in the lanes' room: `#general` (default), `#gate`, `#lead-NAME`; focused inboxes select relevant lines; `lc claim` posts its `Using:` and `Released:` lines there itself
@@ -1666,6 +1669,25 @@ cmd_claude() {
     esac
   done
 
+  # A fresh seat with no account named (CLAUDE_CONFIG_DIR unset) takes the account with the most
+  # room for its model. claude-altN and lc lane --account name one. LEX_CLAUDE_POOL=0 keeps main.
+  if [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ "${LEX_CLAUDE_POOL:-1}" != 0 ]; then
+    local pm="" pprev="" acct
+    for a in "$@"; do
+      [ "$pprev" = --model ] && pm="$a"
+      case "$a" in --model=*) pm="${a#--model=}" ;; esac
+      pprev="$a"
+    done
+    [ -n "$pm" ] || { [ -f "$MODEL_FILE" ] && pm=$(cat "$MODEL_FILE"); }
+    [ -n "$pm" ] || pm=$(jq -r '.model // empty' "$HOME/.claude/settings.json" 2>/dev/null)
+    if acct=$(python3 "$INSTALL_DIR/accounts.py" pick "$pm" 2>/dev/null); then
+      [ "$acct" = main ] || export CLAUDE_CONFIG_DIR="$HOME/.claude-$acct"
+      echo "lc: account $acct, the most room for ${pm:-the default model} (lc accounts)" >&2
+    else
+      echo "lc: every account is at its limit for ${pm:-the default model}: staying on main (lc accounts)" >&2
+    fi
+  fi
+
   local master="$SELF_DIR/master.sh"; [ -x "$master" ] || master="$INSTALL_DIR/master.sh"
   if [ "${LEX_CLAUDE_DISABLE:-}" = "1" ] || [ "${LEX_CLAUDE_COLDSTART_DISABLE:-}" = "1" ] \
      || ! command -v jq >/dev/null 2>&1 || [ ! -x "$master" ]; then
@@ -1777,6 +1799,11 @@ case "${1:-}" in
     codex_helper="$SELF_DIR/codex.py"
     [ -f "$codex_helper" ] || codex_helper="$INSTALL_DIR/codex.py"
     exec python3 "$codex_helper" tokens "$@"
+    ;;
+  accounts)
+    shift
+    accounts_py="$SELF_DIR/accounts.py"; [ -f "$accounts_py" ] || accounts_py="$INSTALL_DIR/accounts.py"
+    exec python3 "$accounts_py" "$@"
     ;;
   move)
     shift

@@ -74,47 +74,32 @@ lc tokens --session <id> --json
 
 ### Additional Claude accounts
 
-Create a separate configuration directory and share the reusable settings:
+Each account is a config dir: `main` is `~/.claude` (account in `~/.claude.json`), any other name is
+`~/.claude-<name>`. Sign one in, creating its dir with the shared CLAUDE.md, skills, rules, agents,
+commands, hooks and statusline linked and `settings.json` copied:
 
 ```bash
-mkdir -m 700 "$HOME/.claude-alt"
-for name in CLAUDE.md settings.json skills rules agents commands hooks statusline-command.sh; do
-  [ ! -e "$HOME/.claude/$name" ] || ln -s "$HOME/.claude/$name" "$HOME/.claude-alt/$name"
-done
+lc accounts login alt4 lex@hopsworks.ai
 ```
 
-Add this function to `~/.zshrc` or `~/.bashrc`:
+For a second organization on the same email (a Team seat beside a personal plan), pick that
+organization on the login page. The command warns when the profile landed on an account another
+profile already holds. Credentials, `.claude.json` and session history stay per dir; do not copy them.
+Plugins need separate setup; MCP servers are checked and fixed by `lc mcp` (below).
 
-```bash
-claude-alt() { CLAUDE_CONFIG_DIR="$HOME/.claude-alt" command lex-claude claude "$@"; }
+`lc accounts` prints every account with its plan, live sessions and usage limits:
+
+```
+main   lex@logicalclocks.com              Ultra    9 live  week 63% Wed 03:00  Fable 100% FULL Wed 03:00
+alt2   adminaccounts@hopsworks.ai         Ultra    0 live  week 100% FULL Wed 11:00  Fable 45% Wed 11:00
+alt4   -                                           0 live  no login
 ```
 
-Open a new terminal, run `claude-alt`, and sign in with the second account.
-`claude` and `claude-alt` can run concurrently. Credentials and session history
-stay separate. Settings, identity, skills, and hooks are shared. Settings edits
-in either account apply to both. Plugins need separate setup; MCP servers are
-checked and fixed by `lc mcp` (below). Do not copy `.claude.json` or credential
-files between accounts.
-
-For a third account, create `~/.claude-alt2` with the same shared settings:
-
-```bash
-mkdir -m 700 "$HOME/.claude-alt2"
-for name in CLAUDE.md settings.json skills rules agents commands hooks statusline-command.sh; do
-  [ ! -e "$HOME/.claude/$name" ] || ln -s "$HOME/.claude/$name" "$HOME/.claude-alt2/$name"
-done
-```
-
-Add this function to the same shell configuration file:
-
-```bash
-claude-alt2() { CLAUDE_CONFIG_DIR="$HOME/.claude-alt2" command lex-claude claude "$@"; }
-```
-
-Open a new terminal, run `claude-alt2`, and sign in with the third account.
-
-For a fourth account, repeat the commands above with `claude-alt3` in place of
-`claude-alt2`. Open a new terminal, run `claude-alt3`, and sign in with that account.
+A fresh `lc claude` with no `CLAUDE_CONFIG_DIR` set, and `lc lane` without `--account`, start on
+the account with the most room for the session's model: the lowest of its unscoped limits and the
+limit scoped to that model, skipping full (99.5% and up), unsigned and duplicate accounts. Usage is
+cached 5 minutes in `state/accounts.json`. `CLAUDE_CONFIG_DIR=...`, `claude-<name>` shell functions,
+`lc lane --account NAME` and `LEX_CLAUDE_POOL=0` keep a fixed account.
 
 When one account hits its usage limit, `lc move --to <account>` moves every
 live session of every other account, or the ids given, into the target
@@ -395,9 +380,11 @@ command pipe. It gives:
   `Alt+m` toggles WeeChat's mouse capture.
 - a right side bar `room_accounts` with every Claude account on this Mac (`~/.claude`, `~/.claude-*`):
   email, plan, live sessions and each usage limit with its reset, refreshed every 5 minutes by
-  `accounts.py` (JSON on stdout). It reads each account's token from the keychain and never refreshes
+  `accounts.py --json`. It reads each account's token from the keychain and never refreshes
   it, so an account with no running session for a while shows `stale`. Two profiles signed in to one
-  account show `same account as`.
+  account show `same account as`. A click on the title folds it to one line per account; on an
+  account, opens claude.ai usage in the Chrome profile signed in to its email; on `no login`,
+  `stale` or `same account as`, opens `lc accounts login NAME` in a new cmux workspace.
 
 The client script is `room-client.py`, installed as `python/autoload/room_at.py`.
 `plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
