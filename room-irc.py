@@ -1446,7 +1446,8 @@ def hook_lines(args, events):
         head = "[room] Lines from IRC, not typed in this chat. Reply: lc say [#chan] \"<text>\". Omit your nick; do not repeat room replies in this chat. Prefer reactions for simple acknowledgements. Full message: lc irc get EVENT. React: lc irc react EVENT EMOJI (👀 read, 👍 agree, 🔧 working, ✅ done, ⏳ waiting, ❓ question). Requests: Taking: ID accepts; Done: ID result + evidence finishes."
         if any(r[2] == owner for r in rows):
             head += (f" Lines from {owner} are the owner's: react to each at once with lc irc react EVENT 👀, do what it asks of you,"
-                     " then react ✅ and say what you did in this chat. The react reply lists who else reacted and who has not yet. Answer in the room only what the owner asked the room.")
+                     " then react ✅. The reaction is the whole answer: the turn ends with no text (TEAM.md, Talking)."
+                     " The react reply lists who else reacted and who has not yet. Answer in the room only what the owner asked the room.")
         if first and every.get("_who"):
             head += "\nIn use now (lc irc who):\n" + every["_who"]
         more = f"\n({pending} unread lines remain for the next room read)" if pending else ""
