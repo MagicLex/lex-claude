@@ -1147,6 +1147,45 @@ w.hook_timer(300, 0, 0, "check", "")
         self.assertTrue(wait_for(lambda: len(wakes()) >= len(expected), 10), self.bridge_out()[start:])
         self.assertCountEqual(wakes(), expected)
 
+    def test_owner_line_rings_every_live_claude_in_any_channel_and_asks_for_a_reaction(self):
+        expected = [v["nick"] for k, v in self.nicks().items() if k in self.sids.values()]
+        for chan in ("#general", "#lex"):
+            start = len(self.bridge_out())
+            marker = "everyone please rename " + uuid.uuid4().hex[:8]
+            self.assertEqual(self.lc("say", chan, marker, sender="Lex").returncode, 0)
+            def wakes():
+                return re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
+            self.assertTrue(wait_for(lambda: len(wakes()) >= len(expected), 10), self.bridge_out()[start:])
+            time.sleep(1)
+            self.assertCountEqual(wakes(), expected, chan)
+        hook = self.lc("hook", self.sids[f"t{TAG}-idle"], "--force").stdout
+        self.assertIn(marker, hook)
+        self.assertIn("react to each at once with lc irc react EVENT 👀", hook)
+        self.assertNotIn("Reply to the owner's asks in the room", hook)
+        # Each lane that reacts sees who else has and who has not yet.
+        ref = re.search(re.escape(marker) + r".*?\[(e[0-9a-f]+)\]", hook)[1]
+        first, second = f"t{TAG}-idle", self.names[1]
+        roll = self.ask(first, "cmd", "react " + ref + " 👀")["info"]
+        self.assertIn("👀 " + first, roll)
+        self.assertIn("Not yet: ", roll)
+        self.assertIn(second, roll.split("Not yet: ")[1])
+        self.assertNotIn(first, roll.split("Not yet: ")[1])
+        roll = self.ask(second, "cmd", "react " + ref + " ✅")["info"]
+        self.assertIn("👀 " + first, roll)
+        self.assertNotIn(second, roll.split("Not yet: ")[1])
+        # A line from a lane is not an owner line: no ring and no owner instruction.
+        start = len(self.bridge_out())
+        self.say_as(self.names[1], "plain lane talk " + uuid.uuid4().hex[:8])
+        time.sleep(2)
+        self.assertEqual(re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:]), [])
+        # An owner line that names one lane still rings that lane only.
+        target = self.names[3]
+        start = len(self.bridge_out())
+        self.assertEqual(self.lc("say", f"@{target} only you " + uuid.uuid4().hex[:8], sender="Lex").returncode, 0)
+        self.assertTrue(wait_for(lambda: f"wake {target}:" in self.bridge_out()[start:], 10))
+        time.sleep(1)
+        self.assertEqual(re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:]), [target])
+
     def test_dead_claude_leaves_promptly_but_missing_metadata_has_grace(self):
         name = self.new_reader()
         sid = self.sids[name]

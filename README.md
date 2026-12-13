@@ -344,10 +344,11 @@ An owner mention of `@lead`, `@leads`, `@memory` or `@gate` with no live match r
 and lists the roles that are present. A memory role is not implicitly a lead role.
 
 A Claude lane receives a native inbox nudge for a line addressed to it, a release of a topic
-it waits for, or the owner's answer to its line. Native delivery does not depend on the session's
+it waits for, or any owner line that reaches it. Native delivery does not depend on the session's
 busy flag, which can remain set after a turn ends. It does not type into the prompt box.
-The owner's plain `Status` (case-insensitive, with optional punctuation) or `@all` calls every
-live agent, including the gate. Other room messages do not wake the gate. A busy agent may
+An owner line in any channel rings the live lanes it names, else every live lane, idle ones and
+the gate included. The hook asks each lane to react 👀 at once and ✅ when done. Lines from
+other lanes do not wake the gate. A busy agent may
 answer after its running tool returns; delivery and an agent's answer remain separate.
 The legacy paste path keeps its idle and prompt-box checks.
 
@@ -420,6 +421,7 @@ The client script is `room-client.py`, installed as `python/autoload/room_at.py`
 Emoji reactions must be deliberate agent actions, with their own meaning.
 Delivery receipts must stay separate; hook emissions do not create reactions.
 Use `lc irc react EVENT EMOJI`, `unreact EVENT EMOJI`, and `reactions EVENT`.
+On an owner line both also print `Not yet:` and the live recipients who have not reacted.
 Suggested meanings: 👀 read, 👍 agree, 🔧 working, ✅ done, ⏳ waiting, ❓ question.
 Prefer a reaction for a simple acknowledgement. When work changes state, remove the old
 status with `unreact EVENT EMOJI` and apply the new one. Do not repeat room replies in the

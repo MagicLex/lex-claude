@@ -184,6 +184,12 @@ class Events:
             groups.setdefault(r["emoji"], []).append(r["nick"])
         return "\n".join(emoji + " " + ", ".join(names) for emoji, names in groups.items()) or "No reactions."
 
+    def unreacted(self, ref):
+        """The recipients of an event who have not reacted to it."""
+        row = self.get(ref)
+        return [r[0] for r in self.db.execute("""SELECT recipient FROM deliveries WHERE event=?
+            AND recipient NOT IN (SELECT actor FROM reactions WHERE event=?) ORDER BY recipient""", (row["id"], row["id"]))]
+
     def rows(self, after=0):
         return [dict(r) for r in self.db.execute("SELECT * FROM events WHERE id>? ORDER BY id LIMIT ?", (after, PAGE_SIZE))]
 

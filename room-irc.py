@@ -41,8 +41,9 @@ State in ~/.claude/lex-claude/state/irc:
 
 A lane's focused inbox shows mentions, subscriptions, resource talk and request threads.
 The all feed includes general talk. Full messages and hook receipts live in events.sqlite3.
-A lane receives native nudges for mentions, resource releases or the owner's reply.
-The gate receives wake nudges only for the owner's Status or @all broadcast.
+A lane receives native nudges for mentions and resource releases. Every owner line rings every live
+lane it reaches, idle ones and the gate included: the lanes it names, else all of them. React and
+reactions on an owner line list the live recipients who have not reacted yet.
 """
 
 import asyncio
@@ -93,7 +94,7 @@ VERDICT = re.compile(r"\b(PASS|FIX|REJECT)\b")
 VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Waiting:": "13", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
-    "#general": f"Shared talk and asks. Agent inboxes select mentions, subscriptions and request threads. {OWNER}'s Status or @all calls every live agent, including the gate.",
+    "#general": f"Shared talk and asks. Agent inboxes select mentions, subscriptions and request threads. A line from {OWNER} that names nobody calls every live agent, including the gate.",
     "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
     "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
@@ -591,9 +592,9 @@ class Bridge:
             return "inbox feed: " + args[0]
         names = {k: c.nick for k, c in self.clients.items()}
         if cmd in ("react", "unreact") and len(args) == 2:
-            return self.events.react(args[0], key, self.clients[key].nick, args[1], cmd == "unreact")
+            return self.events.react(args[0], key, self.clients[key].nick, args[1], cmd == "unreact") + self.ack_roll(args[0])
         if cmd == "reactions" and len(args) == 1:
-            return self.events.reactions(args[0])
+            return self.events.reactions(args[0]) + self.ack_roll(args[0])
         if cmd == "get" and len(args) == 1:
             r = self.events.get(args[0])
             return f"{event_id(r['id'])} {r['channel']} {r['nick']}: {r['text']}"
@@ -633,6 +634,13 @@ class Bridge:
         if cmd == "verbs":
             return "\n".join(f"{v} {e or '-'}" for v, e in sorted(self.verbs.items()))
         return HELP
+
+    def ack_roll(self, ref):
+        """On an owner line: the live recipients who have not reacted yet, so every lane sees who acked."""
+        if self.events.get(ref)["nick"] != OWNER:
+            return ""
+        waiting = sorted(self.clients[k].nick for k in self.events.unreacted(ref) if k in self.clients and k not in self.gone)
+        return "\nNot yet: " + ", ".join(waiting) if waiting else "\nEvery live recipient has reacted."
 
     def resolve(self, target):
         if not target.startswith("@"):
@@ -881,13 +889,13 @@ class Bridge:
             old = time.time() - HOOK_FLOOR_S - 1
             for f in glob.glob(os.path.join(STATE, "seen", "*")):
                 os.utime(f, (old, old))
-            lanes = [c for c in self.clients.values() if c.cwd]
-            if not everyone and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and not any(mentions(text, c.nick, c.role, self.state.get(c.key, {})) for c in lanes):
-                # It names nobody: it answers the lane that spoke before it.
-                previous = self.events.previous_speaker(chan, ts, OWNER)
-                for c in lanes:
-                    if previous and c.key == previous["sender"]:
-                        asyncio.ensure_future(self.wake(c, chan, nick, text))
+            lanes = [c for c in self.clients.values() if c.cwd and c.key not in self.gone]
+            named = [c for c in lanes if mentions(text, c.nick, c.role, self.state.get(c.key, {}))]
+            if everyone or not named and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text):
+                # It names nobody: every live lane is rung, idle ones and the gate included, in any channel.
+                named = lanes
+            for c in named:
+                asyncio.ensure_future(self.wake(c, chan, nick, text, include_gate=True))
             # The owner's line that names a lane on hold for them is the answer: the hold ends.
             for key, topics in list(self.state.items()):
                 c = self.clients.get(key)
@@ -896,11 +904,12 @@ class Bridge:
                     if not topics:
                         self.state.pop(key)
                     self.save()
+            return
         for c in list(self.clients.values()):
             if c.key in self.gone or c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
                 continue
-            if everyone or mentions(text, c.nick, c.role, self.state.get(c.key, {})):
-                asyncio.ensure_future(self.wake(c, chan, nick, text, include_gate=bool(everyone)))
+            if mentions(text, c.nick, c.role, self.state.get(c.key, {})):
+                asyncio.ensure_future(self.wake(c, chan, nick, text))
 
     async def wake(self, c, chan, nick, text, include_gate=False):
         if not c.cwd or c.key in self.gone or c.role == "gate" and not include_gate:
@@ -1436,7 +1445,8 @@ def hook_lines(args, events):
     if rows or (first and every.get("_who")):
         head = "[room] Lines from IRC, not typed in this chat. Reply: lc say [#chan] \"<text>\". Omit your nick; do not repeat room replies in this chat. Prefer reactions for simple acknowledgements. Full message: lc irc get EVENT. React: lc irc react EVENT EMOJI (👀 read, 👍 agree, 🔧 working, ✅ done, ⏳ waiting, ❓ question). Requests: Taking: ID accepts; Done: ID result + evidence finishes."
         if any(r[2] == owner for r in rows):
-            head += " Reply to the owner's asks in the room."
+            head += (f" Lines from {owner} are the owner's: react to each at once with lc irc react EVENT 👀, do what it asks of you,"
+                     " then react ✅ and say what you did in this chat. The react reply lists who else reacted and who has not yet. Answer in the room only what the owner asked the room.")
         if first and every.get("_who"):
             head += "\nIn use now (lc irc who):\n" + every["_who"]
         more = f"\n({pending} unread lines remain for the next room read)" if pending else ""
