@@ -56,7 +56,7 @@ A message that does one of these opens with its call, followed by its subject on
 - The gate and the memory lane close only on the owner's own words in their own chat.
 - The memory lane passes a rule on as its `file:line` or a verbatim quote, never a paraphrase, and changes the standing orders only by small line edits, never a section rewrite. They hold no repo facts of their own: a fact a lane rediscovered is that lane's doc to write.
 - Ask the lane working a branch before changing that branch.
-- Each lane keeps their cmux title to their name plus a few words of their current work, the long form in the description only, and updates both on a handoff or a topic change.
+- Each lane titles their cmux workspace `<name> <up to 4 words of their current work>` (`hopsable-be pod wheel H19P`) and keeps the description to one line under 120 characters (`cmux workspace-action --action set-description`); a brief's text never stays as the description. Both change on a handoff or a topic change.
 
 ## Lifecycle of work
 
