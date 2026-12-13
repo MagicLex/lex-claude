@@ -88,8 +88,9 @@ def row(profile):
     except (OSError, ValueError):
         account = {}
     out["email"] = account.get("emailAddress")
-    out["plan"] = account.get("planDisplayName") or account.get("organizationType")
-    out["org"] = account.get("organizationUuid")
+    out["plan"] = account.get("planDisplayName") or (account.get("organizationType") or "").removeprefix("claude_").capitalize()
+    # One login is an account in an organization: Team seats share the organization, not the account.
+    out["org"] = account.get("organizationUuid") and f"{account.get('accountUuid')}/{account.get('organizationUuid')}"
     creds = credentials(name, config_dir)
     if not creds or not out["email"]:
         out["error"] = "no login"
@@ -104,15 +105,14 @@ def row(profile):
         return out
     out["limits"] = [
         {
-            "label": ((l.get("scope") or {}).get("model") or {}).get("display_name") or ("week" if l.get("kind") == "weekly_all" else l.get("kind")),
+            "label": ((l.get("scope") or {}).get("model") or {}).get("display_name") or {"weekly_all": "week", "session": "5h"}.get(l.get("kind"), l.get("kind")),
+            "scoped": bool((l.get("scope") or {}).get("model")),
             "percent": l.get("percent_precise", l.get("percent")),
             "resets_at": l.get("resets_at"),
             "blocked": (l.get("percent_precise", l.get("percent")) or 0) >= FULL,
         }
         for l in u.get("limits") or []
     ]
-    if u.get("five_hour"):
-        out["limits"].insert(0, {"label": "5h", "percent": u["five_hour"].get("utilization"), "resets_at": u["five_hour"].get("resets_at"), "blocked": False})
     return out
 
 
@@ -136,7 +136,7 @@ def fetch():
 def applicable(r, model):
     # Limits with no model scope (week, 5h) bind every model; a scoped one only its own model.
     return [l["percent"] or 0 for l in r.get("limits", [])
-            if l["label"] in ("week", "5h", "weekly_all") or l["label"].lower() in model.lower()]
+            if not l.get("scoped") or l["label"].lower() in model.lower()]
 
 
 def best(rows, model, skip=""):
