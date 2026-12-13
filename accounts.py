@@ -6,6 +6,8 @@
   accounts.py login NAME [EMAIL]
                            sign profile NAME in (main, alt, alt2, ...), creating ~/.claude-NAME first
   accounts.py login-tab NAME   the same login in a new cmux workspace (the weechat bar's click)
+  accounts.py on-limit     StopFailure hook: a session whose account is full for its model moves to
+                           the account with the most room (lc move); logged in state/accounts-moves.log
   accounts.py open NAME    claude.ai usage for NAME in the Chrome profile signed in to its email
   accounts.py pick MODEL [--fresh] [--not NAME]
                            the account with the most room for MODEL ("main" or the alt name), from a
@@ -34,6 +36,7 @@ CHROME_STATE = f"{HOME}/Library/Application Support/Google/Chrome/Local State"
 USAGE_PAGE = "https://claude.ai/settings/usage"
 CACHE = f"{HOME}/.claude/lex-claude/state/accounts.json"
 CACHE_TTL = 300
+MOVES_LOG = f"{HOME}/.claude/lex-claude/state/accounts-moves.log"
 # Above this a limit is treated as reached: the endpoint rounds, and a seat started at 99.9% stops within a turn.
 FULL = 99.5
 
@@ -130,27 +133,79 @@ def fetch():
     return rows
 
 
+def applicable(r, model):
+    # Limits with no model scope (week, 5h) bind every model; a scoped one only its own model.
+    return [l["percent"] or 0 for l in r.get("limits", [])
+            if l["label"] in ("week", "5h", "weekly_all") or l["label"].lower() in model.lower()]
+
+
+def best(rows, model, skip=""):
+    org = {r["name"]: r.get("org") for r in rows}.get(skip)
+    found = None
+    for r in rows:
+        if r.get("error") or r.get("same_as") or r["name"] == skip or (org and r.get("org") == org):
+            continue
+        limits = applicable(r, model)
+        if any(p >= FULL for p in limits):
+            continue
+        score = (max(limits, default=0), r["live"])
+        if found is None or score < found[0]:
+            found = (score, r["name"])
+    return found and found[1]
+
+
 def pick(model, fresh=False, skip=""):
     try:
         rows = json.load(open(CACHE)) if not fresh and time.time() - os.path.getmtime(CACHE) < CACHE_TTL else fetch()
     except (OSError, ValueError):
         rows = fetch()
-    org = {r["name"]: r.get("org") for r in rows}.get(skip)
-    best = None
-    for r in rows:
-        if r.get("error") or r.get("same_as") or r["name"] == skip or (org and r.get("org") == org):
-            continue
-        # Limits with no model scope (week, 5h) bind every model; a scoped one only its own model.
-        applicable = [l["percent"] or 0 for l in r.get("limits", [])
-                      if l["label"] in ("week", "5h", "weekly_all") or l["label"].lower() in model.lower()]
-        if any(p >= FULL for p in applicable):
-            continue
-        score = (max(applicable, default=0), r["live"])
-        if best is None or score < best[0]:
-            best = (score, r)
-    if not best:
+    name = best(rows, model, skip)
+    if not name:
         return 1
-    print(best[1]["name"])
+    print(name)
+    return 0
+
+
+def transcript_model(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 400_000))
+            tail = f.read().decode(errors="replace").splitlines()
+    except (OSError, TypeError):
+        return ""
+    for line in reversed(tail):
+        if '"model"' in line:
+            try:
+                model = (json.loads(line).get("message") or {}).get("model")
+            except ValueError:
+                continue
+            if model and model != "<synthetic>":
+                return model
+    return ""
+
+
+def on_limit():
+    """StopFailure hook: move the session to the account with the most room once its own is full.
+
+    The error type does not say whether a plan limit was hit, so the decision reads live usage:
+    a 429 on an account with room left moves nothing."""
+    hook = json.load(sys.stdin)
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    name = "main" if not cfg or os.path.realpath(cfg) == os.path.realpath(f"{HOME}/.claude") else os.path.basename(cfg.rstrip("/"))[len(".claude-"):]
+    model = transcript_model(hook.get("transcript_path"))
+    rows = fetch()
+    me = next((r for r in rows if r["name"] == name), {})
+    full = any(p >= FULL for p in applicable(me, model))
+    target = best(rows, model, skip=name) if full else None
+    sid = hook.get("session_id", "")
+    with open(MOVES_LOG, "a") as log:
+        log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {sid} {name} {model or '-'} error={hook.get('error')} "
+                  f"full={full} -> {target or 'stay'}\n")
+        if target:
+            here = os.path.dirname(os.path.abspath(__file__))
+            # Detached: lc move stops this session's process, the hook's parent.
+            subprocess.Popen(["bash", f"{here}/move.sh", "--to", target, sid], stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=log, start_new_session=True)
     return 0
 
 
@@ -237,6 +292,8 @@ def main():
         if len(args) < 2:
             sys.exit("usage: lc accounts login NAME [EMAIL]")
         sys.exit(login(args[1], args[2] if len(args) > 2 else ""))
+    if args == ["on-limit"]:
+        sys.exit(on_limit())
     if args[:1] == ["open"] and len(args) == 2:
         sys.exit(open_usage(args[1]))
     if args[:1] == ["login-tab"] and len(args) == 2:

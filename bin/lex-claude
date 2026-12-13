@@ -275,6 +275,7 @@ wire_hook_file() {
   local rcmd="python3 $INSTALL_DIR/retirement.py hook claude"
   local bcmd="python3 $INSTALL_DIR/team/subagent-brief.py"
   local ricmd="bash $INSTALL_DIR/room-inbox.sh"
+  local acmd="python3 $INSTALL_DIR/accounts.py on-limit"
   if ! command -v jq >/dev/null 2>&1; then
     echo "warn: jq missing. add hook manually to $SETTINGS (command: $cmd)"
     return 0
@@ -297,7 +298,7 @@ wire_hook_file() {
     || stat -f %Lp "$SETTINGS" 2>/dev/null || stat -c %a "$SETTINGS" 2>/dev/null || echo 644)
 
   local out; out=$(mktemp 2>/dev/null) || out="/tmp/lc-settings-out.$$"
-  if jq --arg cmd "$cmd" --arg wcmd "$wcmd" --arg ucmd "$ucmd" --arg dcmd "$dcmd" --arg scmd "$scmd" --arg tcmd "$tcmd" --arg sucmd "$sucmd" --arg ncmd "$ncmd" --arg rcmd "$rcmd" --arg bcmd "$bcmd" --arg ricmd "$ricmd" '
+  if jq --arg cmd "$cmd" --arg wcmd "$wcmd" --arg ucmd "$ucmd" --arg dcmd "$dcmd" --arg scmd "$scmd" --arg tcmd "$tcmd" --arg sucmd "$sucmd" --arg ncmd "$ncmd" --arg rcmd "$rcmd" --arg bcmd "$bcmd" --arg ricmd "$ricmd" --arg acmd "$acmd" '
     .promptSuggestionEnabled = false |
     .hooks //= {} |
     .hooks.SessionStart //= [] |
@@ -361,6 +362,14 @@ wire_hook_file() {
       {"hooks":[{"type":"command","command":($sucmd + " check")}]},
       {"hooks":[{"type":"command","command":$ricmd,"timeout":5}]},
       {"hooks":[{"type":"command","command":($ricmd + " --native-wait"),"async":true,"asyncRewake":true,"timeout":86400}]}
+    ] |
+    .hooks.StopFailure //= [] |
+    .hooks.StopFailure = [
+      .hooks.StopFailure[]
+      | select(all(.hooks[]?; (.command // "") | test("lex-claude/accounts") | not))
+    ] |
+    .hooks.StopFailure += [
+      {"matcher":"rate_limit|billing_error|unknown","hooks":[{"type":"command","command":$acmd,"timeout":30}]}
     ] |
     .hooks.SessionEnd //= [] |
     .hooks.SessionEnd = [
