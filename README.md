@@ -122,6 +122,26 @@ A session with no cmux surface, or a surface that is gone, is left running
 and gets a printed resume command.
 `--dry-run` lists what would move.
 
+### Tool gateway
+
+`tools/gateway.py` runs one MCP server for every account: `mcp-proxy` (launchd `com.lex-claude.tools`,
+127.0.0.1:8767) serves each server of `tools/servers.json` at `/servers/NAME/mcp`. Remote servers run
+behind `mcp-remote`, which keeps their OAuth tokens in `~/.mcp-auth`: one login per service, shared by
+every Claude account. Requests need the bearer token in `state/tools/token` (mode 0600).
+
+```bash
+python3 tools/gateway.py up                    # start; a service without a token opens its login in the browser
+python3 tools/gateway.py check                 # per server: initialize and list tools
+python3 tools/gateway.py check atlassian atlassianUserInfo
+CLAUDE_CONFIG_DIR=~/.claude-alt4 claude mcp add-json -s user lc-atlassian \
+  '{"type":"http","url":"http://127.0.0.1:8767/servers/atlassian/mcp","headersHelper":"python3 ~/.claude/lex-claude/tools/gateway.py headers"}'
+```
+
+The proxy opens its port only once every server has started, so a service waiting for its first
+login holds the whole gateway until it is approved. Atlassian registers its client on its own
+(dynamic client registration). Slack (`mcp.slack.com`) and Google Workspace (Gmail, Drive) need a
+client ID of our own: a Slack app, a Google Cloud OAuth client with the MCP APIs enabled.
+
 ### MCP servers per account
 
 `mcp.json` lists what every account must have: claude.ai connectors
