@@ -6,6 +6,8 @@
   accounts.py login NAME [EMAIL]
                            sign profile NAME in (main, alt, alt2, ...), creating ~/.claude-NAME first
   accounts.py login-tab NAME   the same login in a new cmux workspace (the weechat bar's click)
+  accounts.py sync [NAME...]  link each alt's settings, plugins, skills, rules, agents, commands, hooks
+                           and statusline to ~/.claude and add missing local MCP servers (lc update runs it)
   accounts.py on-limit     StopFailure hook: a session whose account is full for its model moves to
                            the account with the most room (lc move); logged in state/accounts-moves.log
   accounts.py open NAME    claude.ai usage for NAME in the Chrome profile signed in to its email
@@ -209,8 +211,24 @@ def on_limit():
     return 0
 
 
-# Shared with ~/.claude by symlink. settings.json is copied: Claude Code replaces a symlinked one on write.
-SHARED = ["CLAUDE.md", "skills", "rules", "agents", "commands", "hooks", "statusline-command.sh"]
+# Shared with ~/.claude by symlink. Claude Code 2.1.346 writes settings.json through the link.
+SHARED = ["CLAUDE.md", "settings.json", "plugins", "skills", "rules", "agents", "commands", "hooks", "statusline-command.sh"]
+
+
+def sync(name):
+    """Point an alt profile's shared items at ~/.claude and add the local MCP servers it lacks.
+    A real file or dir in the way is kept beside it as NAME.pre-sync."""
+    d = f"{HOME}/.claude-{name}"
+    for item in SHARED:
+        src, dst = f"{HOME}/.claude/{item}", f"{d}/{item}"
+        if not os.path.exists(src) or (os.path.islink(dst) and os.path.realpath(dst) == os.path.realpath(src)):
+            continue
+        if os.path.lexists(dst):
+            os.replace(dst, f"{dst}.pre-sync")
+        os.symlink(src, dst)
+        print(f"{name}: {item} -> ~/.claude/{item}")
+    here = os.path.dirname(os.path.abspath(__file__))
+    return subprocess.run(["bash", f"{here}/mcp.sh", "servers", name]).returncode
 
 
 def login(name, email):
@@ -220,15 +238,13 @@ def login(name, email):
         d = f"{HOME}/.claude-{name}"
         if not os.path.isdir(d):
             os.mkdir(d, 0o700)
-            for item in SHARED:
-                if os.path.exists(f"{HOME}/.claude/{item}"):
-                    os.symlink(f"{HOME}/.claude/{item}", f"{d}/{item}")
-            subprocess.run(["cp", f"{HOME}/.claude/settings.json", f"{d}/settings.json"], check=True)
             print(f"created {d}")
         env["CLAUDE_CONFIG_DIR"] = d
     cmd = ["claude", "auth", "login"] + (["--email", email] if email else [])
     if subprocess.run(cmd, env=env).returncode:
         return 1
+    if name != "main":
+        sync(name)
     rows = fetch()
     table(rows)
     me = next(r for r in rows if r["name"] == name)
@@ -292,6 +308,9 @@ def main():
         if len(args) < 2:
             sys.exit("usage: lc accounts login NAME [EMAIL]")
         sys.exit(login(args[1], args[2] if len(args) > 2 else ""))
+    if args[:1] == ["sync"]:
+        names = args[1:] or [r[0] for r in profiles() if r[0] != "main"]
+        sys.exit(max([sync(n) for n in names], default=0))
     if args == ["on-limit"]:
         sys.exit(on_limit())
     if args[:1] == ["open"] and len(args) == 2:

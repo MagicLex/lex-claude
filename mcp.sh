@@ -5,6 +5,7 @@
 #                      connector, missing local servers. Exit 1 on any gap.
 #   mcp.sh fix [ACCT]  add missing local servers, then walk the connector gaps
 #                      in the agents' Chrome profile, logged in as the account's user.
+#   mcp.sh servers [ACCT]  add missing local servers only, no browser.
 #
 # Accounts: main is ~/.claude (config in ~/.claude.json), <name> is
 # ~/.claude-<name>. Connectors (Gmail, Drive, ...) belong to the claude.ai
@@ -123,15 +124,20 @@ clear_cache() {
   jq --slurpfile spec "$SPEC" 'with_entries(select(.key | ltrimstr("claude.ai ") as $n | $spec[0].connectors | index($n) | not))' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 }
 
+add_servers() {
+  local name
+  while IFS= read -r name; do
+    acct_claude "$1" mcp add-json -s user "$name" "$(jq -c --arg n "$name" '.servers[$n]' "$SPEC")" >/dev/null
+    echo "$1: added local server $name"
+  done < <(missing_servers "$1")
+}
+
 fix() {
   local a="$1" want got i g
   open_tab || die "agents' Chrome profile unreachable (lc browser, lc doctor)"
   want=$(email "$a")
 
-  while IFS= read -r name; do
-    acct_claude "$a" mcp add-json -s user "$name" "$(jq -c --arg n "$name" '.servers[$n]' "$SPEC")" >/dev/null
-    echo "$a: added local server $name"
-  done < <(missing_servers "$a")
+  add_servers "$a"
 
   got=$(browser_email)
   if [ "$got" != "$want" ]; then
@@ -168,5 +174,7 @@ case "${1:-}" in
     else
       rc=0; for a in $(accounts); do fix "$a" || rc=1; done; exit $rc
     fi ;;
-  *) die "usage: mcp.sh [fix [ACCOUNT]]" ;;
+  servers)
+    for a in ${2:-$(accounts)}; do add_servers "$a"; done ;;
+  *) die "usage: mcp.sh [fix [ACCOUNT] | servers [ACCOUNT]]" ;;
 esac

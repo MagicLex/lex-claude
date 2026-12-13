@@ -479,6 +479,7 @@ deploy() {
   ensure_path_in_rc || true
   _ensure_claude_fn || true   # route `claude` → `lc claude` (cold-start check) always
 
+  python3 "$INSTALL_DIR/accounts.py" sync || echo "warn: account sync incomplete. run 'lc accounts sync'."
   wire_hook || echo "note: hook wiring skipped. cli works. run 'lc doctor' to investigate."
   wire_statusline || echo "note: statusline wiring skipped. run 'lc doctor' to investigate."
   wire_browser || echo "note: browser relay wiring failed. run 'lc doctor' to investigate."

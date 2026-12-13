@@ -75,8 +75,9 @@ lc tokens --session <id> --json
 ### Additional Claude accounts
 
 Each account is a config dir: `main` is `~/.claude` (account in `~/.claude.json`), any other name is
-`~/.claude-<name>`. Sign one in, creating its dir with the shared CLAUDE.md, skills, rules, agents,
-commands, hooks and statusline linked and `settings.json` copied:
+`~/.claude-<name>`. Sign one in, creating its dir with `settings.json`, plugins, CLAUDE.md, skills,
+rules, agents, commands, hooks and statusline linked to `~/.claude`, and the local MCP servers of
+`mcp.json` added:
 
 ```bash
 lc accounts login alt4 lex@hopsworks.ai
@@ -85,7 +86,9 @@ lc accounts login alt4 lex@hopsworks.ai
 For a second organization on the same email (a Team seat beside a personal plan), pick that
 organization on the login page. The command warns when the profile landed on an account another
 profile already holds. Credentials, `.claude.json` and session history stay per dir; do not copy them.
-Plugins need separate setup; MCP servers are checked and fixed by `lc mcp` (below).
+`lc update` runs `lc accounts sync`, which relinks any of these that became a file (the old one
+kept as `NAME.pre-sync`) and adds missing local MCP servers. Claude.ai connectors belong to each
+claude.ai user: `lc mcp fix NAME` walks them.
 
 `lc accounts` prints every account with its plan, live sessions and usage limits:
 
