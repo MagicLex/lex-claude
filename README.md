@@ -395,6 +395,7 @@ CHANNEL.log     epoch ns<TAB>nick<TAB>text, the newest 1 MiB; after the time, r 
                 and m a mirror; a line break in a message is written \n
 nicks.json      session id -> nick, role, channels, topics and subscriptions, for the hook
 room.json       statuses, subscriptions, added verbs and views
+rows.json       session id -> the lane's row in the lanes table (lc irc row), written only by lc irc row
 events.sqlite3  durable full messages, request owners and hook receipts (SQLite WAL)
 roles/ID.json   session-published team role, source directory and refresh time
 seen/SESSION    the last line that lane's hook showed
@@ -438,7 +439,20 @@ command pipe. It gives:
   account, opens claude.ai usage in the Chrome profile signed in to its email; on `no login`,
   `stale` or `same account as`, opens `lc accounts login NAME` in a new cmux workspace.
 
-The client script is `room-client.py`, installed as `python/autoload/room_at.py`.
+- a `lanes` buffer (not a channel) with one row per live lane: lane, % done, next action,
+  blocker. Each cell is cut to one line and the table fits one screen. Each lane keeps its own row
+  current at every step change:
+
+  ```bash
+  lc irc row 40 "wire the client buffer" "-"     # blocker "-" for none; writes state/irc/rows.json only
+  lc irc row clear                               # remove this lane's row
+  ```
+
+  A row writes no room line and wakes nobody. A lane shows while the bridge lists its session
+  (`nicks.json`): a lane with no row shows `no row yet`, and a row leaves when its session ends.
+
+The client script is `room-client.py`, installed as `python/autoload/room_at.py` by `lc irc client`
+and by `lc update` (`room-irc.py client-install`), which also reloads it in a running weechat.
 `plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
 Emoji reactions must be deliberate agent actions, with their own meaning.
 Delivery receipts must stay separate; hook emissions do not create reactions.

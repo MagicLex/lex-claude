@@ -377,6 +377,10 @@ def restyle(data, remaining):
 
 
 def shutdown():
+    # A reload (lc update) closes the lanes buffer: the core buffer remembers it was on screen.
+    lanes_buf = w.buffer_search("python", "lanes")
+    if lanes_buf and lanes_buf == w.current_buffer():
+        w.buffer_set(w.buffer_search_main(), "localvar_set_room_lanes_shown", "1")
     hd = w.hdata_get("line_data")
     for buffer in {r[0] for r in originals.values()}:
         live = set(live_lines(buffer))
@@ -514,6 +518,102 @@ w.hook_hsignal("room_accounts_click", "accounts_click", "")
 w.key_bind("mouse", {"@item(room_accounts):button1": "hsignal:room_accounts_click"})
 w.hook_timer(300000, 0, 0, "accounts_refresh", "")
 w.hook_timer(1, 0, 1, "accounts_refresh", "")
+
+lanes = {"shown": None}
+
+
+def cut(text, columns):
+    """text in at most columns screen cells, with an ellipsis when cut."""
+    if w.strlen_screen(text) <= columns:
+        return text + " " * (columns - w.strlen_screen(text))
+    out, used = "", 0
+    for char in text:
+        if used + w.strlen_screen(char) > columns - 1:
+            break
+        out += char
+        used += w.strlen_screen(char)
+    return out + "…" + " " * (columns - 1 - used)
+
+
+def lanes_buffer():
+    buffer = w.buffer_search("python", "lanes")
+    if not buffer:
+        buffer = w.buffer_new("lanes", "", "", "lanes_closed", "")
+        w.buffer_set(buffer, "type", "free")
+        w.buffer_set(buffer, "title", "lanes: each lane sets its own row with lc irc row PCT NEXT BLOCKER")
+        w.buffer_set(buffer, "notify", "0")
+        lanes["shown"] = None
+        main = w.buffer_search_main()
+        if w.buffer_get_string(main, "localvar_room_lanes_shown"):
+            w.buffer_set(main, "localvar_del_room_lanes_shown", "")
+            w.buffer_set(buffer, "display", "1")
+    return buffer
+
+
+def lanes_closed(data, buffer):
+    lanes["shown"] = None
+    return w.WEECHAT_RC_OK
+
+
+def lanes_render(data, remaining):
+    """One row per live lane: name, % done, next action, blocker. Live means the bridge lists the session."""
+    state = w.config_get_plugin("state")
+    try:
+        with open(os.path.join(state, "nicks.json")) as f:
+            live = {k: v for k, v in json.load(f).items() if not k.startswith(("_", "from-")) and v.get("present", True)}
+    except (OSError, ValueError):
+        live = {}
+    try:
+        with open(os.path.join(state, "rows.json")) as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        rows = {}
+    buffer = lanes_buffer()
+    window = w.window_search_with_buffer(buffer)
+    columns = w.window_get_integer(window, "win_chat_width") if window else int(w.info_get("term_width", "") or 100)
+    height = w.window_get_integer(window, "win_chat_height") if window else int(w.info_get("term_height", "") or 30) - 4
+    name_w = max([4] + [w.strlen_screen(v["nick"]) for v in live.values()]) + 2
+    rest = max(20, columns - name_w - 6)
+    next_w = rest * 3 // 5
+    block_w = rest - next_w - 2
+    lines = [w.color("bold") + cut("lane", name_w) + cut("   %", 6) + cut("next action", next_w) + "  " + cut("blocker", block_w) + w.color("reset")]
+    entries = sorted(live.items(), key=lambda kv: kv[1]["nick"].lower())
+    if len(entries) > height - 1:
+        entries, hidden = entries[:height - 2], len(entries) - (height - 2)
+    else:
+        hidden = 0
+    for key, v in entries:
+        row = rows.get(key)
+        name = w.color(w.info_get("nick_color_name", v["nick"]) or "default") + cut(v["nick"], name_w) + w.color("reset")
+        if not row:
+            lines.append(name + w.color("238") + cut("   -", 6) + cut("no row yet", next_w) + w.color("reset"))
+            continue
+        pct = row.get("pct", 0)
+        ink = w.color("green" if pct >= 100 else "default")
+        blocker = row.get("blocker") or "-"
+        lines.append(name + ink + cut(f"{pct:>4}%", 6) + w.color("reset") + cut(row.get("next", ""), next_w) + "  "
+                     + w.color("red" if row.get("blocker") else "238") + cut(blocker, block_w) + w.color("reset"))
+    if hidden:
+        lines.append(w.color("238") + f"+{hidden} more lanes" + w.color("reset"))
+    if lines != lanes["shown"]:
+        w.buffer_clear(buffer)
+        for y, line in enumerate(lines):
+            w.prnt_y(buffer, y, line)
+        lanes["shown"] = lines
+    return w.WEECHAT_RC_OK
+
+
+def lanes_resize(data, signal, signal_data):
+    lanes["shown"] = None
+    lanes_render("", 0)
+    return w.WEECHAT_RC_OK
+
+
+w.hook_timer(3000, 0, 0, "lanes_render", "")
+w.hook_timer(1, 0, 1, "lanes_render", "")
+for signal in ("signal_sigwinch", "window_switch", "buffer_switch"):
+    w.hook_signal(signal, "lanes_resize", "")
+
 
 def reaction_click(data, signal, focus):
     line = focus.get("_chat_line", "")

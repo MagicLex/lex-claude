@@ -507,6 +507,113 @@ w.hook_timer(300, 0, 0, "check", "")
         with open(result) as f:
             self.assertEqual(json.load(f), {"ok": True})
 
+    def row_as(self, name, *args):
+        """lc irc row run under a live session: the session file names the shell that starts it."""
+        shell = subprocess.Popen(["sh", "-c", 'read go; exec "$0" "$@"', sys.executable, IRC, "row", *args],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.procs.append(shell)
+        sid = str(uuid.uuid4())
+        d = os.path.join(self.tmp, "acct1", "sessions")
+        with open(os.path.join(d, f"{shell.pid}.json"), "w") as f:
+            json.dump({"sessionId": sid.upper(), "pid": shell.pid, "name": name, "cwd": self.repo, "kind": "interactive", "status": "busy"}, f)
+        self.assertTrue(wait_for(lambda: sid in self.nicks()))
+        out, err = shell.communicate("\n", timeout=20)
+        self.assertEqual(shell.returncode, 0, err)
+        return sid, out, os.path.join(d, f"{shell.pid}.json")
+
+    def test_lanes_table_shows_live_rows_only(self):
+        rows_path = os.path.join(self.state, "rows.json")
+        bad = self.lc("row", "140", "x", "-")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("usage", bad.stderr)
+        self.assertNotEqual(self.lc("row", "10", "x", "-", sender="script").returncode, 0)
+        logs = {f: os.path.getsize(f) for f in glob.glob(os.path.join(self.state, "*.log"))}
+        sid, out, session_file = self.row_as(f"t{TAG}-rower", "40", "wire the lanes table " + "long " * 40, "-")
+        self.assertIn("40%", out)
+        with open(rows_path) as f:
+            rows = json.load(f)
+        self.assertEqual(rows[sid]["pct"], 40)
+        self.assertEqual(rows[sid]["blocker"], "")
+        # A row says nothing in the room: no channel log grows.
+        self.assertEqual({f: os.path.getsize(f) for f in logs}, logs)
+        dead = str(uuid.uuid4())
+        rows[dead] = {"name": "ghost", "pct": 90, "next": "GHOSTMARK", "blocker": "", "at": 0}
+        with open(rows_path, "w") as f:
+            json.dump(rows, f)
+
+        probe = os.path.join(self.tmp, "lanes-probe.py")
+        result = os.path.join(self.tmp, "lanes-result.json")
+        script = r'''import json
+import weechat as w
+w.register("lanes_probe", "lc", "1", "MIT", "Lanes table integration", "", "")
+def check(data, remaining):
+    b = w.buffer_search("python", "lanes")
+    if not b:
+        return w.WEECHAT_RC_OK
+    w.command("", "/buffer lanes")
+    w.command("", "/wait 1 /python reload room_at")
+    w.hook_timer(2500, 0, 1, "read", "")
+    return w.WEECHAT_RC_OK
+def read(data, remaining):
+    b = w.buffer_search("python", "lanes")
+    window = w.window_search_with_buffer(b)
+    lines = []
+    infolist = w.infolist_get("buffer_lines", b, "")
+    while w.infolist_next(infolist):
+        lines.append(w.string_remove_color(w.infolist_string(infolist, "message"), ""))
+    w.infolist_free(infolist)
+    with open(RESULT, "w") as f:
+        json.dump({"lines": lines, "width": w.window_get_integer(window, "win_chat_width") if window else 0,
+                   "height": w.window_get_integer(window, "win_chat_height") if window else 0,
+                   "widths": [w.strlen_screen(l) for l in lines]}, f)
+    w.command("", "/quit")
+    return w.WEECHAT_RC_OK
+w.hook_timer(500, 1, 1, "check", "")
+'''
+        with open(probe, "w") as f:
+            f.write("RESULT = " + repr(result) + "\n" + script)
+        import pty, fcntl, termios, struct, select
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 90, 0, 0))
+        client = subprocess.Popen(["weechat", "-d", os.path.join(self.tmp, "weechat-lanes"), "-a",
+            "-r", "/set plugins.var.python.room_at.state " + self.state,
+            "-r", "/python load " + os.path.join(ROOT, "room-client.py"),
+            "-r", "/python load " + probe],
+            stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm-256color"})
+        os.close(slave)
+        deadline = time.time() + 30
+        try:
+            while client.poll() is None and time.time() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    try: os.read(master, 65536)
+                    except OSError: break
+            self.assertEqual(client.poll(), 0)
+        finally:
+            if client.poll() is None:
+                client.kill()
+            client.wait()
+            os.close(master)
+        with open(result) as f:
+            got = json.load(f)
+        text = "\n".join(got["lines"])
+        self.assertIn(f"t{TAG}-rower", text)
+        self.assertIn("wire the lanes table", text)
+        self.assertIn("…", text)
+        self.assertNotIn("GHOSTMARK", text)
+        self.assertIn("no row yet", text)
+        self.assertLessEqual(len(got["lines"]), got["height"])
+        self.assertTrue(all(width <= got["width"] for width in got["widths"]), got)
+
+        # The session ends: the bridge drops it, and the next row write drops its row.
+        os.remove(session_file)
+        self.assertTrue(wait_for(lambda: sid not in self.nicks(), 30))
+        other, _, _ = self.row_as(f"t{TAG}-rower2", "5", "start", "waiting on dev0")
+        with open(rows_path) as f:
+            rows = json.load(f)
+        self.assertNotIn(sid, rows)
+        self.assertNotIn(dead, rows)
+        self.assertEqual(rows[other]["blocker"], "waiting on dev0")
+
     def test_reactions_are_deliberate_durable_and_actor_scoped(self):
         sender, actor, other = self.new_reader(), self.new_reader(), self.new_reader()
         ref = self.ask(sender, "say", "@all reaction-test")['event']

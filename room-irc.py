@@ -20,6 +20,8 @@
   room-irc.py up|down|status           install and start, or stop, the launchd job
   room-irc.py client                   weechat on the room, set up for it (the owner's view)
   room-irc.py go NAME                  bring that lane's cmux tab to the front
+  room-irc.py row PCT NEXT BLOCKER     this lane's row in the owner's lanes table (BLOCKER "-" for none); row clear
+  room-irc.py client-install           copy the client script into weechat and reload it in a running client
 
 A line opens with a verb (Using:, Waiting:, Released:, Taking:, Landed:, Need:, any "Word:") and the
 word after it is its topic. Using: and Waiting: give the speaker that status on the topic, Released:
@@ -1705,18 +1707,80 @@ CLIENT = [
 ]
 
 
+def fifo_dirs():
+    dirs = [os.path.join(os.environ["XDG_RUNTIME_DIR"], "weechat")] if os.environ.get("XDG_RUNTIME_DIR") else []
+    return [*dirs, os.path.expanduser("~/.cache/weechat")]
+
+
+def cmd_client_install():
+    """Copy room-client.py into weechat's autoload, then reload it in every running weechat.
+
+    lc update runs this, so the owner's open client never keeps an old script."""
+    scripts = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "weechat", "python", "autoload")
+    os.makedirs(scripts, exist_ok=True)
+    shutil.copyfile(os.path.join(HERE, "room-client.py"), os.path.join(scripts, "room_at.py"))
+    reloaded = 0
+    for fifo in [f for d in fifo_dirs() for f in glob.glob(os.path.join(d, "weechat_fifo_*"))]:
+        try:
+            # A pipe whose weechat is gone has no reader: ENXIO, skipped instead of blocking.
+            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write("*/python reload room_at\n")
+        reloaded += 1
+    print(f"room client: {os.path.join(scripts, 'room_at.py')}, reloaded in {reloaded} running weechat")
+
+
+ROWS_LOCK = os.path.join(STATE, "rows.lock")
+
+
+def cmd_row(args):
+    """Set this lane's row in the owner's lanes table. It writes rows.json only: no room line, no wake."""
+    usage = 'usage: lc irc row PERCENT "next action" "blocker or -" | lc irc row clear'
+    if args != ["clear"] and (len(args) != 3 or not re.fullmatch(r"\d{1,3}%?", args[0]) or int(args[0].rstrip("%")) > 100):
+        die(usage)
+    key, name = me()
+    if key == "lex" or key.startswith("from-"):
+        die("a row belongs to a lane: run it from the lane's own session")
+    clean = lambda t: " ".join(t.split())[:300]
+    os.makedirs(STATE, exist_ok=True)
+    path = os.path.join(STATE, "rows.json")
+    with open(ROWS_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path) as f:
+                rows = json.load(f)
+        except (OSError, ValueError):
+            rows = {}
+        if args == ["clear"]:
+            rows.pop(key, None)
+        else:
+            rows[key] = {"name": name, "pct": int(args[0].rstrip("%")), "next": clean(args[1]),
+                         "blocker": "" if args[2].strip() in ("", "-") else clean(args[2]), "at": int(time.time())}
+        # Rows of sessions the room no longer lists are dropped here; the client hides them at once.
+        try:
+            with open(os.path.join(STATE, "nicks.json")) as f:
+                live = {k for k in json.load(f) if not k.startswith("_")}
+            rows = {k: v for k, v in rows.items() if k in live or k == key}
+        except (OSError, ValueError):
+            pass
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(rows, f)
+        os.replace(tmp, path)
+    print(f"row {name}: " + ("cleared" if args == ["clear"] else f"{rows[key]['pct']}% | {rows[key]['next']} | {rows[key]['blocker'] or '-'}"))
+
+
 def cmd_client():
     """Start weechat on the room. A child writes the setup into weechat's command pipe once it is there."""
     weechat = shutil.which("weechat")
     if not weechat:
         die("weechat missing: brew install weechat")
-    scripts = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "weechat", "python", "autoload")
-    os.makedirs(scripts, exist_ok=True)
-    shutil.copyfile(os.path.join(HERE, "room-client.py"), os.path.join(scripts, "room_at.py"))
+    cmd_client_install()
     if os.fork() == 0:
         pid = os.getppid()
-        dirs = [os.path.join(os.environ["XDG_RUNTIME_DIR"], "weechat")] if os.environ.get("XDG_RUNTIME_DIR") else []
-        fifos = [os.path.join(d, f"weechat_fifo_{pid}") for d in [*dirs, os.path.expanduser("~/.cache/weechat")]]
+        fifos = [os.path.join(d, f"weechat_fifo_{pid}") for d in fifo_dirs()]
         for _ in range(100):
             fifo = next((f for f in fifos if os.path.exists(f)), "")
             if fifo:
@@ -1795,6 +1859,10 @@ def main(argv):
         print(f"left as {call('leave', '')['nick']}")
     elif cmd == "go" and args:
         cmd_go(args)
+    elif cmd == "row":
+        cmd_row(args)
+    elif cmd == "client-install":
+        cmd_client_install()
     elif cmd == "hook" and args:
         cmd_hook(args)
     elif cmd == "native-context" and args:
