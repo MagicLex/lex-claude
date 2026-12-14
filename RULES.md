@@ -41,6 +41,7 @@
 # Writing Style (everything written)
 Docs, README, code comments, commits, PRs, tickets, error messages, blog, chat. Less is better.
 - Short words, short sentences.
+- No telegraphic style: every sentence has a subject and a verb. Write "Jim and Lex speak at an event every other week", never "Jim and Lex on a stage every other week, Stockholm first." No verbless fragments, no tacked-on tails.
 - State what is. Add history or backstory (how it was, what changed, why it used to be X) only when asked.
 - Punctuate with periods, commas, colons. Restructure where an em dash would go.
 - State claims directly. Cut "it's not X, it's Y" and boosters ("notably", "significantly", "clearly", "importantly").

@@ -10,6 +10,7 @@ Full raw corpus lives on Lex's machine (`VOICE-CORPUS.md`, analysis in `VOICE.md
 ## The DNA (every register)
 
 - **Rhythm carries everything.** A long unwinding sentence, then a short one that concludes. The short sentence lands at the END of a reasoning ("I was wrong, evidently."), never as a staccato opener. No clipped fragment chains.
+- **Never telegraphic.** Every sentence has a subject and a verb. No headline-ese ("Eleven strikes in five months. Jim and Lex on a stage every other week, Stockholm first."), no verbless sentence, no tail tacked on after a comma ("..., Stockholm first"). Lex hates it, absolutely.
 - Spoken connectives open sentences: "Now", "So", "And so", "Well", "Quite honestly", "To be fair", "But truth be told".
 - **Concrete over adjectives.** Facts, numbers, named examples do the arguing (Netflix's 40% unused data, ten people pre-Series A). Never argue with adjectives.
 - Self-deprecation at least once per text: "in my arrogant French way", "I am nowhere near capable of...". Confidence gets deflated by its author, on purpose.
@@ -43,6 +44,7 @@ Measured tells from Lex's stylometric classifier (github.com/MagicLex/llm-tell-a
 5. Add a parenthetical aside where Lex would drop one (asides point human).
 6. Kill boosters: "notably", "significantly", "clearly", "importantly".
 7. Grep for em dashes and "it's not X, it's Y". Rewrite both.
+8. Find every sentence without a verb and every comma-tacked tail. Rewrite each as a full sentence.
 
 **The reader's tells (qualitative).** The classifier catches the measurable ones; these are what an unforgiving human clocks - sourced from an HN thread tearing apart an LLM-written explainer (200ms.thenodebook.com). One tell and a sharp reader writes off the whole piece as unread machine output.
 

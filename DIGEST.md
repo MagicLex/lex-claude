@@ -20,5 +20,5 @@
 - Comment only the non-obvious why (workaround, invariant, edge case). Config counts as code. Match file density. Change notes and narration go in the commit or PR.
 - Integration tests > unit tests, run in the integration suite. A fix ships its failing repro; every test asserts. CLI debugging > prints. Bounded active polling > passive waits; long work runs detached with an ETA.
 - Resources owning threads/pools/connections are owned by the hosting runtime's lifecycle.
-- All writing (docs, comments, commits, PRs, chat): short, state what is, periods and colons where an em dash would go, plain claims without boosters or "not X, it's Y", neutral facts without played-back words or "you/your" at the reader. Anti-LLM pass always.
+- All writing (docs, comments, commits, PRs, chat): short, state what is, full sentences with a verb (no telegraphic fragments), periods and colons where an em dash would go, plain claims without boosters or "not X, it's Y", neutral facts without played-back words or "you/your" at the reader. Anti-LLM pass always.
 - PRs/tickets/comments: title + a few bullets. Speak as the assistant, attribute actions to yourself. Hopsworks: one ticket = one branch = one PR, same key.
