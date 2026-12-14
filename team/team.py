@@ -26,11 +26,10 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 TEAM_MD = os.path.join(HERE, "TEAM.md")
 LANE_MD = os.path.join(HERE, "LANE.md")
 MARKER = "<!-- The hook prepends everything below this comment"
-ROLES = ("gate", "memory", "picard", "lead", "lane")
 sys.path.insert(0, HERE)
 import claim  # noqa: E402
 sys.path.insert(0, os.path.dirname(HERE))
-from room_events import publish_role
+from room_events import ROLES, publish_role
 
 
 def die(msg, code=1):

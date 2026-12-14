@@ -1401,7 +1401,7 @@ Available subcommands (run with `lc <cmd>`):
 - `irc board [TOPIC] | check TOPIC`          active requests and resource state; check relevant updates before shared changes; `irc receipts EVENT` shows hook emission, not acceptance
 - `room --to NAME... MESSAGE`                 ring live sessions of this repo on other accounts (same account: use SendMessage); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
 - `lane [--account NAME] [TASK | -]`         start a new lane: cmux workspace + `lc claude` with the lane kickoff (team/LANE.md in a team repo, else docs/LANE.md), TASK filled in; `-` reads TASK from stdin (`lc lane - <<'EOF'`), so backticks in it stay text
-- `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|lead|lane`; `who ROLE`; `config KEY`
+- `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|picard|lead|lane`; `who ROLE`; `config KEY`
 - `claim take|release|check|status|whoami`    claims on the shared resources in .claude/team.json (`take R "<intent>" [--wait [min]] [--over ID]`)
 - `gate file ID|wait ID|leash`                file a gate request (body on stdin, quoted heredoc), wait for its verdict, run the leash
 - `winddown [--keep NAME]... [--quote TEXT]`  wind lanes down (lead or memory lane): one room message to every lane but the gate, memory lane, caller and --keep; `status` shows each lane's close request, verdict and liveness; `close NAME|--all [--dry-run]` exits and closes only lanes with a close PASS

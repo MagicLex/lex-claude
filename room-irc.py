@@ -62,7 +62,7 @@ import sys
 import time
 import uuid
 
-from room_events import Events, PAGE_SIZE, event_id, matches, publish_role
+from room_events import ROLES, Events, PAGE_SIZE, event_id, matches, publish_role
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
@@ -77,6 +77,7 @@ NICK_MAX = 31
 SCAN_S = 5
 GONE_S = 600
 HOOK_FLOOR_S = 60
+ROLE_GROUPS = {g for role in ROLES if role != "lane" for g in (role, role + "s")}  # @picard, @leads, @memory...
 HOOK_LINES = 40
 HOOK_CHARS = 300
 FEED = os.environ.get("LC_IRC_FEED", "focused")
@@ -218,7 +219,7 @@ _role_errors = {}
 
 
 def role_of(sid, cwd, snapshot=True):
-    """The team role (gate, memory, lead, lane) lc team role recorded for a session, else ""."""
+    """The team role (one of ROLES) lc team role recorded for a session, else ""."""
     if not _common.get(cwd) or not os.path.isdir(_common[cwd]):
         try:
             r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -247,7 +248,7 @@ def role_of(sid, cwd, snapshot=True):
                 try:
                     with open(os.path.join(STATE, "roles", sid.lower() + ".json")) as f:
                         cached = json.load(f)
-                    if cached.get("source") == _common[cwd] and cached.get("role") in ("", "lane", "lead", "memory", "gate"):
+                    if cached.get("source") == _common[cwd] and cached.get("role") in ("",) + ROLES:
                         _role_errors.pop(cwd, None)
                         return cached["role"]
                 except (OSError, ValueError):
@@ -404,7 +405,7 @@ def short(text, n=CONTEXT_CHARS):
 
 
 def mentions(text, nick, role="", topics=()):
-    """Whether a line is addressed to a lane: by its nick, by its role (@lead, @leads, @memory) or by a
+    """Whether a line is addressed to a lane: by its nick, by its role (@picard, @leads, @memory) or by a
     topic it has a status on (@dev0)."""
     if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(nick)}(?![A-Za-z0-9_-])", text, re.I):
         return True
@@ -679,12 +680,12 @@ class Bridge:
 
     def expand_mentions(self, text, require_roles=False):
         live = [c for k, c in self.clients.items() if k not in self.gone]
-        reserved = {"all", "lead", "leads", "memory", "gate"}
+        reserved = {"all"} | ROLE_GROUPS
         reserved.update(t for topics in self.state.values() for t in topics)
 
         def expand(match):
             value = match[1].lower()
-            if require_roles and value in {"lead", "leads", "memory", "gate"} and not any(
+            if require_roles and value in ROLE_GROUPS and not any(
                     mentions("@" + value, c.nick, c.role, self.state.get(c.key, {})) for c in live):
                 available = ", ".join(sorted({"@" + c.role + " (" + c.nick + ")" for c in live if c.role}))
                 raise ValueError(f"no live recipient for @{value}. Available roles: {available or 'none'}")
@@ -1135,7 +1136,7 @@ class Bridge:
                     name = req["text"]
                     if len(name) > NICK_MAX or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
                         raise ValueError(f"name must start with a letter and use at most {NICK_MAX} letters, digits, - or _")
-                    if name.lower() in {OWNER.lower(), "room", "all", "lead", "leads", "memory", "gate"} or any(
+                    if name.lower() in {OWNER.lower(), "room", "all"} | ROLE_GROUPS or any(
                             other.key != c.key and name.lower() in (other.nick.lower(), other.name.lower())
                             for other in self.clients.values()):
                         raise ValueError("name is already in use: " + name)

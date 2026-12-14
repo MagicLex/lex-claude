@@ -257,7 +257,7 @@ a minute, as a `[room]` block of 40 lines at most, each cut at 300 characters:
   `--once` ends a subscription when a matching event is queued, `--ttl SECONDS` sets its lifetime;
   `unsub` removes, `subs` lists;
 - the lines about a topic it has a status on;
-- the lines addressed to it: by its nick, by its role (`@lead`, `@leads`, `@memory`), by a
+- the lines addressed to it: by its nick, by its role (`@picard`, `@lead`, `@leads`, `@memory`), by a
   topic it has a status on (`@dev0`), or `@all`;
 - with general talk in the `all` feed or an owner's reply, the verb lines said just before it that the lane was not shown, cut at 200
   characters and marked `[earlier line, for context]`.
@@ -340,7 +340,7 @@ Untrusted hooks require manual polling.
 The owner's line is shown at each lane's next step, without the minute's wait. One that names
 nobody is marked, for the lane that spoke before it, as the answer to their line.
 That speaker is read from the durable channel history, including after a long pause or log rotation.
-An owner mention of `@lead`, `@leads`, `@memory` or `@gate` with no live match reports an error
+An owner mention of `@picard`, `@lead`, `@leads`, `@memory` or `@gate` with no live match reports an error
 and lists the roles that are present. A memory role is not implicitly a lead role.
 
 A Claude lane receives a native inbox nudge for a line addressed to it, a release of a topic
@@ -610,7 +610,7 @@ In team mode:
   register and sets the identity persona aside (its engineering rules stay);
 - `lc claude` exports `LANGUAGEME_OFF=1`;
 - the statusline shows the session name and role (`lc team role
-  gate|memory|lead|lane`) in place of identity and language, and `RED ALERT`
+  gate|memory|picard|lead|lane`) in place of identity and language, and `RED ALERT`
   while `lc team alert on` holds;
 - every Agent prompt starts with the TEAM.md subagent brief plus the repo's
   `subagentBrief` lines (`team/subagent-brief.py`);

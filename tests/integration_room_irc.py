@@ -587,6 +587,38 @@ w.hook_timer(300, 0, 0, "check", "")
             finally:
                 os.chmod(path, 0o600)
 
+    def test_j2_every_team_role_from_a_denied_read_is_a_mention_group(self):
+        # The launchd bridge cannot read roles under ~/Documents (EPERM) and falls back to the snapshot.
+        sys.path.insert(0, ROOT)
+        from room_events import ROLES
+        reader = self.new_reader()
+        sid = self.sids[reader]
+        nick = self.nicks()[sid]["nick"]
+        path = os.path.join(self.repo, ".git", "lc-team", "roles", sid.upper())
+        try:
+            for role in ROLES:
+                with open(path, "w") as f:
+                    f.write(role + "\n")
+                self.assertEqual(self.lc("roles-sync", sid).returncode, 0)
+                os.chmod(path, 0)
+                try:
+                    self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("role") == role), role)
+                    if role in ("lane", "gate"):  # a lane is no group; the gate is never rung
+                        continue
+                    start = len(self.bridge_out())
+                    said = self.lc("say", f"@{role.capitalize()} probe " + uuid.uuid4().hex[:8], sender="probe-roles")
+                    self.assertEqual(said.returncode, 0, said.stderr)
+                    self.assertTrue(wait_for(lambda: f"wake {nick}:" in self.bridge_out()[start:], 10), role)
+                    time.sleep(1)
+                    woken = re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
+                    self.assertIn(nick, woken, role)
+                finally:
+                    os.chmod(path, 0o600)
+        finally:
+            with open(path, "w") as f:
+                f.write("\n")
+            self.lc("roles-sync", sid)
+
     def bridge_out(self):
         with open(self.out.name) as f:
             return f.read()

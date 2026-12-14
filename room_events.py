@@ -8,11 +8,13 @@ import time
 import unicodedata
 
 PAGE_SIZE = 1000
+# The roles lc team role accepts. Each one is a room mention group: @picard, @leads.
+ROLES = ("gate", "memory", "picard", "lead", "lane")
 
 
 def publish_role(directory, sid, source, role):
     sid = sid.lower()
-    if not re.fullmatch(r"[a-z0-9_-]+", sid) or role not in ("", "lane", "lead", "picard", "memory", "gate"):
+    if not re.fullmatch(r"[a-z0-9_-]+", sid) or role not in ("",) + ROLES:
         raise ValueError("invalid room role snapshot")
     path = os.path.join(directory, "roles", sid + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)

@@ -37,7 +37,7 @@ def nick_names(buffer):
 
 def room_at(data, item, buffer, completion):
     names = list(nick_names(buffer).values())
-    for name in [*names, *(n.partition("-")[2] for n in names if "-" in n), "all", "leads", "memory"]:
+    for name in [*names, *(n.partition("-")[2] for n in names if "-" in n), "all", "picard", "leads", "memory"]:
         w.completion_list_add(completion, "@" + name, 0, w.WEECHAT_LIST_POS_SORT)
     return w.WEECHAT_RC_OK
 
@@ -101,7 +101,7 @@ def body(buffer, text, shaded, inset=True):
         name = mention_name(match[1], names)
         if name:
             shade = w.info_get("nick_color_name", name)
-        elif match[1].lower() in ("all", "lead", "leads", "memory", "gate"):
+        elif match[1].lower() in ("all", "picard", "lead", "leads", "memory", "gate"):
             shade = "cyan"
         else:
             return match[0]
