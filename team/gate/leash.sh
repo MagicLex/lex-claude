@@ -19,7 +19,7 @@
 # verdict word, so a lane whose wait died still learns it. The lane is the name
 # on the request's "Lane: <name> <session id>" line, or the live name of that id.
 # Rung ids go to <gate dir>/rung.txt (seeded with done/ on first run, so a
-# restart rings nothing old); a failed ring is retried RING_TRIES rounds, then
+# restart rings nothing old); a ring is sent once, its receipts are read RING_TRIES rounds, then
 # handed to the memory lane to relay.
 #
 #   lc gate leash        (from the repo's main checkout; GATE_DIR defaults to its gateDir)
@@ -59,8 +59,9 @@ RUNG="$GATE_DIR/rung.txt"
 TRIES="$GATE_DIR/ring-tries.txt"
 ALERTED="$GATE_DIR/alerted.txt"
 ALERT_TRIES="$GATE_DIR/alert-tries.txt"
+SENT="$GATE_DIR/ring-sent.txt"
 [ -e "$RUNG" ] || ls "$GATE_DIR/done" | sed -n 's/\.md$//p' > "$RUNG"
-touch "$TRIES" "$ALERTED" "$ALERT_TRIES"
+touch "$TRIES" "$ALERTED" "$ALERT_TRIES" "$SENT"
 
 # The lane of a request file: its "Lane:" line, else its first line.
 lane_of() {
@@ -75,18 +76,25 @@ lane_of() {
   printf '%s' "$lane"
 }
 
-# ring <lane> <text>: one @<lane> line in the room from the nick leash (lc say --to),
+# ring <key> <lane> <text>: one @<lane> line in the room from the nick leash (lc say --to),
 # in #gate for a text that opens with "gate: ". It is delivered once the event's
 # receipts (lc irc receipts) list the lane; lc refuses a lane not live in the room.
-# RING_OUT holds lc's answer.
+# A key is sent once per lane: a later round re-reads the receipts of the event in
+# SENT and never says the line again. RING_OUT holds lc's answer.
 RING_OUT=""
 ring() {
-  local chan="#general" text="$2" event
-  case "$text" in "gate: "*) chan="#gate" text=${text#gate: } ;; esac
-  RING_OUT=$(cd "$REPO" && LC_ROOM_FROM=leash timeout 60 "$LC" say --to "$1" "$chan" "$text" </dev/null 2>&1 9>&-) || return 1
-  event=$(printf '%s\n' "$RING_OUT" | sed -n 's/^said in .*(\(e[0-9a-f]*\)).*/\1/p' | head -1)
-  [ -n "$event" ] || return 1
-  (cd "$REPO" && LC_ROOM_FROM=leash timeout 30 "$LC" irc receipts "$event" </dev/null 2>/dev/null 9>&-) | grep -q "^$1: "
+  local chan="#general" text="$3" event
+  event=$(awk -F'\t' -v k="$1" -v l="$2" '$1 == k && $2 == l { e = $3 } END { print e }' "$SENT")
+  if [ -z "$event" ]; then
+    case "$text" in "gate: "*) chan="#gate" text=${text#gate: } ;; esac
+    RING_OUT=$(cd "$REPO" && LC_ROOM_FROM=leash timeout 60 "$LC" say --to "$2" "$chan" "$text" </dev/null 2>&1 9>&-) || return 1
+    event=$(printf '%s\n' "$RING_OUT" | sed -n 's/^said in .*(\(e[0-9a-f]*\)).*/\1/p' | head -1)
+    [ -n "$event" ] || return 1
+    printf '%s\t%s\t%s\n' "$1" "$2" "$event" >> "$SENT"
+  else
+    RING_OUT="sent before as $event"
+  fi
+  (cd "$REPO" && LC_ROOM_FROM=leash timeout 30 "$LC" irc receipts "$event" </dev/null 2>/dev/null 9>&-) | grep -q "^$2: "
 }
 
 memory_lane() {
@@ -103,7 +111,7 @@ memory_lane() {
 alert() {
   local key="$1 $2" n
   grep -qxF "$key" "$ALERTED" && return
-  if ring "$2" "$3"; then
+  if ring "$1" "$2" "$3"; then
     log "alerted $2: $1"
     echo "$key" >> "$ALERTED"
     return
@@ -132,7 +140,7 @@ ring_verdicts() {
     # The verdict word, read as wait.sh reads it.
     word=$(awk -v id="$id" '
       /^[^ ]+( [0-9a-f]+)?: (PASS|FIX|REJECT)/ && index($0, id ": ") == 1 { v = $2; sub(/[^A-Z]+$/, "", v); print v; exit }' "$GATE_DIR/verdicts.md")
-    if [ -n "$word" ] && ring "$lane" "gate: $id: $word. Entry in $GATE_DIR/verdicts.md."; then
+    if [ -n "$word" ] && ring "verdict-$id" "$lane" "gate: $id: $word. Entry in $GATE_DIR/verdicts.md."; then
       log "rang $lane: $id $word"
       echo "$id" >> "$RUNG"
       continue

@@ -1109,9 +1109,15 @@ w.hook_timer(500, 1, 1, "check", "")
         os.makedirs(os.path.join(gate, "done"))
         open(os.path.join(gate, "rung.txt"), "w").close()
         with open(os.path.join(gate, "verdicts.md"), "w") as f:
-            f.write(f"leash-{TAG}: PASS\n\nleash-gone-{TAG}: FIX\n")
-        with open(os.path.join(gate, "done", f"leash-{TAG}.md"), "w") as f:
-            f.write(f"Lane: {lane}\n")
+            f.write(f"leash-{TAG}: PASS\n\nleash-gone-{TAG}: FIX\n\nleash-sent-{TAG}: PASS\n")
+        for rid in (f"leash-{TAG}", f"leash-sent-{TAG}"):
+            with open(os.path.join(gate, "done", f"{rid}.md"), "w") as f:
+                f.write(f"Lane: {lane}\n")
+        # A ring already sent for leash-sent, as an event whose receipts do not list the lane:
+        # the leash re-reads those receipts and never says the verdict line again.
+        other = re.search(r"\((e[0-9a-f]+)\)", self.lc("say", "--to", self.names[0], "#gate", "earlier ring", sender="t-leash").stdout).group(1)
+        with open(os.path.join(gate, "ring-sent.txt"), "w") as f:
+            f.write(f"verdict-leash-sent-{TAG}\t{lane}\t{other}\n")
         with open(os.path.join(gate, "done", f"leash-gone-{TAG}.md"), "w") as f:
             f.write(f"Lane: t{TAG}-nobody\n")
         bin_dir = os.path.join(self.tmp, "leash-bin")
@@ -1133,6 +1139,9 @@ w.hook_timer(500, 1, 1, "check", "")
                     return f.read()
             self.assertTrue(wait_for(lambda: f"rang {lane}: leash-{TAG} PASS" in out(), 30), out())
             self.assertTrue(wait_for(lambda: f"ring 1/3 for leash-gone-{TAG}" in out(), 30), out())
+            self.assertTrue(wait_for(lambda: f"gave up ringing {lane} for leash-sent-{TAG} after 3 tries: PASS sent before as {other}" in out(), 30), out())
+            self.assertEqual(self.log("gate").count(f"leash-{TAG}: PASS"), 1)
+            self.assertNotIn(f"leash-sent-{TAG}", self.log("gate"))
             event = re.search(r"\((e[0-9a-f]+)\)", self.lc("say", "--to", lane, "#gate", "probe", sender="t-leash").stdout).group(1)
             self.assertIn(f"{lane}: ", self.lc("receipts", event).stdout)
             # lc update rewrites the script: the running leash takes the new one, same pid.
