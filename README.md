@@ -517,7 +517,9 @@ session that is live in the room, at the start of the line or, after a verb, at 
 named session is woken like any `@` line. The answer names the sessions reached and those not
 live (`to: a, b; not live: c`); a line that reaches none is refused with exit 2. `lc room` is
 the same command: `lc room --to NAME TEXT`, `lc room TEXT`, and `lc room` alone reads `#general`.
-The gate leash and `lc winddown` send through it.
+The gate leash and `lc winddown` send through it. The leash counts a ring as delivered once
+`lc irc receipts EVENT` lists the lane, and it runs its new script in place when `lc update`
+changes it.
 
 A `SendMessage` from a team-repo session to a session that is live in the room goes to the room
 instead (`docs/design-one-room.md`, rule 5): the `PreToolUse` hook posts `@TO TEXT` in `#general`

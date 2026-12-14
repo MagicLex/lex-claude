@@ -76,13 +76,17 @@ lane_of() {
 }
 
 # ring <lane> <text>: one @<lane> line in the room from the nick leash (lc say --to),
-# in #gate for a text that opens with "gate: ". It fails when the lane is not live
-# in the room. RING_OUT holds lc's answer.
+# in #gate for a text that opens with "gate: ". It is delivered once the event's
+# receipts (lc irc receipts) list the lane; lc refuses a lane not live in the room.
+# RING_OUT holds lc's answer.
 RING_OUT=""
 ring() {
-  local chan="#general" text="$2"
+  local chan="#general" text="$2" event
   case "$text" in "gate: "*) chan="#gate" text=${text#gate: } ;; esac
-  RING_OUT=$(cd "$REPO" && LC_ROOM_FROM=leash timeout 60 "$LC" say --to "$1" "$chan" "$text" </dev/null 2>&1 9>&-)
+  RING_OUT=$(cd "$REPO" && LC_ROOM_FROM=leash timeout 60 "$LC" say --to "$1" "$chan" "$text" </dev/null 2>&1 9>&-) || return 1
+  event=$(printf '%s\n' "$RING_OUT" | sed -n 's/^said in .*(\(e[0-9a-f]*\)).*/\1/p' | head -1)
+  [ -n "$event" ] || return 1
+  (cd "$REPO" && LC_ROOM_FROM=leash timeout 30 "$LC" irc receipts "$event" </dev/null 2>/dev/null 9>&-) | grep -q "^$1: "
 }
 
 memory_lane() {
@@ -148,6 +152,10 @@ ring_verdicts() {
   done < <(comm -23 <(ls "$GATE_DIR/done" | sed -n 's/\.md$//p' | sort) <(sort -u "$RUNG"))
 }
 
+# bash keeps the functions it read at start: a leash that outlives lc update would ring with
+# old code. It runs its new script in place (same pid, so the lock file still names it).
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+SELF_MTIME=$(stat -f %m "$SELF")
 last_id=""
 last_nudge=0
 last_overdue=""
@@ -155,6 +163,10 @@ last_err=""
 # The first failed send of the current outage; 0 while sends succeed.
 fail_since=0
 while :; do
+  if [ "$(stat -f %m "$SELF" 2>/dev/null)" != "$SELF_MTIME" ] && bash -n "$SELF" 2>/dev/null; then
+    log "leash.sh changed: running the new script"
+    exec bash "$SELF"
+  fi
   ring_verdicts
   now=$(date +%s)
   open=()

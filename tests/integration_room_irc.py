@@ -13,6 +13,7 @@ import glob
 from concurrent.futures import ThreadPoolExecutor
 import os
 import re
+import shutil
 import signal
 import shlex
 import socket
@@ -1083,6 +1084,51 @@ w.hook_timer(500, 1, 1, "check", "")
         r = self.lc("say", "--to", f"t{TAG}-nobody", "#gate", "other-id: PASS.", sender="t-leash")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(f"not live in the room: t{TAG}-nobody", r.stderr)
+
+    def test_7b_the_leash_counts_a_ring_by_its_receipts(self):
+        lane = self.new_reader()
+        gate = os.path.join(self.tmp, "gate-leash")
+        os.makedirs(os.path.join(gate, "done"))
+        open(os.path.join(gate, "rung.txt"), "w").close()
+        with open(os.path.join(gate, "verdicts.md"), "w") as f:
+            f.write(f"leash-{TAG}: PASS\n\nleash-gone-{TAG}: FIX\n")
+        with open(os.path.join(gate, "done", f"leash-{TAG}.md"), "w") as f:
+            f.write(f"Lane: {lane}\n")
+        with open(os.path.join(gate, "done", f"leash-gone-{TAG}.md"), "w") as f:
+            f.write(f"Lane: t{TAG}-nobody\n")
+        bin_dir = os.path.join(self.tmp, "leash-bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        if not os.path.exists(os.path.join(bin_dir, "lc")):
+            os.symlink(os.path.join(ROOT, "bin", "lex-claude"), os.path.join(bin_dir, "lc"))
+        env = {**self.env, "GATE_DIR": gate, "GATE_LEASH_INTERVAL": "1", "GATE_LEASH_MEMORY": f"t{TAG}-nobody",
+               "LEX_CLAUDE_NO_AUTO_UPDATE": "1", "PATH": bin_dir + ":" + self.env["PATH"]}
+        # A copy of team/, so the test can change the script under a running leash.
+        team = os.path.join(self.tmp, "leash-team")
+        shutil.copytree(os.path.join(ROOT, "team"), team, ignore=shutil.ignore_patterns("__pycache__"))
+        script = os.path.join(team, "gate", "leash.sh")
+        log = open(os.path.join(self.tmp, "leash.out"), "w")
+        leash = subprocess.Popen(["bash", script], cwd=self.repo, env=env,
+                                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        try:
+            def out():
+                with open(os.path.join(self.tmp, "leash.out")) as f:
+                    return f.read()
+            self.assertTrue(wait_for(lambda: f"rang {lane}: leash-{TAG} PASS" in out(), 30), out())
+            self.assertTrue(wait_for(lambda: f"ring 1/3 for leash-gone-{TAG}" in out(), 30), out())
+            event = re.search(r"\((e[0-9a-f]+)\)", self.lc("say", "--to", lane, "#gate", "probe", sender="t-leash").stdout).group(1)
+            self.assertIn(f"{lane}: ", self.lc("receipts", event).stdout)
+            # lc update rewrites the script: the running leash takes the new one, same pid.
+            time.sleep(1.1)
+            with open(script, "a") as f:
+                f.write("# changed\n")
+            self.assertTrue(wait_for(lambda: "leash.sh changed: running the new script" in out(), 15), out())
+            self.assertIsNone(leash.poll())
+            with open(os.path.join(gate, "leash.flock")) as f:
+                self.assertEqual(f.read().strip(), str(leash.pid))
+        finally:
+            leash.terminate()
+            leash.wait(10)
+            log.close()
 
     def test_9_a_long_line_is_logged_whole_and_sent_in_pieces(self):
         c = socket.create_connection(("127.0.0.1", self.port))
