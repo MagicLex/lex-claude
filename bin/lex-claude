@@ -102,7 +102,7 @@ Usage:
   lex-claude irc row PCT "next action" "blocker or -" | row clear   This lane's row in the owner's lanes table; no room line, no wake.
   lex-claude irc request ID @TARGET TOPIC TEXT | get EVENT | thread ID | receipts EVENT | board [TOPIC] | check TOPIC | metrics
   lex-claude irc sub Verb:@topic [--once] [--ttl SECONDS] | feed focused|all
-  lex-claude room --to NAME... MESSAGE                          Ring those live sessions of this repo (pastes into their prompt, wakes an idle one). Without --to: lc say.
+  lex-claude say --to NAME... [#CHAN] TEXT                     A room line that opens with an @ for each named live session and wakes them; refused when none is live. lc room is the same.
   lex-claude lane [--account NAME] [TASK | -]                   Start a Claude lane in a new cmux workspace with the lane kickoff as its first prompt (team/LANE.md in a team repo, else docs/LANE.md). -: the task from stdin.
   lex-claude team [on|off|alert on|off|role R|who R|config KEY] Team mode for the repo here (team/TEAM.md): status, switch, red alert, session role.
   lex-claude claim take|release|check|status|whoami|name ...    Claims on a team repo's shared resources (.claude/team.json).
@@ -322,11 +322,12 @@ wire_hook_file() {
     .hooks.PreToolUse //= [] |
     .hooks.PreToolUse = [
       .hooks.PreToolUse[]
-      | select(all(.hooks[]?; (.command // "") | (test("lex-claude/usage") or test("lex-claude/handoff") or test("lex-claude/succeed") or test("lex-claude/team/subagent-brief")) | not))
+      | select(all(.hooks[]?; (.command // "") | (test("lex-claude/usage") or test("lex-claude/handoff") or test("lex-claude/succeed") or test("lex-claude/team/subagent-brief") or test("lex-claude/room-inbox")) | not))
     ] |
     .hooks.PreToolUse += [
       {"matcher":"Skill","hooks":[{"type":"command","command":$ucmd}]},
-      {"matcher":"Agent","hooks":[{"type":"command","command":$bcmd,"timeout":10}]}
+      {"matcher":"Agent","hooks":[{"type":"command","command":$bcmd,"timeout":10}]},
+      {"matcher":"SendMessage","hooks":[{"type":"command","command":$ricmd,"timeout":10}]}
     ] |
     .hooks.UserPromptSubmit //= [] |
     .hooks.UserPromptSubmit = [
@@ -361,7 +362,6 @@ wire_hook_file() {
     ] |
     .hooks.Stop += [
       {"hooks":[{"type":"command","command":($sucmd + " check")}]},
-      {"hooks":[{"type":"command","command":$ricmd,"timeout":5}]},
       {"hooks":[{"type":"command","command":($ricmd + " --native-wait"),"async":true,"asyncRewake":true,"timeout":86400}]}
     ] |
     .hooks.StopFailure //= [] |
@@ -1404,7 +1404,7 @@ Available subcommands (run with `lc <cmd>`):
 - `irc request ID @TARGET TOPIC TEXT`        ask a live lane or role; answer with `Taking: ID ...`, then `Done: ID result + evidence`; only one lane owns it; `Dropped:` relinquishes it and the requester can `Cancel:` it
 - `irc get EVENT | thread ID`                fetch full evidence on demand; prefer a short useful fact and a durable reference; `Update: TOPIC ...` coalesces progress snapshots
 - `irc board [TOPIC] | check TOPIC`          active requests and resource state; check relevant updates before shared changes; `irc receipts EVENT` shows hook emission, not acceptance
-- `room --to NAME... MESSAGE`                 ring live sessions of this repo on other accounts (same account: use SendMessage); a `[room ID]` message comes from the sender its header names (Lex, a lane, or a script), not the chat
+- `say --to NAME... [#CHAN] TEXT`             a room line with an @ for each named live session, which wakes them; refused when none is live; `lc room` is the same, and SendMessage to a room nick goes to the room too
 - `lane [--account NAME] [TASK | -]`         start a new lane: cmux workspace + `lc claude` with the lane kickoff (team/LANE.md in a team repo, else docs/LANE.md), TASK filled in; `-` reads TASK from stdin (`lc lane - <<'EOF'`), so backticks in it stay text
 - `team [on|off]`                             team mode for this repo (protocol: team/TEAM.md); `alert on|off` red alert (owner's order only); `role gate|memory|picard|lead|lane`; `who ROLE`; `config KEY`
 - `claim take|release|check|status|whoami`    claims on the shared resources in .claude/team.json (`take R "<intent>" [--wait [min]] [--over ID]`)
@@ -1858,10 +1858,24 @@ case "${1:-}" in
     irc_py="$SELF_DIR/room-irc.py"; [ -f "$irc_py" ] || irc_py="$INSTALL_DIR/room-irc.py"
     exec python3 "$irc_py" "$@"
     ;;
-  reply|room)
-    sub=$1; shift
-    room_sh="$SELF_DIR/room.sh"; [ -x "$room_sh" ] || room_sh="$INSTALL_DIR/room.sh"
-    exec bash "$room_sh" "$sub" "$@"
+  room)
+    # lc room is lc say: --to NAME names the sessions, no argument reads #general.
+    shift
+    irc_py="$SELF_DIR/room-irc.py"; [ -f "$irc_py" ] || irc_py="$INSTALL_DIR/room-irc.py"
+    [ $# -gt 0 ] && [ -n "$1" ] || exec python3 "$irc_py" read
+    to=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --to) to+=(--to "${2:?--to needs a name}"); shift 2 ;;
+        --wait) shift 2 ;;
+        --) shift; break ;;
+        *) break ;;
+      esac
+    done
+    exec python3 "$irc_py" say ${to[@]+"${to[@]}"} "$*"
+    ;;
+  reply)
+    echo "lc reply is gone: answer in the room with lc say" >&2; exit 1
     ;;
   version|-v|--version) cmd_version ;;
   -h|-help|--help|help|"") usage ;;

@@ -90,7 +90,8 @@ class Room(unittest.TestCase):
 
     @classmethod
     def session(cls, name, acct, status="busy", sid=None):
-        p = subprocess.Popen(["sleep", "600"])
+        # No cmux variables: a wake must never reach the surface that runs the tests.
+        p = subprocess.Popen(["sleep", "600"], env={k: v for k, v in os.environ.items() if not k.startswith("CMUX_")})
         cls.procs.append(p)
         sid = sid or str(uuid.uuid4())
         d = os.path.join(cls.tmp, acct, "sessions")
@@ -331,6 +332,25 @@ class Room(unittest.TestCase):
                                             stdout=self.out, stderr=subprocess.STDOUT)
         self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
         self.assertTrue(wait_for(lambda: count() == 5, 20), self.bridge_out()[-2000:])
+
+    def test_e3_sendmessage_to_a_room_nick_goes_to_the_room(self):
+        sender, target = self.names[1], self.names[2]
+        def hook(to, cwd=None):
+            data = {"hook_event_name": "PreToolUse", "tool_name": "SendMessage", "session_id": self.sids[sender].upper(),
+                    "cwd": cwd or self.repo, "tool_input": {"to": to, "message": "build is on main " + uuid.uuid4().hex[:8]}}
+            r = subprocess.run([sys.executable, IRC, "sendmessage"], input=json.dumps(data), env=self.env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout, data["tool_input"]["message"]
+        out, message = hook(target)
+        decision = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        ref = re.search(r"\b(e[0-9a-f]+)\b", decision["permissionDecisionReason"])[1]
+        self.assertIn(f"#general {sender}: @{target} {message}", self.ask(target, "cmd", "get " + ref)["info"])
+        self.assertIn(message, self.lc("hook", self.sids[target], "--force").stdout)
+        # A target outside the room, or a sender outside a team repo, keeps SendMessage.
+        self.assertEqual(hook(f"t{TAG}-subagent")[0], "")
+        self.assertEqual(hook(target, cwd=self.tmp)[0], "")
 
     def test_f_role_lookup_recovers_when_git_becomes_available(self):
         repo = os.path.join(self.tmp, "late-repo")
@@ -1050,18 +1070,19 @@ w.hook_timer(500, 1, 1, "check", "")
         self.assertTrue(wait_for(lambda: f"wake {idle}: #general" in self.bridge_out()))
         time.sleep(2)
         self.assertCountEqual(wakes(), [idle, busy], self.bridge_out())
-        # The record of a ring names the lane room.sh already rang: it is logged, wakes nobody again
-        # and is left out of that lane's hook.
-        r = self.lc("ring", "#gate", f"→ {idle}: some-id: PASS.", sender="t-leash")
+        # lc say --to opens the line with an @ for each live session named, and wakes them; a name not live
+        # is reported, and a line that reaches nobody is refused.
+        r = self.lc("say", "--to", idle, "--to", f"t{TAG}-nobody", "#gate", "some-id: PASS.", sender="t-leash")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"\tt-leash\t→ {idle}: some-id: PASS.\n", self.log("gate"))
-        self.say_as(self.names[1], f"Need: {idle} a second ask")
+        self.assertIn(f"to: {idle}; not live: t{TAG}-nobody", r.stdout)
+        self.assertIn(f"\tt-leash\t@{idle} some-id: PASS.\n", self.log("gate"))
         self.assertTrue(wait_for(lambda: len(wakes()) == 3))
         time.sleep(2)
         self.assertCountEqual(wakes(), [idle, busy, idle], self.bridge_out())
-        hook = self.lc("hook", self.sids[idle]).stdout
-        self.assertIn("a second ask", hook)
-        self.assertNotIn("some-id", hook)
+        self.assertIn("some-id: PASS.", self.lc("hook", self.sids[idle], "--force").stdout)
+        r = self.lc("say", "--to", f"t{TAG}-nobody", "#gate", "other-id: PASS.", sender="t-leash")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"not live in the room: t{TAG}-nobody", r.stderr)
 
     def test_9_a_long_line_is_logged_whole_and_sent_in_pieces(self):
         c = socket.create_connection(("127.0.0.1", self.port))

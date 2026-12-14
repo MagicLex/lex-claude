@@ -5,11 +5,11 @@
   lc winddown status                            per recorded lane: close request, verdict, live
   lc winddown close NAME|--all [--dry-run]      close lanes whose close verdict is PASS
 
-The message goes out as one room message (lc room) to every live Claude and
+The message goes out as one room line (lc say --to) to every live Claude and
 Codex session of the repo except the gate, the memory lane, the caller and each
 --keep name. The gate and the memory lane are found by role (lc team role), by
-the gate's GATE_SURFACE, and by a workspace title with the word gate or memory. A Claude lane on the caller's own account is not reached by lc room:
-it is listed to ring by SendMessage, and recorded like the others.
+the gate's GATE_SURFACE, and by a workspace title with the word gate or memory.
+A lane that is not live in the room is listed as not delivered.
 
 State: <git common dir>/lc-team/winddown.json, one entry per lane: name, session
 id, pid, cmux workspace and surface. A close request is the lane's when its
@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOM_SH = os.path.join(os.path.dirname(HERE), "room.sh")
+ROOM_IRC = os.path.join(os.path.dirname(HERE), "room-irc.py")
 ROOM_LIB = os.path.join(os.path.dirname(HERE), "room-lib.sh")
 sys.path.insert(0, HERE)
 import claim  # noqa: E402
@@ -208,31 +209,24 @@ def start(argv):
 
     sender = room("__sender").stdout.strip() or "a script"
     text = message(sender, quote)
-    args = ["room"]
+    args = ["python3", ROOM_IRC, "say"]
     for r in picked:
         args += ["--to", r["name"]]
-    out = room(*args, "--wait", "0", "--", text, check=False)
+    out = subprocess.run(args + [text], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     print(out.stdout.rstrip())
     if out.returncode != 0:
-        die(f"lc room failed: {out.stderr.strip()}")
-    same = set()
-    for line in out.stdout.splitlines():
-        if line.startswith("same account, use SendMessage instead: "):
-            same = set(line.split(": ", 1)[1].split(", "))
-    m = re.search(r"\bid (\S+)$", out.stdout.strip().splitlines()[-1] if out.stdout.strip() else "")
+        die(f"lc say failed: {out.stderr.strip()}")
+    m = re.search(r"\((e[0-9a-f]+)\)", out.stdout)
     room_id = m.group(1) if m else ""
-    reached = set()
-    for line in out.stdout.splitlines():
-        sent = re.match(r"sent to (.+)\. \d+ failed\.", line)
-        if sent and sent.group(1) != "nobody":
-            reached = set(sent.group(1).split(", "))
+    m = re.search(r"^to: (.*?)(?:; not live: .*)?$", out.stdout, re.M)
+    reached = set(m.group(1).split(", ")) if m else set()
 
     state = load()
     by_session = {e["session"]: e for e in state["lanes"]}
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     print()
     for r in picked:
-        via = "room" if r["name"] in reached else "SendMessage" if r["name"] in same else "not delivered"
+        via = "room" if r["name"] in reached else "not delivered"
         w = ws.get(r["surface"], ("", "", ""))
         by_session[r["session"]] = {**r, "workspace": w[0], "workspace_ref": w[1], "title": w[2],
                                     "via": via, "room": room_id, "sent": now, "closed": False}

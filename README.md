@@ -510,101 +510,30 @@ on the Mac's tailnet address; opening the app does not consume agent inboxes.
 /usr/bin/python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratch state, no live lane reached
 ```
 
-### Rings
+### Addressed lines and wakes
 
-`lc room --to NAME [--to NAME]... MESSAGE` rings live sessions of the current repo: the
-message uses Claude's native cmux inbox under a `[room ID] Ring from SENDER` header.
-Claude's hook delivers it without typing into its prompt. Codex terminal rings use a paste;
-Codex IRC wakeups use `codex queue`. It prints `sent to NAME. N failed.` and leaves one `→ NAME: MESSAGE` line in
-`#general`, or in `#gate` for a message that opens with `gate:`; that record wakes nobody and is left out of the hook. The session answers with
-`lc say`. A Claude session is named by its session name, a Codex session by its cmux
-workspace title. SENDER is `LC_ROOM_FROM` when set, else the Claude or Codex lane the
-command runs under, else `Lex` when stdin is a terminal, else `a script`.
-A Claude lane skips the Claude sessions on its own account and lists them as `same account, use SendMessage
-instead`. Lex, a script and Codex reach every session.
-`lc room MESSAGE` with no `--to` is `lc say MESSAGE`.
+`lc say --to NAME [--to NAME]... [#CHAN] TEXT` is a room line with an `@` for each named
+session that is live in the room, at the start of the line or, after a verb, at its end. Each
+named session is woken like any `@` line. The answer names the sessions reached and those not
+live (`to: a, b; not live: c`); a line that reaches none is refused with exit 2. `lc room` is
+the same command: `lc room --to NAME TEXT`, `lc room TEXT`, and `lc room` alone reads `#general`.
+The gate leash and `lc winddown` send through it.
 
-A room ID with files in `~/.claude/lex-claude/state/room/` is a thread of the file-based room:
-`lc room ID` prints it, `lc reply ID` and `lc room --in ID` write to it. The files are deleted
-after 7 days (`LEX_CLAUDE_ROOM_KEEP_DAYS`).
+A `SendMessage` from a team-repo session to a session that is live in the room goes to the room
+instead (`docs/design-one-room.md`, rule 5): the `PreToolUse` hook posts `@TO TEXT` in `#general`
+and denies the tool call once the bridge returns the event id. A target outside the room (an Agent
+subagent), a session outside a team repo, or a failed post lets the call through.
 
-### Room queue
-
-Claude rings use `cmux agent message`. `room-inbox.sh` drains that inbox into the existing
-Claude turn on `PostToolUse` and `UserPromptSubmit`. Its `--native-wait` entry is an
-`asyncRewake` hook on `SessionStart` and `Stop`: cmux waits for a message, then exits 2
-with the message on stderr. Claude receives it as a system reminder. Drafts, suggestions
-and numbered prompt menus are not read or changed. Queued does not mean received.
-Room nudges are replaced with unread room messages before reaching Claude. If hooks
-already delivered those messages, the waiter stays armed without starting a model turn.
-Direct cmux messages remain intact, including batches mixed with stale room nudges.
-
-A session already idle when these hooks are installed starts its waiter on its next
-session start or completed turn. Its messages remain in the native inbox until then.
-Use `cmux agent inbox --surface REF --json` for delivery state. Read receipts and an
-agent's deliberate reaction remain separate.
-
-The legacy file queue drains messages already waiting before this change. Creating
-`state/room/.legacy` enables that transport for new rings. Removing the file restores
-the native inbox. `state/room/.noqueue` is the explicit direct-paste escape hatch.
-
-#### Legacy queue
-
-An armed busy Claude lane queues files under `state/room/inbox/SESSION-ID/`. An idle
-lane receives a guarded paste. The following checks apply only to this legacy path.
-
-Before every paste into a Claude session, `lc room` and the waiter read the
-surface (`cmux read-screen --surface REF --lines 40`). The box is the last pair of
-full-width `─` rule lines. The paste goes only when exactly one line sits between
-them and it is the prompt glyph and spaces, and the footer shows `-- INSERT --` or
-no vim marker. Installation disables Claude's `promptSuggestionEnabled` in every
-account: plain terminal text cannot distinguish a grey suggestion from a draft.
-Typed text, a permission dialog, a menu, vim `-- NORMAL --` or `-- VISUAL --`, or a failed read means no
-paste: the sender prints `queued for NAME (prompt busy)` and the waiter logs
-`prompt busy`. The status check stays in front of this one. The screen is read
-again just before the paste. Codex sessions are not read, so a paste can still land over text typed in a Codex prompt. `.noqueue` skips the
-read.
-
-- `room-inbox.sh` (hook on `PostToolUse`, `Stop` and `UserPromptSubmit`) hands the
-  queue to the model: as context after a tool call or with the next prompt. At turn
-  end (`Stop`) it prints nothing, since a Stop block shows as a hook error: it
-  moves the predecessors' files into the session's inbox and, when the inbox holds
-  files, starts the waiter. On the other two events it claims a
-  file by `mv` into `.taken/`, renames it `.shown` after printing, deletes shown
-  files and requeues unshown ones after 60 s, and delivers at most 10 files per
-  run. It does nothing for a subagent call (`agent_id` in the input), a retired
-  session or a session whose kind is not `interactive`. A successor also drains
-  its predecessor's inbox, `.taken/` and the `.pasting/` of a dead waiter.
-- One detached waiter per session (`room.sh __deliver SESSION-ID`, lock
-  `inbox/SESSION-ID/.waiter` holding its PID and start time) pastes the queue as
-  one ordered paste of up to 10 once the session is no longer `busy`. For a
-  `busy` session it pastes only when the session's transcript has not grown for
-  `ROOM_STALL_S` seconds (default 900). The bound covers the status only: a paste
-  still needs an empty box. With a box in use at that bound, or for `ROOM_STALL_S`
-  seconds on an idle session, the waiter logs `gave up`, leaves the files in
-  `inbox/` and frees its lock, and the session's next tool call or prompt delivers
-  them. A waiter whose lane has no `.surface` (files only moved in from a
-  predecessor) logs `no surface` and exits. A failed paste puts the files back and backs off (2 s, doubling to 30 s); after
-  `ROOM_PASTE_TRIES` failures (default 8) the waiter exits and leaves the queue to
-  the session's hook or the next send. It
-  exits when the queue is empty or the session is gone. Its decisions are one line
-  each in `state/room/waiter.log`, which `prune` and every new waiter cut to its
-  newest half once it passes 1 MB.
-- The room guard: `room.sh` stamps the time of every paste into a Claude session
-  in `inbox/SESSION-ID/.pasted` (the last 20, epoch ms) before it pastes. When a
-  prompt starting with `[room ` follows a `[Request interrupted by user for tool
-  use]` row within 2 s after a stamp, the hook tells the session the cancel came
-  from the delivery.
-
-Switch off: `touch ~/.claude/lex-claude/state/room/.noqueue` makes every send
-paste as before; remove the file to turn the queue on. `prune` leaves the file
-and the `inbox/` root alone and removes only an idle session's empty inbox dir.
-
-Rollback: revert the commit that adds the three `room-inbox` entries in
-`wire_hook`, keep its `lex-claude/room-inbox` strip lines, and run `lc update`:
-every account's `settings.json` loses the hooks. `room-inbox.sh` stays in the tree,
-so a running session that still lists it gets a no-op. To undo at once, restore
-`settings.json.bak.TIMESTAMP` next to each account's `settings.json`.
+The bridge wakes a Claude session with `cmux agent message` on the surface its process runs in
+(`CMUX_SURFACE_ID` in the process environment, read with `ps eww`). `room-inbox.sh --native-wait`
+is an `asyncRewake` hook on `SessionStart` and `Stop`: cmux waits for a message, then exits 2
+with the message on stderr. Claude receives it as a system reminder. A room nudge is replaced
+with the session's unread room lines. If hooks already delivered those lines, the waiter stays
+armed without starting a model turn. Direct cmux messages remain intact, including batches
+mixed with stale room nudges. On `PostToolUse` and `UserPromptSubmit` the hook adds the native
+inbox's messages and the new room lines to the turn. It does nothing for a subagent call
+(`agent_id` in the input) or a session whose kind is not `interactive`.
+Use `cmux agent inbox --surface REF --json` for delivery state.
 
 Wiring every account also adds the subagent-brief hook (`PreToolUse` on `Agent`)
 and the `retry.sh` hook (`PostToolUseFailure`) to the alt accounts, which lack them
@@ -613,8 +542,8 @@ today. This is intended.
 `lc doctor` checks that every absolute path in the wired hook commands exists.
 `lc update` wires `~/.claude/settings.json` and every `~/.claude-*/settings.json`.
 
-Test: `python3 tests/integration_room_inbox.py` (real cmux and processes in a
-temp HOME; the cases that paste need a running cmux).
+Test: `python3 tests/integration_room_inbox.py` (real cmux, ngircd and processes in a
+temp HOME).
 
 ### Lane
 
@@ -704,7 +633,7 @@ lc move --to <account> [--dry-run] [ID...]         # resume live sessions on ano
 lc move --restart [--message TEXT] [ID...]         # restart live sessions in place, each on its own account (fresh hooks and env)
 lc say [#CHAN] TEXT                                # a line in the lanes' room (IRC): #general, #gate, #lead-NAME
 lc irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status
-lc room --to NAME... MESSAGE                       # ring live sessions of this repo (a lane skips its own account)
+lc say --to NAME... MESSAGE                        # a room line to those live sessions, which wakes them
 lc lane [--account NAME] [TASK | -]                # start a lane with the kickoff (team/LANE.md in a team repo, else docs/LANE.md); - reads TASK from stdin
 lc team [on|off]                                   # team mode for this repo; alert on|off, role R, who R, config KEY
 lc claim take|release|check|status|whoami          # claims on the resources in .claude/team.json
@@ -947,9 +876,9 @@ lex-claude/
 ├── usage.sh                     ← usage logger + `lc usage` report (debloat aid)
 ├── statusline-command.sh        ← managed statusline
 ├── move.sh                      ← `lc move`: resume live sessions on the other account
-├── room.sh                      ← `lc room --to`: rings, the busy-lane queue and its waiter
+├── room.sh                      ← the live sessions of a repo, for lc winddown
 ├── room-inbox.sh                ← PostToolUse/Stop/UserPromptSubmit: delivers queued room messages
-├── room-lib.sh                  ← helpers shared by room.sh and room-inbox.sh
+├── room-lib.sh                  ← helpers shared by room-inbox.sh, move.sh and lc winddown
 ├── room-irc.py                  ← `lc say` / `lc irc`: the lanes' room, an ngircd server and its bridge
 ├── room_events.py               ← durable room messages, request ownership and hook receipts
 ├── lane.sh                      ← `lc lane`: start a lane from the kickoff text

@@ -50,8 +50,10 @@ reactions on an owner line list the live recipients who have not reacted yet.
 """
 
 import asyncio
+import contextlib
 import fcntl
 import glob
+import io
 import json
 import os
 import re
@@ -434,6 +436,17 @@ def addressed(text, nick, role="", topics=()):
     return bool(groups & ({nick.lower(), role, role + "s"} if role else {nick.lower()}) or groups & {t.lower() for t in topics})
 
 
+def surface_of(pid):
+    """The cmux surface a Claude session runs in: CMUX_SURFACE_ID in its process environment, else ""."""
+    try:
+        out = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(int(pid))],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
+    m = re.search(r"(?<=\s)CMUX_SURFACE_ID=([0-9A-Fa-f-]{36})(?=\s|$)", out)
+    return m[1] if m else ""
+
+
 def roll_call(text):
     return bool(re.search(r"(?<![\w@])@all(?![\w-])", text, re.I) or
                 re.fullmatch(r"status[.!?]?", text.strip(), re.I))
@@ -709,6 +722,28 @@ class Bridge:
         waiting = sorted(self.clients[k].nick for k in self.events.unreacted(ref)
                          if k in self.clients and k not in self.gone and self.present(self.clients[k]))
         return "\nNot yet: " + ", ".join(waiting) if waiting else "\nEvery live recipient has reacted."
+
+    def address(self, text, names):
+        """lc say --to NAME: the line opens with an @ for each named session that is live in the room. Refused
+        when none is; the answer names the ones that were not."""
+        if not names:
+            return text, ""
+        live = [x for k, x in self.clients.items() if k not in self.gone and (x.cwd or codex_membership(k)) and self.present(x)]
+        found, missing = [], []
+        for name in names:
+            hit = next((x.nick for x in live if name.lower() in (x.nick.lower(), x.name.lower())), "")
+            if hit:
+                found.append(hit)
+            else:
+                missing.append(name)
+        if not found:
+            raise ValueError("not live in the room: " + ", ".join(missing))
+        heads = " ".join("@" + n for n in dict.fromkeys(found) if not addressed(text, n))
+        if heads:
+            # A line that opens with a verb keeps it first: the @s go at its end.
+            text = text + " " + heads if parse(text, self.verbs)[0] else heads + " " + text
+        reached = [n for n in names if n not in missing]
+        return text, "to: " + ", ".join(reached) + ("; not live: " + ", ".join(missing) if missing else "")
 
     def resolve(self, target):
         if not target.startswith("@"):
@@ -1062,18 +1097,18 @@ class Bridge:
                 asyncio.ensure_future(self.wake(c, row["channel"], row["nick"]))
 
     async def wake(self, c, chan, nick):
+        """One nudge through the session's native cmux inbox: it reads the room at its next hook."""
         if not c.cwd or c.key in self.gone:
             return
-        room = os.environ.get("LEX_CLAUDE_ROOM_DIR") or os.path.expanduser("~/.claude/lex-claude/state/room")
-        # Native inboxes accept busy lanes; only the legacy paste path needs this guard.
-        if c.status not in ("idle", "shell") and any(os.path.exists(os.path.join(room, f)) for f in (".legacy", ".noqueue")):
-            return
         print(f"wake {c.nick}: {chan} {nick}", flush=True)
-        env = {**os.environ, "LC_ROOM_FROM": nick, "LC_ROOM_NOLOG": "1"}
+        surface = await asyncio.to_thread(surface_of, c.pid)
+        if not surface:
+            print(f"room delivery failed {c.nick}: no cmux surface for pid {c.pid}", file=sys.stderr, flush=True)
+            return
         try:
             p = await asyncio.create_subprocess_exec(
-                "bash", os.path.join(HERE, "room.sh"), "room", "--to", c.name, "--wait", "0", "--", ROOM_NUDGE,
-                cwd=c.cwd, env=env, stdin=subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                "cmux", "agent", "message", surface, "--from", nick, "--", ROOM_NUDGE,
+                stdin=subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         except OSError as e:
             print(f"room delivery failed {c.nick}: {e}", file=sys.stderr, flush=True)
             return
@@ -1263,24 +1298,15 @@ class Bridge:
                     for piece in message_pieces(text):
                         c.send(f"PRIVMSG {chan} :{piece}")
                     record(chan, c.nick, text, "m", now)
-            elif req["op"] in ("say", "ring"):
-                # A ring's record is only logged: room.sh already delivered the ring, so it wakes nobody.
-                ring = req["op"] == "ring"
+            elif req["op"] == "say":
                 # One message: its lines stay together, a list written on one line is broken into its items.
                 text = layout(req["text"])
                 if SECRET.search(text):
                     raise ValueError("refused: the line looks like a secret")
-                if ring:
-                    home = chan or "#general"
-                    self.join(c, home)
-                    pieces = list(message_pieces(text, self.pills(c)))
-                    for piece in pieces:
-                        c.send(f"PRIVMSG {home} :{piece}")
-                    record(home, c.nick, text, "r")
-                else:
-                    ref, info = self.publish(c, chan, text)
-                    home = self.events.get(event_id(ref))["channel"]
-                chan = home
+                text, reached = self.address(text, req.get("to") or [])
+                ref, info = self.publish(c, chan, text)
+                info = "\n".join(x for x in (info, reached) if x)
+                chan = self.events.get(event_id(ref))["channel"]
             elif req["op"] == "join":
                 if chan == "#lex" and not self.in_lex(c):
                     raise ValueError(f"#lex holds only the sessions waiting for {OWNER}: say Need: {OWNER} <question>")
@@ -1410,10 +1436,10 @@ def me():
     return ("lex", "Lex") if sys.stdin.isatty() else ("from-script", "script")
 
 
-def call(op, chan, text="", identity=None):
+def call(op, chan, text="", identity=None, **extra):
     key, name = identity or me()
     membership = codex_membership(key)
-    req = {"op": op, "key": key, "name": name, "chan": chan, "text": text}
+    req = {"op": op, "key": key, "name": name, "chan": chan, "text": text, **extra}
     if membership:
         req["runtime"] = {"path": os.environ.get("PATH", ""),
                           "home": os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"),
@@ -1446,14 +1472,18 @@ def chan_and_rest(args):
     return "", args
 
 
-def cmd_say(args, ring=False):
+def cmd_say(args):
+    to = []
+    while len(args) >= 2 and args[0] == "--to":
+        to.append(args[1])
+        args = args[2:]
     chan, rest = chan_and_rest(args)
     text = " ".join(rest).strip()
     if not text:
-        die("usage: lc say [#chan] TEXT")
+        die("usage: lc say [--to NAME]... [#chan] TEXT")
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
-    out = call("ring" if ring else "say", chan, text)
+    out = call("say", chan, text, to=to) if to else call("say", chan, text)
     print(f"said in {out['chan']} as {out['nick']}" + (f" ({out['event']})" if out.get("event") else "") +
           (f"\n{out['info']}" if out.get("info") else ""))
 
@@ -1667,6 +1697,31 @@ def hook_lines(args, events):
             f.write(str(next_seen))
     except OSError:
         return
+
+
+def cmd_sendmessage(hook):
+    """PreToolUse on SendMessage (docs/design-one-room.md, rule 5): a message from a team-repo session to a session
+    live in the room goes to the room as one @TO line, and the tool call is denied once the bridge returns the
+    event id. A target outside the room, a session outside a team repo or a failed post lets the call through."""
+    tool = hook.get("tool_input") or {}
+    to, message = tool.get("to"), tool.get("message")
+    sid = str(hook.get("session_id", "")).lower()
+    if hook.get("tool_name") != "SendMessage" or not isinstance(to, str) or not isinstance(message, str) or not message.strip():
+        return
+    session = next((x for x in sessions() if x["sessionId"] == sid and x.get("kind", "interactive") == "interactive"), None)
+    if not session or not team_root(hook.get("cwd") or session.get("cwd") or "") or SECRET.search(message):
+        return
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            out = call("say", "", layout(message), identity=(sid, session["name"]), to=[to])
+    except SystemExit:
+        return
+    if not out.get("event"):
+        return
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": f"Sent to the room instead, as {out['event']} in {out['chan']} (@{to}): the room "
+                                    "reaches every session on every account and keeps the history. Do not resend it."}}))
 
 
 def bridge_healthy():
@@ -1907,8 +1962,8 @@ def main(argv):
     cmd, args = (argv[0] if argv else ""), argv[1:]
     if cmd == "serve":
         serve()
-    elif cmd in ("say", "ring"):
-        cmd_say(args, cmd == "ring")
+    elif cmd == "say":
+        cmd_say(args)
     elif cmd == "read":
         cmd_read(args)
     elif cmd == "name":
@@ -1943,6 +1998,8 @@ def main(argv):
         if session and hook.get("tool_use_id") and tool.get("to") and tool.get("message"):
             call("observe", "#steps", json.dumps({"tool_id": hook["tool_use_id"], "to": tool["to"], "message": tool["message"]}),
                  identity=(sid, session["name"]))
+    elif cmd == "sendmessage":
+        cmd_sendmessage(json.load(sys.stdin))
     elif cmd == "roles-sync":
         refresh_roles(args[0].lower() if args else "")
     elif cmd in ("up", "down", "status", "client"):

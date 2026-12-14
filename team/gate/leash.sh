@@ -75,13 +75,14 @@ lane_of() {
   printf '%s' "$lane"
 }
 
-# ring <lane> <text>: sends through lc room; RING_OUT holds lc's answer. lc
-# prints "sent to <name>. 0 failed.", or "sent to <name>, <name>. 0 failed."
-# when two live sessions share the name.
+# ring <lane> <text>: one @<lane> line in the room from the nick leash (lc say --to),
+# in #gate for a text that opens with "gate: ". It fails when the lane is not live
+# in the room. RING_OUT holds lc's answer.
 RING_OUT=""
 ring() {
-  RING_OUT=$(cd "$REPO" && timeout 60 "$LC" room --to "$1" --wait 0 "$2" </dev/null 2>&1 9>&-) \
-    && printf '%s\n' "$RING_OUT" | grep -E "^sent to $1(,? $1)*\. 0 failed\." >/dev/null
+  local chan="#general" text="$2"
+  case "$text" in "gate: "*) chan="#gate" text=${text#gate: } ;; esac
+  RING_OUT=$(cd "$REPO" && LC_ROOM_FROM=leash timeout 60 "$LC" say --to "$1" "$chan" "$text" </dev/null 2>&1 9>&-)
 }
 
 memory_lane() {
@@ -124,7 +125,7 @@ ring_verdicts() {
       echo "$id" >> "$RUNG"
       continue
     fi
-    # The verdict word, read as wait.sh reads it. Two live sessions with one name both get the ring: "sent to <name> <name>".
+    # The verdict word, read as wait.sh reads it.
     word=$(awk -v id="$id" '
       /^[^ ]+( [0-9a-f]+)?: (PASS|FIX|REJECT)/ && index($0, id ": ") == 1 { v = $2; sub(/[^A-Z]+$/, "", v); print v; exit }' "$GATE_DIR/verdicts.md")
     if [ -n "$word" ] && ring "$lane" "gate: $id: $word. Entry in $GATE_DIR/verdicts.md."; then
