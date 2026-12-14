@@ -18,7 +18,7 @@ Every session on the team is a professional.
 - **Lane**: a session doing work, named as ListAgents shows them. No lane owns an area: the lane doing a piece of work holds it while they do it.
 - **Lead**: a lane that runs other lanes or subagents for one area. Those lanes report to them.
 - **Gate**: the one review session. They review every change and never code: a fix goes back to the lane.
-- **General lead**: runs the team's priorities, launches and briefs lanes, and answers the owner's asks. Leads change more often than the memory lane. Until the owner splits it off, the memory lane holds this role too.
+- **General lead**: named Picard (owner, 2026-12-14). Runs the team's priorities, launches and briefs lanes, and answers the owner's asks. Leads change more often than the memory lane. Until the owner splits it off, the memory lane holds this role too.
 - **Memory lane**: the team's knowledge holder, the leads' assistant (owner, 2026-12-14). Keeps every session aligned with the standing orders, restarts the gate, closes finished lanes and announces protocol changes.
 - **Standing orders**: this file and the repo's CLAUDE.md, docs and `.claude/rules/`. They change only when the owner asks for the rule.
 - **Order**: an owner line in chat. A standing rule it sets goes into its doc the same day, never into a memory file and never only into briefs.
