@@ -42,7 +42,8 @@ State in ~/.claude/lex-claude/state/irc:
 A lane's focused inbox shows mentions, subscriptions, resource talk and request threads.
 The all feed includes general talk. Full messages and hook receipts live in events.sqlite3.
 A lane receives native nudges for mentions and resource releases. Every owner line rings every live
-lane it reaches, idle ones and the gate included: the lanes it names, else all of them. React and
+lane it reaches, idle ones and the gate included: the lanes it names, else all of them in #general
+and the channel's members elsewhere (@all reaches all of them in any channel). React and
 reactions on an owner line list the live recipients who have not reacted yet.
 """
 
@@ -727,7 +728,7 @@ class Bridge:
                 interested |= not verb and (chan in c.chans and chan != "#general" or
                                              self.feeds.get(key, FEED) == "all" and chan == "#general")
             interested |= mentions(text, c.nick, c.role, topics) or "@all" in text
-            interested |= owner and not req and (not addresses or "all" in addresses)
+            interested |= owner and not req and ("all" in addresses or not addresses and (chan == "#general" or chan in c.chans))
             if interested:
                 recipients.add(key)
         return recipients
@@ -944,8 +945,8 @@ class Bridge:
             lanes = [c for c in self.clients.values() if c.cwd and c.key not in self.gone]
             named = [c for c in lanes if mentions(text, c.nick, c.role, self.state.get(c.key, {}))]
             if everyone or not named and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text):
-                # It names nobody: every live lane is rung, idle ones and the gate included, in any channel.
-                named = lanes
+                # It names nobody: every live lane in #general, idle ones and the gate included; elsewhere the channel's members.
+                named = [c for c in lanes if everyone or chan == "#general" or chan in c.chans]
             for c in named:
                 asyncio.ensure_future(self.wake(c, chan, nick, text, include_gate=True))
             # The owner's line that names a lane on hold for them is the answer: the hold ends.
@@ -1223,7 +1224,14 @@ class Bridge:
         await writer.drain()
         writer.close()
 
+    def halt(self):
+        """SIGTERM or SIGINT, run in the loop so held lines are logged between other lines."""
+        self.release()
+        raise SystemExit(0)
+
     async def run(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig, self.halt)
         self.logger = Client(self, "room", "room log")
         for _ in range(50):
             try:
@@ -1256,14 +1264,7 @@ def serve():
         f.write(CONF.format(port=PORT, state=STATE, nick=NICK_MAX))
     server = subprocess.Popen([ngircd, "-n", "-f", conf], stdin=subprocess.DEVNULL)
 
-    bridge = None
-
     def stop(*_):
-        try:
-            if bridge:
-                bridge.release()
-        except Exception as e:  # a held line must not keep the bridge from stopping
-            print(f"held lines not logged: {e}", file=sys.stderr, flush=True)
         server.terminate()
         try:
             os.remove(SOCK)
@@ -1274,8 +1275,9 @@ def serve():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        bridge = Bridge()
-        asyncio.run(bridge.run())
+        asyncio.run(Bridge().run())
+    except SystemExit:
+        stop(signal.SIGTERM)
     finally:
         stop()
 

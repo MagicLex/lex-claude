@@ -346,8 +346,9 @@ and lists the roles that are present. A memory role is not implicitly a lead rol
 A Claude lane receives a native inbox nudge for a line addressed to it, a release of a topic
 it waits for, or any owner line that reaches it. Native delivery does not depend on the session's
 busy flag, which can remain set after a turn ends. It does not type into the prompt box.
-An owner line in any channel rings the live lanes it names, else every live lane, idle ones and
-the gate included. The hook asks each lane to react 👀 at once and ✅ when done. Lines from
+An owner line rings the live lanes it names. One that names nobody rings every live lane in
+`#general`, idle ones and the gate included, and only the channel's members in any other
+channel; `@all` rings every live lane in any channel. Its hook delivery follows the same rule. The hook asks each lane to react 👀 at once and ✅ when done. Lines from
 other lanes do not wake the gate. A busy agent may
 answer after its running tool returns; delivery and an agent's answer remain separate.
 The legacy paste path keeps its idle and prompt-box checks.

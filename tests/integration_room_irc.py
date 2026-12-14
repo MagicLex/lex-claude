@@ -1219,18 +1219,29 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertTrue(wait_for(lambda: len(wakes()) >= len(expected), 10), self.bridge_out()[start:])
         self.assertCountEqual(wakes(), expected)
 
-    def test_owner_line_rings_every_live_claude_in_any_channel_and_asks_for_a_reaction(self):
+    def test_owner_line_rings_every_live_claude_in_general_and_only_members_elsewhere(self):
+        def wakes(start):
+            return re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
+        # A side channel: an owner line that names nobody reaches its members only, ring and hook.
+        side, member, outsider = f"#side{TAG}", self.names[1], f"t{TAG}-idle"
+        self.ask(member, "join", "", chan=side)
+        start = len(self.bridge_out())
+        aside = "side channel talk " + uuid.uuid4().hex[:8]
+        self.assertEqual(self.lc("say", side, aside, sender="Lex").returncode, 0)
+        self.assertTrue(wait_for(lambda: wakes(start), 10), self.bridge_out()[start:])
+        time.sleep(1)
+        self.assertEqual(wakes(start), [self.nicks()[self.sids[member]]["nick"]])
+        self.assertIn(aside, self.lc("hook", self.sids[member], "--force").stdout)
+        self.assertNotIn(aside, self.lc("hook", self.sids[outsider], "--force").stdout)
+        # #general: every live lane.
         expected = [v["nick"] for k, v in self.nicks().items() if k in self.sids.values()]
-        for chan in ("#general", "#lex"):
-            start = len(self.bridge_out())
-            marker = "everyone please rename " + uuid.uuid4().hex[:8]
-            self.assertEqual(self.lc("say", chan, marker, sender="Lex").returncode, 0)
-            def wakes():
-                return re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
-            self.assertTrue(wait_for(lambda: len(wakes()) >= len(expected), 10), self.bridge_out()[start:])
-            time.sleep(1)
-            self.assertCountEqual(wakes(), expected, chan)
-        hook = self.lc("hook", self.sids[f"t{TAG}-idle"], "--force").stdout
+        start = len(self.bridge_out())
+        marker = "everyone please rename " + uuid.uuid4().hex[:8]
+        self.assertEqual(self.lc("say", "#general", marker, sender="Lex").returncode, 0)
+        self.assertTrue(wait_for(lambda: len(wakes(start)) >= len(expected), 10), self.bridge_out()[start:])
+        time.sleep(1)
+        self.assertCountEqual(wakes(start), expected)
+        hook = self.lc("hook", self.sids[outsider], "--force").stdout
         self.assertIn(marker, hook)
         self.assertIn("react to each at once with lc irc react EVENT 👀", hook)
         self.assertNotIn("Reply to the owner's asks in the room", hook)
