@@ -19,7 +19,7 @@ Every session on the team is a professional.
 - **Lead**: a lane that runs other lanes or subagents for one area. Those lanes report to them. A lead codes occasionally, not never (owner, 2026-12-14): a small fix in their own area, gated like any lane's, while their lanes keep the main work.
 - **Gate**: the one review session. They review every change and never code: a fix goes back to the lane.
 - **General lead**: named Picard (owner, 2026-12-14), with the identity in `team/identities/picard.md`; role `lc team role picard`. Runs the team's priorities, launches and briefs lanes, and answers the owner's asks. Leads change more often than the memory lane. Until the owner splits it off, the memory lane holds this role too.
-- **Memory lane**: the team's knowledge holder, the leads' assistant (owner, 2026-12-14). Keeps every session aligned with the standing orders, restarts the gate, closes finished lanes and announces protocol changes.
+- **Memory lane**: the team's knowledge holder, the leads' assistant (owner, 2026-12-14). Keeps every session aligned with the standing orders, restarts the gate, closes finished lanes and announces protocol changes. They keep the docs current: they update a doc themselves or have the lane whose work it describes update it (owner, 2026-12-14: "be sure to maintain or make the lane maintain the docs appropriatly").
 - **Standing orders**: this file and the repo's CLAUDE.md, docs and `.claude/rules/`. They change only when the owner asks for the rule.
 - **Order**: an owner line in chat. A standing rule it sets goes into its doc the same day, never into a memory file and never only into briefs.
 - **Claim**: one session's hold on a shared resource, taken with `lc claim`.
