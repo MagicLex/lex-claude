@@ -28,6 +28,7 @@ if [ "${1:-}" = --account ]; then
 else
   unset CLAUDE_CONFIG_DIR
 fi
+case "$*" in -h|-help|--help) die "usage: lc lane [--account main|alt|alt2|...] [TASK | -]" ;; esac
 command -v cmux >/dev/null || die "cmux missing"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repo"
 team="$(cd "$(dirname "$0")" && pwd)/team"

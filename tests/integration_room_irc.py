@@ -1130,6 +1130,23 @@ w.hook_timer(500, 1, 1, "check", "")
             leash.wait(10)
             log.close()
 
+    def test_7c_a_lone_help_flag_sends_nothing(self):
+        before = self.log()
+        for args in (["say", "--help"], ["say", "#general", "-h"], ["say", "--to", self.names[0], "-help"]):
+            r = self.lc(*args, sender="t-help")
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("usage: lc say", r.stderr)
+        r = subprocess.run(["bash", os.path.join(ROOT, "bin", "lex-claude"), "room", "--help"], env={**self.env, "LEX_CLAUDE_NO_AUTO_UPDATE": "1"},
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("usage: lc say", r.stderr)
+        r = subprocess.run(["bash", os.path.join(ROOT, "lane.sh"), "--account", "alt", "--help"], cwd=self.repo,
+                           env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("usage: lc lane", r.stderr)
+        time.sleep(1)
+        self.assertEqual(self.log(), before)
+
     def test_9_a_long_line_is_logged_whole_and_sent_in_pieces(self):
         c = socket.create_connection(("127.0.0.1", self.port))
         c.sendall(b"NICK Lex3\r\nUSER lex 0 * :Lex\r\nJOIN #general\r\n")

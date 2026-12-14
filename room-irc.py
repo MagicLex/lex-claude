@@ -1479,7 +1479,8 @@ def cmd_say(args):
         args = args[2:]
     chan, rest = chan_and_rest(args)
     text = " ".join(rest).strip()
-    if not text:
+    # A lone help flag is a question about the verb, never a room line.
+    if not text or text in ("-h", "-help", "--help"):
         die("usage: lc say [--to NAME]... [#chan] TEXT")
     if SECRET.search(text):
         die("refused: the line looks like a secret (a key, a token, a password or the protected source). Nothing was sent.", 3)
