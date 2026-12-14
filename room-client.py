@@ -587,10 +587,11 @@ def lanes_render(data, remaining):
     columns = w.window_get_integer(window, "win_chat_width") if window else int(w.info_get("term_width", "") or 100)
     height = w.window_get_integer(window, "win_chat_height") if window else int(w.info_get("term_height", "") or 30) - 4
     name_w = max([4] + [w.strlen_screen(v["nick"]) for v in live.values()]) + 2
-    rest = max(20, columns - name_w - 6)
+    pct_w = 9  # "standing" and a space
+    rest = max(20, columns - name_w - pct_w)
     next_w = rest * 3 // 5
     block_w = rest - next_w - 2
-    lines = [w.color("bold") + cut("lane", name_w) + cut("   %", 6) + cut("next action", next_w) + "  " + cut("blocker", block_w) + w.color("reset")]
+    lines = [w.color("bold") + cut("lane", name_w) + cut("%".rjust(pct_w - 1), pct_w) + cut("next action", next_w) + "  " + cut("blocker", block_w) + w.color("reset")]
     entries = sorted(live.items(), key=lambda kv: kv[1]["nick"].lower())
     if len(entries) > height - 1:
         entries, hidden = entries[:height - 2], len(entries) - (height - 2)
@@ -600,12 +601,15 @@ def lanes_render(data, remaining):
         row = rows.get(key)
         name = w.color(w.info_get("nick_color_name", v["nick"]) or "default") + cut(v["nick"], name_w) + w.color("reset")
         if not row:
-            lines.append(name + w.color("238") + cut("   -", 6) + cut("no row yet", next_w) + w.color("reset"))
+            lines.append(name + w.color("238") + cut("-".rjust(pct_w - 1), pct_w) + cut("no row yet", next_w) + w.color("reset"))
             continue
         pct = row.get("pct", 0)
-        ink = w.color("green" if pct >= 100 else "default")
+        if pct is None:
+            ink, shown = w.color("cyan"), "standing"
+        else:
+            ink, shown = w.color("green" if pct >= 100 else "default"), f"{pct}%".rjust(pct_w - 1)
         blocker = row.get("blocker") or "-"
-        lines.append(name + ink + cut(f"{pct:>4}%", 6) + w.color("reset") + cut(row.get("next", ""), next_w) + "  "
+        lines.append(name + ink + cut(shown, pct_w) + w.color("reset") + cut(row.get("next", ""), next_w) + "  "
                      + w.color("red" if row.get("blocker") else "238") + cut(blocker, block_w) + w.color("reset"))
     if hidden:
         lines.append(w.color("238") + f"+{hidden} more lanes" + w.color("reset"))

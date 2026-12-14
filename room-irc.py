@@ -1857,8 +1857,9 @@ ROWS_LOCK = os.path.join(STATE, "rows.lock")
 
 def cmd_row(args):
     """Set this lane's row in the owner's lanes table. It writes rows.json only: no room line, no wake."""
-    usage = 'usage: lc irc row PERCENT "next action" "blocker or -" | lc irc row clear'
-    if args != ["clear"] and (len(args) != 3 or not re.fullmatch(r"\d{1,3}%?", args[0]) or int(args[0].rstrip("%")) > 100):
+    usage = 'usage: lc irc row PERCENT|- "next action" "blocker or -" | lc irc row clear'
+    # "-" is a standing lane (the memory lane, the gate, a reader): no percent, shown as "standing".
+    if args != ["clear"] and (len(args) != 3 or not (args[0] == "-" or re.fullmatch(r"\d{1,3}%?", args[0]) and int(args[0].rstrip("%")) <= 100)):
         die(usage)
     key, name = me()
     if key == "lex" or key.startswith("from-"):
@@ -1876,7 +1877,7 @@ def cmd_row(args):
         if args == ["clear"]:
             rows.pop(key, None)
         else:
-            rows[key] = {"name": name, "pct": int(args[0].rstrip("%")), "next": clean(args[1]),
+            rows[key] = {"name": name, "pct": None if args[0] == "-" else int(args[0].rstrip("%")), "next": clean(args[1]),
                          "blocker": "" if args[2].strip() in ("", "-") else clean(args[2]), "at": int(time.time())}
         # Rows of ended sessions are dropped here; the client hides them at once. A Claude session is
         # live while its session file exists, a Codex thread while the bridge lists it.
@@ -1891,7 +1892,9 @@ def cmd_row(args):
         with open(tmp, "w") as f:
             json.dump(rows, f)
         os.replace(tmp, path)
-    print(f"row {name}: " + ("cleared" if args == ["clear"] else f"{rows[key]['pct']}% | {rows[key]['next']} | {rows[key]['blocker'] or '-'}"))
+    if args != ["clear"]:
+        pct = "standing" if rows[key]["pct"] is None else f"{rows[key]['pct']}%"
+    print(f"row {name}: " + ("cleared" if args == ["clear"] else f"{pct} | {rows[key]['next']} | {rows[key]['blocker'] or '-'}"))
 
 
 def cmd_client():

@@ -458,6 +458,7 @@ command pipe. It gives:
 
   ```bash
   lc irc row 40 "wire the client buffer" "-"     # blocker "-" for none; writes state/irc/rows.json only
+  lc irc row - "reads the gate queue" "-"        # "-" for a standing lane (memory lane, gate, reader): shown as standing
   lc irc row clear                               # remove this lane's row
   ```
 
