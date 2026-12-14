@@ -83,6 +83,13 @@ CONTEXT_LINES = 3  # the lines before a talk line that go with it, each cut at C
 CONTEXT_CHARS = 200
 CONTEXT_S = 900
 PIECE = 380  # Payload bytes, leaving space for the server prefix, channel and CRLF.
+# weechat splits a PRIVMSG longer than its limit at the last space that fits and sends the pieces
+# anti_flood (2000 ms) apart; ngircd refuses a longer line. Its limit reserves ":nick!user@host " with
+# the server's NICKLEN (NICK_MAX here) and weechat's defaults USERLEN 10 and HOSTLEN 63, then
+# "PRIVMSG <chan> :" (weechat 4.10.5 src/plugins/irc/irc-message.c:1041-1052, 1739-1753).
+WEECHAT_PREFIX = 1 + NICK_MAX + 1 + 10 + 1 + 63 + 1
+PIECE_GAP_S = 3.0  # How long a line that ends at the limit waits for its next piece.
+PIECE_WORD = 100  # A next piece that opens with a longer word is not waited for.
 MORE = "\u2060"  # word joiner, zero width: opens every piece of a message after its first
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
@@ -374,6 +381,22 @@ def lines(chan, after=0):
         return
 
 
+def split_limit(chan):
+    """The most text bytes weechat sends in one PRIVMSG to chan."""
+    return 512 - 2 - WEECHAT_PREFIX - len("PRIVMSG ") - len(chan.encode()) - len(":")
+
+
+def joiner(piece, nxt, chan):
+    """How weechat cut one message between piece and nxt ("" inside a word, " " at a space), or None
+    when piece is a whole message: it would have taken nxt's first word had it been one message."""
+    limit, size = split_limit(chan), len(piece.encode())
+    if size > limit:
+        return None
+    if " " not in piece and size >= limit - 3:
+        return ""
+    return " " if size + 1 + len(nxt.split(" ", 1)[0].encode()) > limit else None
+
+
 def short(text, n=CONTEXT_CHARS):
     text = " ".join(text.split())
     return text[:n] + ("…" if len(text) > n else "")
@@ -493,6 +516,7 @@ class Bridge:
         self.joins = self.load_joins()
         self.load_room()
         self.events = Events(STATE)
+        self.held = {}  # (nick, chan) -> (message so far, its last piece, timer): pieces weechat split
 
     def load_joins(self):
         try:
@@ -795,20 +819,48 @@ class Bridge:
         if m:
             nick, chan, text = m.groups()
             if not any(c.nick == nick for c in self.clients.values()):
-                self.said(chan.lower(), nick, text)
-                if chan.lower() == "#room":
-                    try:
-                        response = self.command("irc-" + nick, text)
-                    except (ValueError, KeyError) as e:
-                        response = str(e)
-                    for row in response.splitlines():
-                        for piece in message_pieces(row):
-                            self.logger.send(f"PRIVMSG #room :{piece}")
-                    self.save()
+                self.piece(nick, chan.lower(), text)
             return
         m = re.match(r":\S+ 322 \S+ (#\S+) ", line)
         if m and chan_ok(m.group(1).lower()):
             self.logger.join(m.group(1).lower())
+
+    def piece(self, nick, chan, text):
+        """One PRIVMSG from an outside client. A piece weechat cut from a longer message waits up to
+        PIECE_GAP_S for the next one, so the message is one event with one ring."""
+        key = (nick, chan)
+        whole = text
+        held = self.held.pop(key, None)
+        if held:
+            held[2].cancel()
+            join = joiner(held[1], text, chan)
+            if join is None:
+                self.outside_line(nick, chan, held[0])
+            else:
+                whole = held[0] + join + text
+        if split_limit(chan) - len(text.encode()) <= PIECE_WORD:
+            self.held[key] = (whole, text, asyncio.get_running_loop().call_later(PIECE_GAP_S, self.release, key))
+        else:
+            self.outside_line(nick, chan, whole)
+
+    def release(self, key=None):
+        """Log a held message: its wait is over, or (no key) the bridge stops."""
+        for k in [key] if key else list(self.held):
+            held = self.held.pop(k, None)
+            if held:
+                self.outside_line(k[0], k[1], held[0])
+
+    def outside_line(self, nick, chan, text):
+        self.said(chan, nick, text)
+        if chan == "#room":
+            try:
+                response = self.command("irc-" + nick, text)
+            except (ValueError, KeyError) as e:
+                response = str(e)
+            for row in response.splitlines():
+                for piece in message_pieces(row):
+                    self.logger.send(f"PRIVMSG #room :{piece}")
+            self.save()
 
     def place(self, c, chan, text):
         """Where a line goes, after its verb changed the speaker's status: (home, mirrors, a note for the speaker)."""
@@ -1204,7 +1256,14 @@ def serve():
         f.write(CONF.format(port=PORT, state=STATE, nick=NICK_MAX))
     server = subprocess.Popen([ngircd, "-n", "-f", conf], stdin=subprocess.DEVNULL)
 
+    bridge = None
+
     def stop(*_):
+        try:
+            if bridge:
+                bridge.release()
+        except Exception as e:  # a held line must not keep the bridge from stopping
+            print(f"held lines not logged: {e}", file=sys.stderr, flush=True)
         server.terminate()
         try:
             os.remove(SOCK)
@@ -1215,7 +1274,8 @@ def serve():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        asyncio.run(Bridge().run())
+        bridge = Bridge()
+        asyncio.run(bridge.run())
     finally:
         stop()
 

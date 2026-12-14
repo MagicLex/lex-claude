@@ -26,6 +26,7 @@ import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 IRC = os.path.join(ROOT, "room-irc.py")
 TAG = uuid.uuid4().hex[:6]
+PIECE_GAP = 3.0  # room-irc.py PIECE_GAP_S
 
 
 def free_port():
@@ -866,6 +867,77 @@ w.hook_timer(300, 0, 0, "check", "")
         self.assertTrue(all(len(l) < 420 for l in said))
         self.assertTrue(all(l.startswith("\u2060") for l in said[1:]))
         self.assertTrue(all(l.endswith("word") for l in said))
+        c.close()
+
+    def test_9_long_message_weechat_splits_is_one_event_and_one_ring(self):
+        target, sender = "split" + TAG, "wsplit" + TAG
+        self.sids[target] = self.session(target, "acct1")
+        self.assertTrue(wait_for(lambda: self.sids[target] in self.nicks()))
+        original = f"@{target} " + " ".join(f"word{i:03d}" for i in range(120)) + " ENDMARK"
+        self.assertGreater(len(original.encode()), 2 * 385)
+        probe, result = os.path.join(self.tmp, "split-probe.py"), os.path.join(self.tmp, "split-result.txt")
+        with open(probe, "w") as f:
+            f.write(f'''import weechat as w
+w.register("split_probe", "lc", "1", "MIT", "", "", "")
+sent = []
+def tick(data, remaining):
+    b = w.buffer_search("irc", "room.#general")
+    if b and not sent and w.buffer_get_integer(b, "nicklist_nicks_count") > 1:
+        w.command(b, {original!r})
+        sent.append(1)
+    elif sent:
+        sent.append(1)
+        if len(sent) > 40:
+            open({result!r}, "w").write("sent")
+            w.command("", "/quit")
+    return w.WEECHAT_RC_OK
+w.hook_timer(200, 0, 0, "tick", "")
+''')
+        client = subprocess.Popen(["weechat-headless", "-d", os.path.join(self.tmp, "weechat-split"), "-a",
+            "-r", f"/server add room 127.0.0.1/{self.port} -notls -nicks={sender} -autojoin=#general",
+            "-r", "/python load " + probe, "-r", "/connect room"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertEqual(client.wait(40), 0)
+        finally:
+            if client.poll() is None:
+                client.kill()
+                client.wait()
+        self.assertTrue(os.path.exists(result), "weechat did not send the line")
+        rows = [row for row in self.log().splitlines() if row.split("\t")[1:2] == [sender]]
+        self.assertEqual([row.split("\t", 2)[2] for row in rows], [original])
+        nick = self.nicks()[self.sids[target]]["nick"]
+        self.assertEqual(self.bridge_out().count(f"wake {nick}: #general {sender}\n"), 1)
+
+    def test_9_pieces_join_only_where_weechat_cut_them(self):
+        c = socket.create_connection(("127.0.0.1", self.port))
+        sender = "psplit" + TAG
+        c.sendall(f"NICK {sender}\r\nUSER p 0 * :p\r\nJOIN #general\r\n".encode())
+        time.sleep(1)
+        limit = 385  # weechat's text limit in #general at NICKLEN 31
+
+        def fill(tag, size):
+            text = tag + " " + "y" * (size - len(tag) - 3) + " z"
+            self.assertEqual(len(text), size)
+            return text
+
+        def send(*lines, gap=0.5):
+            for line in lines:
+                c.sendall(f"PRIVMSG #general :{line}\r\n".encode())
+                time.sleep(gap)
+
+        def rows():
+            return [row.split("\t", 2)[2] for row in self.log().splitlines() if row.split("\t")[1:2] == [sender]]
+
+        cut, nxt = fill("A1", limit - 4), "longword tail of A"  # 381 + 1 + 8 > 385: weechat cut here
+        whole, short = fill("B1", 300), "B2 fits"  # 300 + 1 + 2 <= 385: two messages
+        word = "C1" + "x" * (limit - 2)  # one word longer than the limit, cut inside it
+        late = fill("D1", limit - 4)
+        send(cut, nxt, whole, short, word, "C2tail")
+        send(late, gap=PIECE_GAP + 1)
+        send("longword D2")
+        self.assertTrue(wait_for(lambda: len(rows()) >= 6, 15), rows())
+        self.assertEqual(rows(), [cut + " " + nxt, whole, short, word + "C2tail", late, "longword D2"])
         c.close()
 
     def test_9b_a_line_goes_to_the_channel_of_its_call(self):

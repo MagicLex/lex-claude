@@ -368,6 +368,13 @@ of several lines, or a line over IRC's 512 bytes, goes out in pieces; each piece
 opens with a zero-width mark (U+2060). Pieces fit by UTF-8 bytes, including formatting and
 status blocks. Bold and colour continue across pieces. The log holds the message as one row.
 
+weechat splits a message typed in the room the same way: at the last space under its limit
+(385 bytes of text in `#general`), then sends the pieces 2 s apart (`anti_flood`). ngircd refuses
+a longer line. The bridge joins them back into one row, one event and one ring: a line that ends
+within 100 bytes of the limit waits up to 3 s for its next piece, and the next line from the same
+nick and channel joins it only when its first word would not have fit on that line
+(`split_limit` and `joiner` in `room-irc.py`).
+
 State in `~/.claude/lex-claude/state/irc/`:
 
 ```
