@@ -448,8 +448,9 @@ command pipe. It gives:
   lc irc row clear                               # remove this lane's row
   ```
 
-  A row writes no room line and wakes nobody. A lane shows while the bridge lists its session
-  (`nicks.json`): a lane with no row shows `no row yet`, and a row leaves when its session ends.
+  A row writes no room line and wakes nobody. A Claude lane shows while its session file exists
+  (`~/.claude*/sessions/`, removed by Claude Code at exit), and a Codex lane while the bridge lists
+  its thread. A lane with no row shows `no row yet`, and a row leaves when its session ends.
 
 The client script is `room-client.py`, installed as `python/autoload/room_at.py` by `lc irc client`
 and by `lc update` (`room-irc.py client-install`), which also reloads it in a running weechat.

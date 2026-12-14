@@ -1758,13 +1758,15 @@ def cmd_row(args):
         else:
             rows[key] = {"name": name, "pct": int(args[0].rstrip("%")), "next": clean(args[1]),
                          "blocker": "" if args[2].strip() in ("", "-") else clean(args[2]), "at": int(time.time())}
-        # Rows of sessions the room no longer lists are dropped here; the client hides them at once.
+        # Rows of ended sessions are dropped here; the client hides them at once. A Claude session is
+        # live while its session file exists, a Codex thread while the bridge lists it.
+        live = {d["sessionId"] for d in sessions()}
         try:
             with open(os.path.join(STATE, "nicks.json")) as f:
-                live = {k for k in json.load(f) if not k.startswith("_")}
-            rows = {k: v for k, v in rows.items() if k in live or k == key}
+                live |= {k for k in json.load(f) if k.startswith("codex-")}
         except (OSError, ValueError):
             pass
+        rows = {k: v for k, v in rows.items() if k in live or k == key}
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(rows, f)

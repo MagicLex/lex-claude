@@ -1,6 +1,7 @@
 """WeeChat room layout, mentions, completion and deliberate reactions."""
 
 import calendar
+import glob
 from contextlib import closing
 import os
 import json
@@ -11,7 +12,8 @@ import time
 import weechat as w
 
 w.register("room_at", "lex-claude", "2", "MIT", "Room messages and reactions", "shutdown", "")
-for key, value in {"highlight_bg": "235", "own_bg": "236", "owner_mention_bg": "237", "state": os.path.expanduser("~/.claude/lex-claude/state/irc")}.items():
+for key, value in {"highlight_bg": "235", "own_bg": "236", "owner_mention_bg": "237", "state": os.path.expanduser("~/.claude/lex-claude/state/irc"),
+                   "sessions": os.path.expanduser("~/.claude*/sessions/*.json")}.items():
     if not w.config_is_set_plugin(key):
         w.config_set_plugin(key, value)
 
@@ -556,13 +558,25 @@ def lanes_closed(data, buffer):
 
 
 def lanes_render(data, remaining):
-    """One row per live lane: name, % done, next action, blocker. Live means the bridge lists the session."""
+    """One row per live lane: name, % done, next action, blocker.
+
+    A Claude lane is live while its session file exists (Claude Code removes it at exit); a Codex
+    lane while the bridge lists its thread as present."""
     state = w.config_get_plugin("state")
+    live = {}
+    for path in glob.glob(w.config_get_plugin("sessions")):
+        try:
+            with open(path) as f:
+                d, _ = json.JSONDecoder().raw_decode(f.read())
+            if d.get("kind", "interactive") == "interactive" and d.get("sessionId"):
+                live[d["sessionId"].lower()] = {"nick": d.get("name") or d["sessionId"][:8]}
+        except (OSError, ValueError, AttributeError):
+            continue
     try:
         with open(os.path.join(state, "nicks.json")) as f:
-            live = {k: v for k, v in json.load(f).items() if not k.startswith(("_", "from-")) and v.get("present", True)}
+            live.update({k: v for k, v in json.load(f).items() if k.startswith("codex-") and v.get("present", True)})
     except (OSError, ValueError):
-        live = {}
+        pass
     try:
         with open(os.path.join(state, "rows.json")) as f:
             rows = json.load(f)

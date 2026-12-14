@@ -577,6 +577,7 @@ w.hook_timer(500, 1, 1, "check", "")
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 90, 0, 0))
         client = subprocess.Popen(["weechat", "-d", os.path.join(self.tmp, "weechat-lanes"), "-a",
             "-r", "/set plugins.var.python.room_at.state " + self.state,
+            "-r", "/set plugins.var.python.room_at.sessions " + self.env["LC_IRC_SESSIONS"],
             "-r", "/python load " + os.path.join(ROOT, "room-client.py"),
             "-r", "/python load " + probe],
             stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm-256color"})
@@ -604,9 +605,8 @@ w.hook_timer(500, 1, 1, "check", "")
         self.assertLessEqual(len(got["lines"]), got["height"])
         self.assertTrue(all(width <= got["width"] for width in got["widths"]), got)
 
-        # The session ends: the bridge drops it, and the next row write drops its row.
+        # The session ends: Claude Code removes its session file, and the next row write drops its row.
         os.remove(session_file)
-        self.assertTrue(wait_for(lambda: sid not in self.nicks(), 30))
         other, _, _ = self.row_as(f"t{TAG}-rower2", "5", "start", "waiting on dev0")
         with open(rows_path) as f:
             rows = json.load(f)
