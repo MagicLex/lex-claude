@@ -350,7 +350,11 @@ it waits for, or any owner line that reaches it. Native delivery does not depend
 busy flag, which can remain set after a turn ends. It does not type into the prompt box.
 An owner line rings the live lanes it names. One that names nobody rings every live lane in
 `#general`, idle ones and the gate included, and only the channel's members in any other
-channel; `@all` rings every live lane in any channel. Its hook delivery follows the same rule. The hook asks each lane to react 👀 at once and ✅ when done. Lines from
+channel; `@all` rings every live lane in any channel. Its hook delivery follows the same rule. The hook asks each lane to react 👀 at once and ✅ when done.
+A question (a line ending in `?`) that names nobody has one answerer: the live lane that spoke
+before it in that channel, else the session with role picard. That session's hook marks it
+`[Lex names nobody: you answer this question]`; every other hook marks it `[... NAME answers it;
+do not answer]`. Lines from
 other lanes do not wake the gate. A busy agent may
 answer after its running tool returns; delivery and an agent's answer remain separate.
 The legacy paste path keeps its idle and prompt-box checks.

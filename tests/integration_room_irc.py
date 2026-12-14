@@ -1154,6 +1154,39 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertIn("this answers your line before it", self.lc("hook", self.sids[b]).stdout)
         c.close()
 
+    def test_9h2_an_owner_question_to_nobody_has_one_answerer(self):
+        speaker, reader, lead = self.new_reader(), self.new_reader(), self.new_reader()
+        path = os.path.join(self.repo, ".git", "lc-team", "roles", self.sids[lead].upper())
+        c = socket.create_connection(("127.0.0.1", self.port))
+        try:
+            with open(path, "w") as f:
+                f.write("picard\n")
+            self.assertEqual(self.lc("roles-sync", self.sids[lead]).returncode, 0)
+            self.assertTrue(wait_for(lambda: self.nicks().get(self.sids[lead], {}).get("role") == "picard"))
+            for name in (speaker, reader, lead):
+                self.lc("hook", self.sids[name], "--force")
+            c.sendall(b"NICK Lex\r\nUSER lex 0 * :Lex\r\nJOIN #general\r\n")
+            # The line before the question is a live lane's: that lane answers, the others are told not to.
+            self.say_as(speaker, "the build is on main")
+            c.sendall(b"PRIVMSG #general :is it deployed?\r\n")
+            self.assertTrue(wait_for(lambda: "\tLex\tis it deployed?\n" in self.log()))
+            hooks = {name: self.lc("hook", self.sids[name], "--force").stdout for name in (speaker, reader, lead)}
+            self.assertIn("is it deployed? [Lex names nobody: this answers your line before it]", hooks[speaker])
+            self.assertIn(f"is it deployed? [Lex names nobody: {speaker} answers it; do not answer]", hooks[reader])
+            self.assertIn(f"is it deployed? [Lex names nobody: {speaker} answers it; do not answer]", hooks[lead])
+            # The line before is a script's: the general lead answers.
+            self.assertEqual(self.lc("say", "probe line", sender="t-probe").returncode, 0)
+            c.sendall(b"PRIVMSG #general :and the docs?\r\n")
+            self.assertTrue(wait_for(lambda: "\tLex\tand the docs?\n" in self.log()))
+            hooks = {name: self.lc("hook", self.sids[name], "--force").stdout for name in (speaker, reader, lead)}
+            self.assertIn("and the docs? [Lex names nobody: you answer this question]", hooks[lead])
+            self.assertIn(f"and the docs? [Lex names nobody: {lead} answers it; do not answer]", hooks[reader])
+        finally:
+            c.close()
+            with open(path, "w") as f:
+                f.write("\n")
+            self.lc("roles-sync", self.sids[lead])
+
     def wire(self, act):
         c = socket.create_connection(("127.0.0.1", self.port))
         c.sendall(f"NICK w{uuid.uuid4().hex[:6]}\r\nUSER w 0 * :w\r\nJOIN #general\r\n".encode())

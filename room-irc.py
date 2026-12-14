@@ -1492,15 +1492,26 @@ def hook_lines(args, events):
             earlier = [r for r in said[:i] if r[1] != owner]
             previous = events.previous_speaker(chan, ts, owner) if events and nick == owner else None
             to_me = previous["sender"] == sid if previous else bool(earlier and earlier[-1][1] == mine["nick"])
-            answers_me = (nick == owner and not roll_call(text) and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and to_me
-                          and not any(mentions(text, v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes))
+            unaddressed = (nick == owner and not roll_call(text) and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text)
+                           and not any(mentions(text, v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes))
+            answers_me = unaddressed and to_me
+            tag = f" [{owner} names nobody: this answers your line before it]" if answers_me else ""
+            if unaddressed and not answers_me and text.rstrip().endswith("?"):
+                # A question to nobody: the live speaker before it answers, else the general lead; the others stay quiet.
+                before = previous["sender"] if previous else ""
+                live = before if not before.startswith("from-") and every.get(before, {}).get("present", True) is True and before in every else ""
+                answerer = live or next((k for k, v in every.items() if not k.startswith("_") and v.get("role") == "picard"), "")
+                if answerer == sid:
+                    answers_me, tag = True, f" [{owner} names nobody: you answer this question]"
+                elif answerer:
+                    tag = f" [{owner} names nobody: {every[answerer]['nick']} answers it; do not answer]"
             replay = archived and nick != owner and not archived["thread"] and mine.get("feed", FEED) == "all" and chan in mine["chans"] and chan not in views
             if archived and sid not in recipients.get(ts, set()) and not answers_me and not replay:
                 continue
             if archived and not answers_me:
-                rows.append((ts, chan, nick, text))
+                rows.append((ts, chan, nick, text + tag))
             elif nick == owner or mentions(text, mine["nick"], mine.get("role", ""), topics) or "@all" in text or answers_me:
-                rows.append((ts, chan, nick, text + (f" [{owner} names nobody: this answers your line before it]" if answers_me else "")))
+                rows.append((ts, chan, nick, text + tag))
             elif verb:
                 # A verb line is shown to the lanes subscribed to its verb or topic, or with a status on its topic.
                 if archived or matches(subs, verb, topic) or topic in topics:
