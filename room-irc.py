@@ -1118,6 +1118,8 @@ class Bridge:
             if p.returncode:
                 detail = short((stderr or stdout).decode(errors="replace"), HOOK_CHARS)
                 print(f"room delivery failed {c.nick}: {detail}", file=sys.stderr, flush=True)
+            else:
+                self.events.cost(c.key, "wake")
         except asyncio.TimeoutError:
             p.kill()
             await p.wait()
@@ -1220,6 +1222,7 @@ class Bridge:
             if process.returncode:
                 raise RuntimeError(short(stderr.decode(errors="replace"), HOOK_CHARS))
             result.update(status="queued", detail=short(stdout.decode(errors="replace"), HOOK_CHARS))
+            self.events.cost(c.key, "wake")
         except (OSError, ValueError, RuntimeError, asyncio.TimeoutError) as e:
             if process and process.returncode is None:
                 process.kill()
@@ -1681,6 +1684,10 @@ def hook_lines(args, events):
             head = "[room] IRC lines, not this chat (lc say; lc irc react EVENT EMOJI; lc irc get EVENT)."
             if owner_line:
                 head += f" {owner}'s lines: react 👀, do it, react ✅; an ack ends with no text."
+        if full and events:
+            wakes, reads, chars = events.hour_cost(sid)
+            head += (f"\nRoom cost to you in the last hour: {wakes} wakes, {reads} room reads of {chars} characters"
+                     f" (about {chars // 4} tokens at 4 characters a token).")
         if first and every.get("_who"):
             head += "\nIn use now (lc irc who):\n" + every["_who"]
         more = f"\n({pending} unread lines remain for the next room read)" if pending else ""
@@ -1688,7 +1695,10 @@ def hook_lines(args, events):
             f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}" +
             (f" [{event_id(ts)}]" if ts in archive else "")
             for ts, chan, nick, text in rows)
-        print(f"{head}\n{body}{more}", flush=True)
+        output = f"{head}\n{body}{more}"
+        print(output, flush=True)
+        if events:
+            events.cost(sid, "hook", len(output))
     if events:
         events.emitted(sid, [r[0] for r in rows])
         replacements = dict(superseded)

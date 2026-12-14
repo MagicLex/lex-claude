@@ -376,6 +376,14 @@ class NativeBus(Base):
         self.assertNotIn("Pending IRC asks", stderr)
         self.assertEqual(sink.text(), "", "native delivery must not paste into the terminal")
         self.assertNotIn(marker, self.context(self.hook("PostToolUse", SID, env=env)))
+        # The hourly full header shows the session its own room cost of the last hour: the wake above and its read.
+        (self.home / "irc" / "seen" / (SID.lower() + ".head")).unlink()
+        sent = subprocess.run(["python3", script, "say", "#general", "@native-busy cost probe"],
+                              env={**env, "LC_ROOM_FROM": "cost-probe"}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        out = subprocess.run(["python3", script, "hook", SID.lower(), "--force"], env=env, capture_output=True, text=True, timeout=10).stdout
+        self.assertIn("cost probe", out)
+        self.assertRegex(out, r"Room cost to you in the last hour: 1 wakes, 1 room reads of [1-9][0-9]* characters \(about [0-9]+ tokens")
 
     def test_stale_room_nudge_keeps_waiter_armed_and_preserves_direct_messages(self):
         sink = Sink(self.home)

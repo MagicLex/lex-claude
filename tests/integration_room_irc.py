@@ -1128,7 +1128,7 @@ w.hook_timer(500, 1, 1, "check", "")
                 f.write(f"Lane: {lane}\n")
         # A ring already sent for leash-sent, as an event whose receipts do not list the lane:
         # the leash re-reads those receipts and never says the verdict line again.
-        other = re.search(r"\((e[0-9a-f]+)\)", self.lc("say", "--to", self.names[0], "#gate", "earlier ring", sender="t-leash").stdout).group(1)
+        other = re.search(r"\((e[0-9a-f]+)\)", self.lc("say", "--to", self.new_reader(), "#gate", "earlier ring", sender="t-leash").stdout).group(1)
         with open(os.path.join(gate, "ring-sent.txt"), "w") as f:
             f.write(f"verdict-leash-sent-{TAG}\t{lane}\t{other}\n")
         with open(os.path.join(gate, "done", f"leash-gone-{TAG}.md"), "w") as f:

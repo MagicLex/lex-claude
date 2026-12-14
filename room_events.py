@@ -70,6 +70,10 @@ class Events:
             CREATE TABLE IF NOT EXISTS wakes (
                 recipient TEXT PRIMARY KEY, last INTEGER NOT NULL DEFAULT 0, due INTEGER,
                 event INTEGER, channel TEXT NOT NULL DEFAULT '', nick TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS costs (
+                recipient TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, chars INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS costs_recipient ON costs(recipient, at);
+            CREATE INDEX IF NOT EXISTS costs_at ON costs(at);
         """)
 
     def close(self):
@@ -154,6 +158,20 @@ class Events:
     def last_wake(self, sid):
         row = self.db.execute("SELECT last FROM wakes WHERE recipient=?", (sid,)).fetchone()
         return row["last"] if row else 0
+
+    def cost(self, recipient, kind, chars=0):
+        """What the room cost a session: one row per wake sent and per hook output (its characters). A day is kept."""
+        now = time.time_ns()
+        with self.db:
+            self.db.execute("INSERT INTO costs VALUES (?,?,?,?)", (recipient, now, kind, chars))
+            self.db.execute("DELETE FROM costs WHERE at < ?", (now - 86400 * 10**9,))
+
+    def hour_cost(self, recipient):
+        """(wakes, hook outputs, hook characters) of the last hour."""
+        got = {r["kind"]: (r["n"], r["chars"] or 0) for r in self.db.execute(
+            "SELECT kind, COUNT(*) AS n, SUM(chars) AS chars FROM costs WHERE recipient=? AND at>=? GROUP BY kind",
+            (recipient, time.time_ns() - 3600 * 10**9))}
+        return got.get("wake", (0, 0))[0], got.get("hook", (0, 0))[0], got.get("hook", (0, 0))[1]
 
     def woke(self, sid):
         with self.db:

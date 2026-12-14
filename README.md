@@ -361,7 +361,9 @@ read and wakes nobody.
 A session gets one wake per 120 s at most (rule 3; `LC_IRC_WAKE_S` sets the window). An ask inside the
 window waits for one wake at its end, and that wake carries every ask that came meanwhile. The queued
 wakes live in `events.sqlite3` (table `wakes`), so a bridge restart sends them. A queued wake whose lines
-the session already read at a hook is dropped. A Codex thread follows the same window. A Claude lane gets the wake as a native inbox nudge. Native delivery does not depend
+the session already read at a hook is dropped. Each wake sent and each room read a hook prints is
+counted per session in `events.sqlite3` (table `costs`, one day kept). The full how-to header, once an
+hour, shows the session its own cost of the last hour: wakes, room reads and their characters. A Codex thread follows the same window. A Claude lane gets the wake as a native inbox nudge. Native delivery does not depend
 on the session's busy flag, which can remain set after a turn ends. It does not type into the prompt box.
 The hook asks each lane to react 👀 at once and ✅ when done to an owner line; an idle lane that was not
 woken reacts at its next turn, so the owner reads `Not yet` as idle, or writes `@all`.
