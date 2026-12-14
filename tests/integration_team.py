@@ -90,6 +90,13 @@ class TeamMode(unittest.TestCase):
         self.assertEqual(snapshot["role"], "lead")
         self.assertIn("lead", self.team("role", cwd=self.worktree).stdout)
 
+    def test_picard_role_is_accepted_and_shown(self):
+        state = os.path.join(self.tmp, "room-state")
+        result = sh("python3", TEAM, "role", "picard", cwd=self.worktree, env={"LC_IRC_STATE": state})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("picard", self.team("role", cwd=self.worktree).stdout)
+        self.assertIn("picard:", self.team(cwd=self.worktree).stdout)
+
     def test_config_and_lane_prompt(self):
         self.assertEqual(self.team("config", "gateDir").stdout.strip(), os.path.expanduser("~/.scratch-team/gate"))
         prompt = self.team("lane-prompt", stdin="Fix the flaky test.").stdout

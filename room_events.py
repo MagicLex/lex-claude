@@ -12,7 +12,7 @@ PAGE_SIZE = 1000
 
 def publish_role(directory, sid, source, role):
     sid = sid.lower()
-    if not re.fullmatch(r"[a-z0-9_-]+", sid) or role not in ("", "lane", "lead", "memory", "gate"):
+    if not re.fullmatch(r"[a-z0-9_-]+", sid) or role not in ("", "lane", "lead", "picard", "memory", "gate"):
         raise ValueError("invalid room role snapshot")
     path = os.path.join(directory, "roles", sid + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)

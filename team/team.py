@@ -4,7 +4,7 @@
   lc team                        status: mode, red alert, config, roles
   lc team on|off                 switch the repo in the current directory
   lc team alert on|off           red alert: all work goes gate first (owner's order only)
-  lc team role [gate|memory|lead|lane]   show or set this session's role
+  lc team role [gate|memory|picard|lead|lane]   show or set this session's role
   lc team who <role>             live names of the sessions holding a role
   lc team config <key>           a value from .claude/team.json (gateDir expanded)
   lc team lane-prompt            the lane kickoff text, task on stdin
@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 TEAM_MD = os.path.join(HERE, "TEAM.md")
 LANE_MD = os.path.join(HERE, "LANE.md")
 MARKER = "<!-- The hook prepends everything below this comment"
-ROLES = ("gate", "memory", "lead", "lane")
+ROLES = ("gate", "memory", "picard", "lead", "lane")
 sys.path.insert(0, HERE)
 import claim  # noqa: E402
 sys.path.insert(0, os.path.dirname(HERE))
@@ -111,7 +111,7 @@ def status():
     print(f"config: {cfg_path if os.path.exists(cfg_path) else 'none (' + cfg_path + ')'}")
     print(f"protocol: {TEAM_MD}")
     print(f"gate dir: {gate_dir() or 'none'}")
-    for role in ROLES[:3]:
+    for role in ROLES[:4]:
         print(f"{role}: {', '.join(who(role)) or 'none'}")
 
 
