@@ -1148,6 +1148,30 @@ w.hook_timer(500, 1, 1, "check", "")
             leash.wait(10)
             log.close()
 
+    def test_7d_a_lane_outside_a_team_repo_stays_while_its_process_lives(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside, exist_ok=True)
+        name = f"t{TAG}-outside"
+        p = subprocess.Popen(["sleep", "600"], env={k: v for k, v in os.environ.items() if not k.startswith("CMUX_")})
+        self.procs.append(p)
+        sid = str(uuid.uuid4())
+        self.sids[name] = sid
+        with open(os.path.join(self.tmp, "acct1", "sessions", f"{p.pid}.json"), "w") as f:
+            json.dump({"sessionId": sid.upper(), "pid": p.pid, "name": name, "cwd": outside, "kind": "interactive", "status": "idle"}, f)
+        time.sleep(6)
+        self.assertNotIn(sid, self.nicks(), "a session outside a team repo joins at its first line, not before")
+        self.say_as(name, "hello from outside a team repo")
+        time.sleep(6)  # the next presence scan ties the nick to its process
+        start = len(self.bridge_out())
+        self.say_as(self.names[1], f"@{name} are you there")
+        self.assertTrue(wait_for(lambda: f"wake {name}:" in self.bridge_out()[start:]), self.bridge_out()[start:])
+        # It stays while its process lives, and leaves at the scan after the process ends.
+        time.sleep(6)
+        self.assertIn(sid, self.nicks())
+        p.kill()
+        p.wait()
+        self.assertTrue(wait_for(lambda: sid not in self.nicks(), 15))
+
     def test_7c_a_lone_help_flag_sends_nothing(self):
         before = self.log()
         for args in (["say", "--help"], ["say", "#general", "-h"], ["say", "--to", self.names[0], "-help"]):

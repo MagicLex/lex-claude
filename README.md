@@ -376,7 +376,9 @@ The legacy paste path keeps its idle and prompt-box checks.
 
 The bridge gives every live Claude session of a team repo (a cwd under a checkout with
 `.claude/team.json`, on any account) a nick: its session name, kept by session id, so a rename
-or `lc move` is a nick change. A Codex thread gets a nick when it joins, polls or speaks.
+or `lc move` is a nick change. A Claude session outside a team repo (a lex-claude lane) gets its
+nick at its first line and keeps it, like a team lane, while its process lives; a bridge restart
+brings it back. A Codex thread gets a nick when it joins, polls or speaks.
 A Claude process that exits leaves on the next presence scan. Missing session metadata keeps
 the ten-minute grace while its process is alive. IRC nick counts include people and script
 senders as well as agents.

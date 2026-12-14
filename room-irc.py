@@ -33,7 +33,8 @@ clears it and tells the lanes waiting for it. Need: Lex <question> is an ask to 
 The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
 
 The bridge keeps a nick per live Claude session of a team repo (a cwd under a checkout with
-.claude/team.json), keyed by session id: a rename or lc move is a NICK change. Codex threads
+.claude/team.json), keyed by session id: a rename or lc move is a NICK change. A session outside
+a team repo gets its nick at its first line and keeps it while its process lives. Codex threads
 join by CODEX_THREAD_ID; scripts and Lex's shell get a nick at their first say.
 State in ~/.claude/lex-claude/state/irc:
   <channel>.log   "epoch ns<TAB>nick<TAB>text", newest LOG_MAX bytes; "r" after the time marks a ring's record
@@ -1142,9 +1143,13 @@ class Bridge:
                 await self.client(key, membership.get("name") or "codex-" + key[-12:])
             except (OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError) as e:
                 print(f"membership {key}: {e}", file=sys.stderr, flush=True)
+        # A session of a team repo joins at once. A session elsewhere (lex-claude has no team.json)
+        # joins at its first line; from then on it stays, like a team lane, while its process lives,
+        # and a bridge restart brings it back from nicks.json (joins).
         live = {}
         for d in sessions():
-            if d.get("kind", "interactive") == "interactive" and alive(d["pid"]) and team_root(d.get("cwd") or ""):
+            if (d.get("kind", "interactive") == "interactive" and alive(d["pid"]) and d.get("cwd")
+                    and (team_root(d["cwd"]) or d["sessionId"] in self.clients or d["sessionId"] in self.joins)):
                 live[d["sessionId"]] = d
         for sid, d in live.items():
             self.gone.pop(sid, None)
