@@ -60,6 +60,7 @@ A message that does one of these opens with its call, followed by its subject on
 - The memory lane passes a rule on as its `file:line` or a verbatim quote, never a paraphrase, and changes the standing orders only by small line edits, never a section rewrite. They hold no repo facts of their own: a fact a lane rediscovered is that lane's doc to write.
 - Ask the lane working a branch before changing that branch.
 - Each lane titles their cmux workspace `<name> <up to 4 words of their current work>` (`hopsable-be pod wheel H19P`) and keeps the description to one line under 120 characters (`cmux workspace-action --action set-description`); a brief's text never stays as the description. Both change on a handoff or a topic change.
+- Each lane keeps their own row in the owner's lanes table current at every step change, with `lc irc row PCT 'next action' 'blocker or -'`, and never sets another lane's row (owner, 2026-12-14: "each lane is respon for maintenainnce of its own row").
 
 ## Lifecycle of work
 
