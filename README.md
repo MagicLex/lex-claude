@@ -410,8 +410,10 @@ command pipe. It gives:
 - a right side bar `room_accounts` with every Claude account on this Mac (`~/.claude`, `~/.claude-*`):
   email, plan, live sessions and each usage limit with its reset, fetched every 5 minutes by
   `accounts.py --json` and reread within 5 seconds whenever `state/accounts.json` changes (`lc accounts`,
-  a login, a launch pick). It reads each account's token from the keychain and never refreshes
-  it, so an account with no running session for a while shows `stale`. Two profiles signed in to one
+  a login, a launch pick). It reads each account's token from the keychain; an expired one
+  is renewed by Claude Code itself with one headless Haiku turn on that account (hooks off, nothing
+  saved). A login within 7 days of its hard end (`loginExpiresAt`, which renewal does not move) shows
+  `login ends DATE`: run `lc accounts login NAME` again before then. Two profiles signed in to one
   account show `same account as`. A click on the title folds it to one line per account; on an
   account, opens claude.ai usage in the Chrome profile signed in to its email; on `no login`,
   `stale` or `same account as`, opens `lc accounts login NAME` in a new cmux workspace.

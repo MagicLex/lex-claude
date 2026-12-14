@@ -398,6 +398,9 @@ def accounts_item(data, item, window):
     for a in accounts["rows"]:
         live = w.color("cyan") + f" {a['live']} live" if a.get("live") else ""
         problem = a.get("error") or (a.get("same_as") and "same account as " + a["same_as"])
+        ends = a.get("login_ends")
+        if not problem and ends and calendar.timegm(time.strptime(ends[:19], "%Y-%m-%dT%H:%M:%S")) - time.time() < 7 * 86400:
+            problem = "login ends " + ends[:10]
         if not accounts["open"]:
             short = " ".join(f"{pct_color(l)}{l['percent']:.0f}%" for l in a.get("limits", []))
             lines.append(w.color("bold") + f"{a['name']:<6}" + w.color("reset") + (w.color("red") + problem if problem else short) + live)

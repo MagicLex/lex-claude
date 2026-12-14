@@ -16,9 +16,10 @@
                            cache under 5 minutes old unless --fresh; exit 1 when every account is full
 
 main is ~/.claude (its account in ~/.claude.json), every other is ~/.claude-<name>. Usage comes from
-the claude.ai OAuth usage endpoint with the token Claude Code keeps in the login keychain. The token
-is only read, never refreshed: a refresh rotates it under the running sessions. An expired token
-shows as "stale" until a session on that account runs again.
+the claude.ai OAuth usage endpoint with the token Claude Code keeps in the login keychain. An expired
+token is renewed by Claude Code itself: one headless Haiku turn on that account, hooks off, nothing
+saved, which writes the keychain item its sessions read. Every login also has a hard end that renewal
+does not move (`loginExpiresAt` of `claude auth status`); past it, `lc accounts login NAME` again.
 """
 import calendar
 import concurrent.futures
@@ -33,6 +34,11 @@ import urllib.error
 import urllib.request
 
 HOME = os.path.expanduser("~")
+# The real binary: a terminal's claude shim (cmux) on PATH may wrap it in its own session setup.
+CLAUDE = next((os.path.join(d, "claude") for d in os.environ.get("PATH", "").split(os.pathsep)
+               if "cmux-cli-shims" not in d and os.access(os.path.join(d, "claude"), os.X_OK)),
+              f"{HOME}/.local/bin/claude")
+LOGIN_WARN_DAYS = 7
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 CHROME_STATE = f"{HOME}/Library/Application Support/Google/Chrome/Local State"
 USAGE_PAGE = "https://claude.ai/settings/usage"
@@ -93,7 +99,22 @@ def row(profile):
     out["plan"] = account.get("planDisplayName") or (account.get("organizationType") or "").removeprefix("claude_").capitalize()
     # One login is an account in an organization: Team seats share the organization, not the account.
     out["org"] = account.get("organizationUuid") and f"{account.get('accountUuid')}/{account.get('organizationUuid')}"
+    env = dict(os.environ)
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if name != "main":
+        env["CLAUDE_CONFIG_DIR"] = config_dir
     creds = credentials(name, config_dir)
+    if creds and creds.get("expiresAt", 0) / 1000 < time.time() + 300:
+        subprocess.run([CLAUDE, "-p", "--model", "haiku", "--no-session-persistence", "--settings",
+                        '{"disableAllHooks":true}', "--tools", "", "--", "Reply with the word ok."],
+                       env=env, capture_output=True, timeout=120)
+        creds = credentials(name, config_dir)
+    try:
+        status = json.loads(subprocess.run([CLAUDE, "auth", "status"], env=env, capture_output=True,
+                                           text=True, timeout=60).stdout)
+        out["login_ends"] = status.get("loginExpiresAt")
+    except (ValueError, subprocess.TimeoutExpired):
+        pass
     if not creds or not out["email"]:
         out["error"] = "no login"
         return out
@@ -280,6 +301,12 @@ def login_tab(name):
                           stdout=subprocess.DEVNULL).returncode
 
 
+def login_days(r):
+    if not r.get("login_ends"):
+        return None
+    return (calendar.timegm(time.strptime(r["login_ends"][:19], "%Y-%m-%dT%H:%M:%S")) - time.time()) / 86400
+
+
 def reset_text(iso):
     if not iso:
         return ""
@@ -290,6 +317,8 @@ def table(rows):
     for r in rows:
         head = f"{r['name']:<6} {r.get('email') or '-':<34} {r.get('plan') or '':<7} {r['live']:>2} live"
         notes = [r["error"]] if r.get("error") else []
+        if login_days(r) is not None and login_days(r) < LOGIN_WARN_DAYS:
+            notes.append(f"login ends {r['login_ends'][:10]}")
         if r.get("same_as"):
             notes.append(f"same account as {r['same_as']}")
         limits = "  ".join(f"{l['label']} {l['percent']:.0f}%{' FULL' if l['percent'] >= FULL else ''} {reset_text(l['resets_at'])}"
