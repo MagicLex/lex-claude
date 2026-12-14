@@ -108,7 +108,7 @@ TOPICS = {
     "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
     "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
     "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
-    "#lex": "Asks to the owner. Need: Lex <question> puts the lane on hold here until Lex answers it by name.",
+    "#lex": "Asks to the owner. Need: Lex <question> puts the lane on hold here until Lex answers it by name; it leaves then. The general lead stays.",
     "#room": "Control. Type: who [topic] | views | view #chan word... | unview #chan | verbs | verb Name: using|waiting|clear|none | help",
     "#steps": "Experimental human view of SendMessage reports. Copies add no agent context. @name sends a new room message.",
 }
@@ -838,6 +838,17 @@ class Bridge:
         c.join(chan)
         self.joins.setdefault(c.key, set()).add(chan)
 
+    def part(self, c, chan):
+        c.send(f"PART {chan}")
+        c.chans.discard(chan)
+        self.joins.get(c.key, set()).discard(chan)
+        if chan in self.autojoins.get(c.key, []):
+            self.autojoins[c.key].remove(chan)
+
+    def in_lex(self, c):
+        """#lex holds the sessions waiting for the owner's answer, and the general lead (TEAM.md, Talking)."""
+        return c.role == "picard" or OWNER.lower() in self.state.get(c.key, {})
+
     def heard(self, line):
         """A line the logger connection received: PRIVMSG from a nick the bridge does not hold is logged;
         a LIST row makes the logger join that channel, so channels opened from Lex's client are logged."""
@@ -902,10 +913,7 @@ class Bridge:
             if effect == "clear":
                 mine.pop(topic, None)
                 if room in self.autojoins.get(c.key, []):
-                    c.send(f"PART {room}")
-                    c.chans.discard(room)
-                    self.joins.get(c.key, set()).discard(room)
-                    self.autojoins[c.key].remove(room)
+                    self.part(c, room)
                 waiting = [w for k, w in self.clients.items() if self.state.get(k, {}).get(topic, [""])[0] == "waiting"]
                 for w in waiting:
                     asyncio.ensure_future(self.wake(w, "#using", c.nick, text))
@@ -1052,6 +1060,10 @@ class Bridge:
                 print(f"session {sid}: {e}", file=sys.stderr, flush=True)
         now = time.monotonic()
         for key, c in list(self.clients.items()):
+            if self.in_lex(c) and "#lex" not in c.chans:
+                self.join(c, "#lex")
+            elif not self.in_lex(c) and "#lex" in c.chans:
+                self.part(c, "#lex")
             membership = codex_membership(key)
             joined_codex = membership and os.path.isfile(membership)
             if c.cwd and key not in live:
@@ -1206,13 +1218,13 @@ class Bridge:
                     home = self.events.get(event_id(ref))["channel"]
                 chan = home
             elif req["op"] == "join":
+                if chan == "#lex" and not self.in_lex(c):
+                    raise ValueError(f"#lex holds only the sessions waiting for {OWNER}: say Need: {OWNER} <question>")
                 self.join(c, chan)
                 if chan in self.autojoins.get(c.key, []):
                     self.autojoins[c.key].remove(chan)
             elif req["op"] == "part":
-                c.send(f"PART {chan}")
-                c.chans.discard(chan)
-                self.joins.get(c.key, set()).discard(chan)
+                self.part(c, chan)
             elif req["op"] == "leave":
                 path = codex_membership(c.key)
                 if path:

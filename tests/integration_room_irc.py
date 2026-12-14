@@ -1088,6 +1088,30 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertNotIn("for @leads to read", got_plain)
         self.assertIn(":[[lead]] ", self.wire(lambda: self.say_as(lead, "a lead's line")))
 
+    def test_9f2_lex_holds_only_the_lanes_waiting_on_the_owner_and_picard(self):
+        asker, lead = self.new_reader(), self.new_reader()
+        chans = lambda name: self.nicks().get(self.sids[name], {}).get("chans", [])
+        self.assertFalse(self.raw_ask(asker, "join", "", chan="#lex")["ok"])
+        self.ask(asker, "say", "Need: Lex may the probe run?", "")
+        self.assertTrue(wait_for(lambda: "#lex" in chans(asker)), chans(asker))
+        c = socket.create_connection(("127.0.0.1", self.port))
+        c.sendall(f"NICK Lex\r\nUSER lex 0 * :Lex\r\nJOIN #lex\r\nPRIVMSG #lex :{asker} yes\r\n".encode())
+        self.assertTrue(wait_for(lambda: "#lex" not in chans(asker)), chans(asker))
+        c.close()
+        path = os.path.join(self.repo, ".git", "lc-team", "roles", self.sids[lead].upper())
+        try:
+            with open(path, "w") as f:
+                f.write("picard\n")
+            self.assertEqual(self.lc("roles-sync", self.sids[lead]).returncode, 0)
+            self.assertTrue(wait_for(lambda: "#lex" in chans(lead)), chans(lead))
+            self.ask(lead, "part", "", chan="#lex")
+            self.assertTrue(wait_for(lambda: "#lex" in chans(lead)), chans(lead))
+        finally:
+            with open(path, "w") as f:
+                f.write("\n")
+            self.lc("roles-sync", self.sids[lead])
+        self.assertTrue(wait_for(lambda: "#lex" not in chans(lead)), chans(lead))
+
     def test_9f_an_ask_to_the_owner_holds_the_lane_until_the_owner_answers(self):
         asker = self.names[2]
         out = self.ask(asker, "say", "Need: Lex may the cluster restart now?", "")

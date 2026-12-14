@@ -238,6 +238,8 @@ else in `#general`, and mirrors it into every other view that lists its verb or 
 #work        Taking:, Landed:, Dropped:, Stood down
 #gate        Filed: and the verdict rings (gate: → LANE: ID: PASS.)
 #lex         asks to the owner (Need: Lex ...), and every line that holds @Lex
+             members: the sessions waiting on a Need: Lex until Lex answers them by name, and the
+             session with role picard; the bridge parts anyone else, and lc irc join '#lex' is refused
 #TOPIC       one per topic with a status (#dev0): its lines, and the talk of the lanes on it
 #lead-NAME   a lead and their lanes, opened by the first lc irc join '#lead-NAME'
 #room        control: the commands of this section typed as text (who dev0, views, help)
