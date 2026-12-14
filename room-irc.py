@@ -79,6 +79,7 @@ NICK_MAX = 31
 SCAN_S = 5
 GONE_S = 600
 HOOK_FLOOR_S = 60
+WAKE_S = int(os.environ.get("LC_IRC_WAKE_S") or 120)  # one wake per session per window (docs/design-one-room.md, rule 3)
 OWNER_TALK_S = 600  # an owner line to nobody continues the owner's last line in that channel this long
 ROLE_GROUPS = {g for role in ROLES if role != "lane" for g in (role, role + "s")}  # @picard, @leads, @memory...
 HEAD_EVERY = 3600  # seconds between full how-to headers in one session's hook output
@@ -1000,7 +1001,11 @@ class Bridge:
             return
         asked = {c.key for c in list(self.clients.values()) if self.asks(c, event)}
         for key in asked:
-            asyncio.ensure_future(self.wake(self.clients[key], chan, nick, text, include_gate=nick == OWNER))
+            if self.clients[key].cwd:
+                due = self.events.want_wake(key, event, WAKE_S * 10**9)
+                if due:
+                    asyncio.get_running_loop().call_later(max(0, due - time.time_ns()) / 1e9, self.fire_wakes)
+        self.fire_wakes()
         if nick == OWNER and asked and not roll_call(text):
             self.owner_to[chan] = (event["id"], asked)
         if nick == OWNER:
@@ -1049,8 +1054,15 @@ class Bridge:
             return bool(req) and c.key in {req["requester"], req["owner"], *json.loads(req["targets"])}
         return event["verb"] == "Released:" and topics.get(event["topic"], [""])[0] == "waiting"
 
-    async def wake(self, c, chan, nick, text, include_gate=False):
-        if not c.cwd or c.key in self.gone or c.role == "gate" and not include_gate:
+    def fire_wakes(self):
+        """Send the queued wakes that are due. The queue lives in events.sqlite3, so a restart keeps it."""
+        for row in self.events.due_wakes():
+            c = self.clients.get(row["recipient"])
+            if c:
+                asyncio.ensure_future(self.wake(c, row["channel"], row["nick"]))
+
+    async def wake(self, c, chan, nick):
+        if not c.cwd or c.key in self.gone:
             return
         room = os.environ.get("LEX_CLAUDE_ROOM_DIR") or os.path.expanduser("~/.claude/lex-claude/state/room")
         # Native inboxes accept busy lanes; only the legacy paste path needs this guard.
@@ -1133,14 +1145,17 @@ class Bridge:
                 previous = self.codex_wakes.get(key, {})
                 from codex import room_idle
                 home = self.codex_env.get(key, {}).get("home") or os.path.expanduser("~/.codex")
-                if asks and previous.get("status") != "queued" and previous.get("event") != event_id(asks[0]["id"]) and room_idle(key[6:], home):
+                if (asks and previous.get("status") != "queued" and previous.get("event") != event_id(asks[0]["id"])
+                        and time.time_ns() - self.events.last_wake(key) >= WAKE_S * 10**9 and room_idle(key[6:], home)):
                     self.codex_waking.add(key)
+                    self.events.woke(key)
                     asyncio.ensure_future(self.wake_codex(c, asks[0]["id"]))
         for key, leases in list(self.leases.items()):
             for word, lease in list(leases.items()):
                 if lease.get("expires") and lease["expires"] <= time.time():
                     self.subs[key] = [w for w in self.subs.get(key, SUBS) if w != word]
                     del leases[word]
+        self.fire_wakes()
         self.save()
         self.logger.send("LIST")
 

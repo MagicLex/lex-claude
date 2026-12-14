@@ -67,6 +67,9 @@ class Events:
                 id TEXT PRIMARY KEY, requester TEXT NOT NULL, targets TEXT NOT NULL,
                 topic TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
                 updated INTEGER NOT NULL, first_event INTEGER NOT NULL, last_event INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS wakes (
+                recipient TEXT PRIMARY KEY, last INTEGER NOT NULL DEFAULT 0, due INTEGER,
+                event INTEGER, channel TEXT NOT NULL DEFAULT '', nick TEXT NOT NULL DEFAULT '');
         """)
 
     def close(self):
@@ -115,6 +118,47 @@ class Events:
         return [dict(row) for row in self.db.execute("""SELECT e.* FROM events e
             JOIN deliveries d ON d.event=e.id WHERE d.recipient=? AND d.emitted IS NULL
             AND d.superseded IS NULL ORDER BY e.id DESC LIMIT ?""", (sid, PAGE_SIZE))]
+
+    def want_wake(self, sid, event, window):
+        """Queue one wake for an event that asks sid to act: due now, or at the end of the window that
+        sid's last wake opened. A wake already queued carries the later events too."""
+        now = time.time_ns()
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO deliveries(event,recipient) VALUES (?,?)", (event["id"], sid))
+            row = self.db.execute("SELECT last,due FROM wakes WHERE recipient=?", (sid,)).fetchone()
+            if row and row["due"]:
+                return None
+            due = max(now, (row["last"] if row else 0) + window)
+            self.db.execute("""INSERT INTO wakes(recipient,due,event,channel,nick) VALUES (?,?,?,?,?)
+                ON CONFLICT(recipient) DO UPDATE SET due=excluded.due, event=excluded.event,
+                channel=excluded.channel, nick=excluded.nick""",
+                            (sid, due, event["id"], event["channel"], event["nick"]))
+        return due
+
+    def due_wakes(self):
+        """Queued wakes whose time has come. Each is taken off the queue; one whose lines the session
+        already read at a hook is dropped without a wake."""
+        now = time.time_ns()
+        due = []
+        with self.db:
+            for row in self.db.execute("SELECT * FROM wakes WHERE due IS NOT NULL AND due<=?", (now,)).fetchall():
+                unread = self.db.execute("""SELECT 1 FROM deliveries WHERE recipient=? AND event>=?
+                    AND emitted IS NULL AND superseded IS NULL LIMIT 1""", (row["recipient"], row["event"])).fetchone()
+                if unread:
+                    self.db.execute("UPDATE wakes SET due=NULL, event=NULL, last=? WHERE recipient=?", (now, row["recipient"]))
+                    due.append(dict(row))
+                else:
+                    self.db.execute("UPDATE wakes SET due=NULL, event=NULL WHERE recipient=?", (row["recipient"],))
+        return due
+
+    def last_wake(self, sid):
+        row = self.db.execute("SELECT last FROM wakes WHERE recipient=?", (sid,)).fetchone()
+        return row["last"] if row else 0
+
+    def woke(self, sid):
+        with self.db:
+            self.db.execute("""INSERT INTO wakes(recipient,last) VALUES (?,?)
+                ON CONFLICT(recipient) DO UPDATE SET last=excluded.last""", (sid, time.time_ns()))
 
     def transition(self, sender, verb, topic, text, targets=None, resource=None):
         """Validate before publishing. Delivery alone never accepts a request."""

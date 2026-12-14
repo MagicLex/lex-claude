@@ -27,6 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 IRC = os.path.join(ROOT, "room-irc.py")
 TAG = uuid.uuid4().hex[:6]
 PIECE_GAP = 3.0  # room-irc.py PIECE_GAP_S
+WAKE_S = 2  # the test bridge's wake window (LC_IRC_WAKE_S); production runs 120
 
 
 def free_port():
@@ -58,7 +59,7 @@ class Room(unittest.TestCase):
         cls.port = free_port()
         cls.env = {**os.environ, "LC_IRC_STATE": cls.state, "LC_IRC_PORT": str(cls.port),
                    "LC_IRC_SESSIONS": os.path.join(cls.tmp, "acct*", "sessions", "*.json"),
-                   "LC_IRC_FEED": "all",
+                   "LC_IRC_FEED": "all", "LC_IRC_WAKE_S": str(WAKE_S),
                    "PATH": "/opt/homebrew/sbin:" + os.environ["PATH"]}
         cls.env.pop("LC_ROOM_FROM", None)
         cls.procs = []
@@ -292,6 +293,44 @@ class Room(unittest.TestCase):
         self.assertIn(name, self.lc("hook", self.sids[target], "--force").stdout)
         self.say_as(winner, f"Done: {name} passed; evidence /tmp/report")
         self.assertFalse(self.raw_ask(winner, "say", f"Taking: {name} again")["ok"])
+
+    def test_e2_one_wake_per_window_carries_later_asks_and_survives_a_restart(self):
+        # An existing lane: a new one would push other tests' rows out of the lanes table's window.
+        name, asker = self.names[3], self.names[1]
+        time.sleep(WAKE_S)
+        base = len(self.bridge_out())
+        def count():
+            return self.bridge_out()[base:].count(f"wake {name}:")
+        def ask(n):
+            self.say_as(asker, f"@{name} ask {n} " + uuid.uuid4().hex[:8])
+        # Asks inside the window ride one wake at its end.
+        ask(1)
+        self.assertTrue(wait_for(lambda: count() == 1, 10))
+        first = time.time()
+        ask(2)
+        ask(3)
+        self.assertTrue(wait_for(lambda: count() == 2, 10))
+        self.assertGreaterEqual(time.time() - first, WAKE_S - 0.5)
+        time.sleep(WAKE_S + 1)
+        self.assertEqual(count(), 2)
+        # A queued wake whose lines the session read at a hook is dropped.
+        ask(4)
+        self.assertTrue(wait_for(lambda: count() == 3, 10))
+        ask(5)
+        self.assertIn("ask 5", self.lc("hook", self.sids[name], "--force").stdout)
+        time.sleep(WAKE_S + 1)
+        self.assertEqual(count(), 3)
+        # A queued wake survives a bridge restart: the new bridge sends it.
+        ask(6)
+        self.assertTrue(wait_for(lambda: count() == 4, 10))
+        ask(7)
+        self.bridge.terminate()
+        self.bridge.wait(10)
+        self.assertEqual(count(), 4)
+        type(self).bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=self.env,
+                                            stdout=self.out, stderr=subprocess.STDOUT)
+        self.assertTrue(wait_for(lambda: self.lc("status").returncode == 0))
+        self.assertTrue(wait_for(lambda: count() == 5, 20), self.bridge_out()[-2000:])
 
     def test_f_role_lookup_recovers_when_git_becomes_available(self):
         repo = os.path.join(self.tmp, "late-repo")

@@ -357,7 +357,11 @@ A session is woken only for a line that asks it to act (`docs/design-one-room.md
   the owner's previous line in that channel went to in the last ten minutes.
 
 Every other line, a lane's passing mention of a nick included, reaches its recipients at their next hook
-read and wakes nobody. A Claude lane gets the wake as a native inbox nudge. Native delivery does not depend
+read and wakes nobody.
+A session gets one wake per 120 s at most (rule 3; `LC_IRC_WAKE_S` sets the window). An ask inside the
+window waits for one wake at its end, and that wake carries every ask that came meanwhile. The queued
+wakes live in `events.sqlite3` (table `wakes`), so a bridge restart sends them. A queued wake whose lines
+the session already read at a hook is dropped. A Codex thread follows the same window. A Claude lane gets the wake as a native inbox nudge. Native delivery does not depend
 on the session's busy flag, which can remain set after a turn ends. It does not type into the prompt box.
 The hook asks each lane to react 👀 at once and ✅ when done to an owner line; an idle lane that was not
 woken reacts at its next turn, so the owner reads `Not yet` as idle, or writes `@all`.
