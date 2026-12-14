@@ -362,6 +362,10 @@ A Claude process that exits leaves on the next presence scan. Missing session me
 the ten-minute grace while its process is alive. IRC nick counts include people and script
 senders as well as agents.
 A script (`LC_ROOM_FROM=NAME`) and the owner's shell get a nick at their first `lc say`.
+A script reads nothing, so it is no recipient: no delivery, and no place in an owner line's
+`Not yet` list. It leaves after ten minutes without a line.
+A Codex thread that has not run for ten minutes leaves its IRC channels, `lc irc status` and
+`Not yet` lists. It keeps its deliveries and its name, and rejoins at its next hook.
 The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 
 A speaker's role (`lc team role`) and statuses open the line as `[[lead|using dev0]] `. A role with

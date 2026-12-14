@@ -436,6 +436,7 @@ class Client:
         self.bridge, self.key, self.name = bridge, key, name
         self.nick, self.chans, self.writer, self.used = "", set(), None, time.monotonic()
         self.cwd, self.status, self.role = "", "", ""
+        self.away = False  # an idle Codex member out of its IRC channels; routing still uses chans
         self.pid = None
         self.pings = {}
         self.rename_lock = asyncio.Lock()
@@ -566,7 +567,7 @@ class Bridge:
             "codex_wakes": self.codex_wakes,
             "verbs": {k: v for k, v in self.verbs.items() if VERBS.get(k) != v},
             "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
-        data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "label": role_name(c.role), "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
+        data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "present": self.present(c), "label": role_name(c.role), "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
                     "subs": self.subs.get(k, SUBS), "leases": self.leases.get(k, {}),
                     "feed": self.feeds.get(k, FEED),
                     **({"wake": self.codex_wakes.get(k)} if codex_membership(k) else {})}
@@ -678,7 +679,8 @@ class Bridge:
         """On an owner line: the live recipients who have not reacted yet, so every lane sees who acked."""
         if self.events.get(ref)["nick"] != OWNER:
             return ""
-        waiting = sorted(self.clients[k].nick for k in self.events.unreacted(ref) if k in self.clients and k not in self.gone)
+        waiting = sorted(self.clients[k].nick for k in self.events.unreacted(ref)
+                         if k in self.clients and k not in self.gone and self.present(self.clients[k]))
         return "\nNot yet: " + ", ".join(waiting) if waiting else "\nEvery live recipient has reacted."
 
     def resolve(self, target):
@@ -722,8 +724,8 @@ class Bridge:
         for key, c in self.clients.items():
             if key == sender or key in self.gone:
                 continue
-            if owner and roll_call(text) and not (c.cwd or codex_membership(key)):
-                continue
+            if not (c.cwd or codex_membership(key)):
+                continue  # a script sender reads nothing
             words = [w for w in self.subs.get(key, SUBS)
                      if not self.leases.get(key, {}).get(w, {}).get("expires") or
                      self.leases[key][w]["expires"] > time.time()]
@@ -820,7 +822,16 @@ class Bridge:
             c.name = name
             self.save()
         c.used = time.monotonic()
+        if c.away:
+            for chan in c.chans:
+                c.send(f"JOIN {chan}")
+            c.away = False
+            self.save()
         return c
+
+    def present(self, c):
+        """Lists leave out a Codex member whose thread has not run in the last GONE_S."""
+        return not (codex_membership(c.key) and c.away)
 
     def join(self, c, chan):
         self.logger.join(chan)
@@ -1049,6 +1060,10 @@ class Bridge:
             elif not c.cwd and not joined_codex and now - c.used > GONE_S:
                 self.quit(c)
             elif joined_codex and now - c.used > 2 * SCAN_S and key not in self.codex_waking:
+                if now - c.used > GONE_S and not c.away:
+                    for chan in c.chans:
+                        c.send(f"PART {chan}")
+                    c.away = True
                 pending = self.events.pending(key)
                 topics = self.state.get(key, {})
                 asks = [r for r in pending if r["nick"] == OWNER or r["thread"]
@@ -1729,7 +1744,7 @@ def cmd_status():
             nicks = json.load(f)
     except (OSError, ValueError):
         nicks = {}
-    for v in sorted((v for k, v in nicks.items() if not k.startswith("_")), key=lambda v: v["nick"]):
+    for v in sorted((v for k, v in nicks.items() if not k.startswith("_") and v.get("present", True)), key=lambda v: v["nick"]):
         wake = v.get("wake")
         detail = f"; wake {wake['status']}: {wake.get('detail', '')}" if wake else ""
         print(f"{v['nick']}\t{' '.join(v['chans'])}{detail}")

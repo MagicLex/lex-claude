@@ -770,6 +770,9 @@ w.hook_timer(300, 0, 0, "check", "")
             self.assertEqual(self.lc("say", "ephemeral sender", sender="expiry-control").returncode, 0)
             self.assertTrue(wait_for(lambda: "from-expiry-control" not in self.nicks()))
             self.assertIn(key, self.nicks())
+            # An idle Codex member leaves the lists and IRC channels and keeps its deliveries.
+            self.assertTrue(wait_for(lambda: self.nicks().get(key, {}).get("present") is False), self.nicks().get(key))
+            self.assertNotIn(self.nicks()[key]["nick"] + "\t", self.lc("status").stdout)
             self.assertEqual(self.lc("say", "Codex idle delivery probe", sender="Lex").returncode, 0)
             self.assertIn("Codex idle delivery probe", command("poll").stdout)
             self.assertEqual(command("leave").returncode, 0)
@@ -1298,6 +1301,18 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertIn("[room] IRC lines, not this chat (lc say; lc irc react EVENT EMOJI; lc irc get EVENT).", hook)
         self.assertIn("react 👀, do it, react ✅; an ack ends with no text.", hook)
         self.assertNotIn("Lines from IRC, not typed in this chat", hook)
+
+    def test_script_senders_are_no_recipients_and_no_one_waits_on_them(self):
+        self.assertEqual(self.lc("say", "a script's line", sender="t-script").returncode, 0)
+        sent = self.lc("say", "plain owner line " + uuid.uuid4().hex[:8], sender="Lex")
+        ref = re.search(r"\((e[0-9a-f]+)\)", sent.stdout)[1]
+        import sqlite3
+        with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
+            recipients = {row[0] for row in db.execute("SELECT recipient FROM deliveries WHERE event=?", (int(ref[1:], 16),))}
+        self.assertIn(self.sids[self.names[1]], recipients)
+        self.assertNotIn("from-t-script", recipients)
+        roll = self.ask(self.names[1], "cmd", "react " + ref + " 👀")["info"]
+        self.assertNotIn("t-script", roll)
 
     def test_owner_line_rings_every_live_claude_in_general_and_only_members_elsewhere(self):
         def wakes(start):
