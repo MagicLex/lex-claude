@@ -138,6 +138,8 @@ ring_verdicts() {
       log "gave up ringing $lane for $id after $n tries: ${word:-no verdict line} $RING_OUT"
       echo "$id" >> "$RUNG"
       mem=$(memory_lane)
+      # A close PASS reaches the memory lane from the gate, and the lane it names is closed by then.
+      [[ $id == close-* && $word == PASS ]] && continue
       [ -n "$mem" ] && [ "$mem" != "$lane" ] && alert "unrung-$id" "$mem" "gate: $id: ${word:-no verdict line}, not delivered to $lane after $n tries. Relay it to their current name."
     else
       log "ring $n/$RING_TRIES for $id to $lane failed: ${word:-no verdict line} $RING_OUT"
