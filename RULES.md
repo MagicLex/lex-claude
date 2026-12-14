@@ -42,6 +42,7 @@
 Docs, README, code comments, commits, PRs, tickets, error messages, blog, chat. Less is better.
 - Short words, short sentences.
 - No telegraphic style, ever (Lex 2026-12-14: "we absolutely hate telegraphic style sentences"). Every sentence has a subject and a verb: docs, slides, captions, commits, chat, everything written. Wrong: "Jim and Lex on a stage every other week, Stockholm first." Wrong: "Modelled curve, 9-day half-life, not measured." Right: "The curve comes from a model with a nine-day half-life, and nobody has measured it yet." No verbless sentence, no chain of fragments, no tail tacked on after a comma. A label (heading, table cell, button, chart label) may be a bare noun phrase, with no full stop.
+- No telescoped sentences (Lex 2026-12-14). One idea per sentence: no clause stacked in front ("From January to May, ...") and none trailing behind (", starting in Stockholm"). Wrong: "From January to May, Jim and Lex speak at an event every other week, starting in Stockholm." Right: "Jim and Lex speak at an event every other week."
 - State what is. Add history or backstory (how it was, what changed, why it used to be X) only when asked.
 - Punctuate with periods, commas, colons. Restructure where an em dash would go.
 - State claims directly. Cut "it's not X, it's Y" and boosters ("notably", "significantly", "clearly", "importantly").

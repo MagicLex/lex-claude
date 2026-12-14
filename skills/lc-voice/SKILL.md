@@ -45,6 +45,7 @@ Measured tells from Lex's stylometric classifier (github.com/MagicLex/llm-tell-a
 6. Kill boosters: "notably", "significantly", "clearly", "importantly".
 7. Grep for em dashes and "it's not X, it's Y". Rewrite both.
 8. Find every sentence without a verb and every comma-tacked tail. Rewrite each as a full sentence.
+9. Find every telescoped sentence: a clause stacked in front, a participle trailing behind. Split it or cut the extra clause.
 
 **The reader's tells (qualitative).** The classifier catches the measurable ones; these are what an unforgiving human clocks - sourced from an HN thread tearing apart an LLM-written explainer (200ms.thenodebook.com). One tell and a sharp reader writes off the whole piece as unread machine output.
 
