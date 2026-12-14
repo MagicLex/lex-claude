@@ -78,6 +78,7 @@ SCAN_S = 5
 GONE_S = 600
 HOOK_FLOOR_S = 60
 ROLE_GROUPS = {g for role in ROLES if role != "lane" for g in (role, role + "s")}  # @picard, @leads, @memory...
+HEAD_EVERY = 3600  # seconds between full how-to headers in one session's hook output
 HOOK_LINES = 40
 HOOK_CHARS = 300
 FEED = os.environ.get("LC_IRC_FEED", "focused")
@@ -1506,11 +1507,28 @@ def hook_lines(args, events):
     rows += [row for key, row in sorted(context.items()) if key not in shown][:spare]
     rows.sort()
     if rows or (first and every.get("_who")):
-        head = "[room] Lines from IRC, not typed in this chat. Reply: lc say [#chan] \"<text>\". Omit your nick; do not repeat room replies in this chat. Prefer reactions for simple acknowledgements. Full message: lc irc get EVENT. React: lc irc react EVENT EMOJI (👀 read, 👍 agree, 🔧 working, ✅ done, ⏳ waiting, ❓ question). Requests: Taking: ID accepts; Done: ID result + evidence finishes."
-        if any(r[2] == owner for r in rows):
-            head += (f" Lines from {owner} are the owner's: react to each at once with lc irc react EVENT 👀, do what it asks of you,"
-                     " then react ✅. For an ack or a small change to your own setup the reaction is the whole answer: the turn ends with no text (TEAM.md, Talking)."
-                     " The react reply lists who else reacted and who has not yet. Answer in the room only what the owner asked the room.")
+        # The how-to text goes in full once per HEAD_EVERY per session (and after a restart of the hook state);
+        # in between, one short line carries the same commands, so a busy lane does not pay for it on every tool call.
+        head_path = seen_path + ".head"
+        try:
+            full = time.time() - os.path.getmtime(head_path) > HEAD_EVERY
+        except OSError:
+            full = True
+        owner_line = any(r[2] == owner for r in rows)
+        if full:
+            head = "[room] Lines from IRC, not typed in this chat. Reply: lc say [#chan] \"<text>\". Omit your nick; do not repeat room replies in this chat. Prefer reactions for simple acknowledgements. Full message: lc irc get EVENT. React: lc irc react EVENT EMOJI (👀 read, 👍 agree, 🔧 working, ✅ done, ⏳ waiting, ❓ question). Requests: Taking: ID accepts; Done: ID result + evidence finishes."
+            if owner_line:
+                head += (f" Lines from {owner} are the owner's: react to each at once with lc irc react EVENT 👀, do what it asks of you,"
+                         " then react ✅. For an ack or a small change to your own setup the reaction is the whole answer: the turn ends with no text (TEAM.md, Talking)."
+                         " The react reply lists who else reacted and who has not yet. Answer in the room only what the owner asked the room.")
+            try:
+                open(head_path, "w").close()
+            except OSError:
+                pass
+        else:
+            head = "[room] IRC lines, not this chat (lc say; lc irc react EVENT EMOJI; lc irc get EVENT)."
+            if owner_line:
+                head += f" {owner}'s lines: react 👀, do it, react ✅; an ack ends with no text."
         if first and every.get("_who"):
             head += "\nIn use now (lc irc who):\n" + every["_who"]
         more = f"\n({pending} unread lines remain for the next room read)" if pending else ""

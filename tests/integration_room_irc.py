@@ -1251,6 +1251,24 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertTrue(wait_for(lambda: len(wakes()) >= len(expected), 10), self.bridge_out()[start:])
         self.assertCountEqual(wakes(), expected)
 
+    def test_hook_sends_the_full_header_once_an_hour_and_a_short_line_between(self):
+        lane = f"t{TAG}-idle"
+        first = "first owner line " + uuid.uuid4().hex[:8]
+        self.assertEqual(self.lc("say", "#general", first, sender="Lex").returncode, 0)
+        self.assertTrue(wait_for(lambda: first in self.lc("hook", self.sids[lane], "--force").stdout or None, 10))
+        second = "second owner line " + uuid.uuid4().hex[:8]
+        self.assertEqual(self.lc("say", "#general", second, sender="Lex").returncode, 0)
+        seen = []
+
+        def delivered():
+            seen.append(self.lc("hook", self.sids[lane], "--force").stdout)
+            return second in seen[-1] or None
+        self.assertTrue(wait_for(delivered, 10))
+        hook = seen[-1]
+        self.assertIn("[room] IRC lines, not this chat (lc say; lc irc react EVENT EMOJI; lc irc get EVENT).", hook)
+        self.assertIn("react 👀, do it, react ✅; an ack ends with no text.", hook)
+        self.assertNotIn("Lines from IRC, not typed in this chat", hook)
+
     def test_owner_line_rings_every_live_claude_in_general_and_only_members_elsewhere(self):
         def wakes(start):
             return re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
@@ -1275,9 +1293,12 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertCountEqual(wakes(start), expected)
         hook = self.lc("hook", self.sids[outsider], "--force").stdout
         self.assertIn(marker, hook)
-        self.assertIn("react to each at once with lc irc react EVENT 👀", hook)
+        # The owner rule comes in full when the hourly header is due, else as its short line.
+        full = "Lines from IRC, not typed in this chat" in hook
+        self.assertIn("react to each at once with lc irc react EVENT 👀" if full else "react 👀, do it, react ✅", hook)
         self.assertNotIn("Reply to the owner's asks in the room", hook)
-        self.assertIn("For an ack or a small change to your own setup the reaction is the whole answer", hook)
+        self.assertIn("For an ack or a small change to your own setup the reaction is the whole answer" if full
+                      else "an ack ends with no text", hook)
         self.assertNotIn("say what you did", hook)
         # Each lane that reacts sees who else has and who has not yet.
         ref = re.search(re.escape(marker) + r".*?\[(e[0-9a-f]+)\]", hook)[1]
