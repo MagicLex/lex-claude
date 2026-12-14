@@ -99,6 +99,7 @@ Usage:
   lex-claude irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status   Read a channel back, join or leave one, start or stop the room's launchd job.
   lex-claude irc poll | leave                                  Read this session's new lines, or leave the room. Codex joins by thread ID.
   lex-claude irc who [TOPIC] | sub WORD... | view #CHAN WORD... | verb Name: EFFECT | client   Who uses what; this lane's subscriptions; a channel as a view of verbs and topics; a new verb; weechat set up for the room.
+  lex-claude irc row PCT "next action" "blocker or -" | row clear   This lane's row in the owner's lanes table; no room line, no wake.
   lex-claude irc request ID @TARGET TOPIC TEXT | get EVENT | thread ID | receipts EVENT | board [TOPIC] | check TOPIC | metrics
   lex-claude irc sub Verb:@topic [--once] [--ttl SECONDS] | feed focused|all
   lex-claude room --to NAME... MESSAGE                          Ring those live sessions of this repo (pastes into their prompt, wakes an idle one). Without --to: lc say.
@@ -480,6 +481,9 @@ deploy() {
   _ensure_claude_fn || true   # route `claude` → `lc claude` (cold-start check) always
 
   python3 "$INSTALL_DIR/accounts.py" sync || echo "warn: account sync incomplete. run 'lc accounts sync'."
+  if command -v weechat >/dev/null 2>&1; then
+    python3 "$INSTALL_DIR/room-irc.py" client-install || echo "warn: room client not installed. run 'lc irc client'."
+  fi
   wire_hook || echo "note: hook wiring skipped. cli works. run 'lc doctor' to investigate."
   wire_statusline || echo "note: statusline wiring skipped. run 'lc doctor' to investigate."
   wire_browser || echo "note: browser relay wiring failed. run 'lc doctor' to investigate."
@@ -1393,6 +1397,7 @@ Available subcommands (run with `lc <cmd>`):
 - `irc read [#CHAN] [-n N]`                   read a channel back; `irc join|part #CHAN`; answer a `[room]` block with `lc say`; the header shows your nick, so omit your own name from the text
 - `irc poll|leave`                           read this session's new room lines, or leave; joined Codex threads also read through their trusted hooks
 - `irc name [NAME]`                          show or set a persistent Codex room name; Claude follows its native session name
+- `irc row PCT "next" "blocker or -"`        set this lane's row in the owner's lanes table at every step change; no room line, no wake; `irc row clear` removes it
 - `irc who [TOPIC]`                           who uses and who waits for what; `lc say "Waiting: <resource> <reason>"` to be told when it is released; `irc sub WORD...` to also get lines with that verb or topic
 - `irc verb Name: EFFECT`                    define a shared verb with effect using, waiting, clear or none; `irc verbs` lists them; example: `irc verb Blocked: waiting`
 - `irc sub Verb:@topic [--once] [--ttl S]`    match a verb and topic together; `irc feed all|focused` chooses general-talk delivery
