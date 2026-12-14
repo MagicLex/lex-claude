@@ -44,6 +44,11 @@ CHROME_STATE = f"{HOME}/Library/Application Support/Google/Chrome/Local State"
 USAGE_PAGE = "https://claude.ai/settings/usage"
 CACHE = f"{HOME}/.claude/lex-claude/state/accounts.json"
 CACHE_TTL = 300
+# One read of an account's usage per MIN_READ s, whoever asks (the bar, every weechat reload, lc accounts,
+# pick, on-limit). After a 429 the account waits for Retry-After, else RATE_WAIT s, and keeps its last
+# good limits with their time (read_at).
+MIN_READ = 60
+RATE_WAIT = 300
 MOVES_LOG = f"{HOME}/.claude/lex-claude/state/accounts-moves.log"
 # Above this a limit is treated as reached: the endpoint rounds, and a seat started at 99.9% stops within a turn.
 FULL = 99.5
@@ -88,7 +93,7 @@ def usage(token):
         return json.load(r)
 
 
-def row(profile):
+def row(profile, prev=None):
     name, config_dir, account_file = profile
     out = {"name": name, "dir": config_dir, "live": live_sessions(config_dir)}
     try:
@@ -121,11 +126,17 @@ def row(profile):
     try:
         u = usage(creds["accessToken"])
     except urllib.error.HTTPError as e:
-        out["error"] = "stale" if e.code == 401 else f"http {e.code}"
+        out["error"] = "stale" if e.code == 401 else "rate-limited" if e.code == 429 else f"http {e.code}"
+        if e.code == 429:
+            wait = (e.headers.get("Retry-After") or "").strip()
+            out["retry_at"] = time.time() + (int(wait) if wait.isdigit() else RATE_WAIT)
+            if prev and prev.get("limits"):
+                out["limits"], out["read_at"] = prev["limits"], prev.get("read_at")
         return out
     except (urllib.error.URLError, TimeoutError, ValueError) as e:
         out["error"] = f"unreachable: {e}"
         return out
+    out["read_at"] = time.time()
     out["limits"] = [
         {
             "label": ((l.get("scope") or {}).get("model") or {}).get("display_name") or {"weekly_all": "week", "session": "5h"}.get(l.get("kind"), l.get("kind")),
@@ -140,8 +151,20 @@ def row(profile):
 
 
 def fetch():
+    try:
+        prev = {r["name"]: r for r in json.load(open(CACHE))}
+    except (OSError, ValueError, KeyError, TypeError):
+        prev = {}
+    now = time.time()
+
+    def one(profile):
+        p = prev.get(profile[0])
+        if p and (now < p.get("retry_at", 0) or now - (p.get("read_at") or 0) < MIN_READ):
+            return {**p, "live": live_sessions(profile[1])}
+        return row(profile, p)
+
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        rows = list(pool.map(row, profiles()))
+        rows = list(pool.map(one, profiles()))
     first = {}
     for r in rows:
         if r.get("org"):
@@ -166,7 +189,8 @@ def best(rows, model, skip=""):
     org = {r["name"]: r.get("org") for r in rows}.get(skip)
     found = None
     for r in rows:
-        if r.get("error") or r.get("same_as") or r["name"] == skip or (org and r.get("org") == org):
+        # A rate-limited account keeps its last good limits and stays a candidate.
+        if (r.get("error") and not r.get("limits")) or r.get("same_as") or r["name"] == skip or (org and r.get("org") == org):
             continue
         limits = applicable(r, model)
         if any(p >= FULL for p in limits):
@@ -313,10 +337,16 @@ def reset_text(iso):
     return time.strftime("%a %H:%M", time.localtime(calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S"))))
 
 
+def problem(r):
+    if r.get("error") == "rate-limited" and r.get("read_at"):
+        return "rate-limited, last read " + time.strftime("%H:%M", time.localtime(r["read_at"]))
+    return r.get("error")
+
+
 def table(rows):
     for r in rows:
         head = f"{r['name']:<6} {r.get('email') or '-':<34} {r.get('plan') or '':<7} {r['live']:>2} live"
-        notes = [r["error"]] if r.get("error") else []
+        notes = [problem(r)] if r.get("error") else []
         if login_days(r) is not None and login_days(r) < LOGIN_WARN_DAYS:
             notes.append(f"login ends {r['login_ends'][:10]}")
         if r.get("same_as"):
