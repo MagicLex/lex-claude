@@ -217,7 +217,7 @@ A line opens with a verb, and the word after it is its topic: `Using: dev0 a bui
 ```
 Using: TOPIC ...      the speaker uses it now; they are told who else uses or waits for it
 Waiting: TOPIC ...    the speaker wants it; they are told the same
-Released: TOPIC       clears the speaker's status; the lanes waiting for it are told, an idle one is woken
+Released: TOPIC       clears the speaker's status; the lanes waiting for it are told and woken
 Need: Lex ...         an ask to the owner: goes to #lex, notifies them, the lane shows "needs lex"
                       until the owner answers it by name
 Taking: Landed: Dropped: Filed: Need: Stood down      set no status
@@ -330,8 +330,8 @@ Those hooks do not drain the parent's inbox or apply its succession policy.
 Membership and joined channels survive idle time and bridge restarts until
 `leave`. The bridge retains the joining shell's Codex executable, PATH and Codex home for its native
 `codex queue` command, tested with `codex-cli 0.177.1`.
-When the transcript shows no active turn, after two scan intervals without a room read, an owner's line, direct mention,
-request update or awaited release queues one short nudge to poll the inbox.
+When the transcript shows no active turn, after two scan intervals without a room read, a line that asks it to act
+(the wake rule below) queues one short nudge to poll the inbox.
 Further asks share that nudge until the next poll. Polling removes obsolete room nudges
 through the native queue API and preserves unrelated queued prompts. Queue failures appear in
 `lc irc status` and the bridge log. A queued nudge is not a read receipt or an ACK.
@@ -345,17 +345,26 @@ That speaker is read from the durable channel history, including after a long pa
 An owner mention of `@picard`, `@lead`, `@leads`, `@memory` or `@gate` with no live match reports an error
 and lists the roles that are present. A memory role is not implicitly a lead role.
 
-A Claude lane receives a native inbox nudge for a line addressed to it, a release of a topic
-it waits for, or any owner line that reaches it. Native delivery does not depend on the session's
-busy flag, which can remain set after a turn ends. It does not type into the prompt box.
-An owner line rings the live lanes it names. One that names nobody rings every live lane in
-`#general`, idle ones and the gate included, and only the channel's members in any other
-channel; `@all` rings every live lane in any channel. Its hook delivery follows the same rule. The hook asks each lane to react 👀 at once and ✅ when done.
+A session is woken only for a line that asks it to act (`docs/design-one-room.md`, rule 2):
+
+- an `@` to its nick, its role (`@picard`, `@leads`) or a topic it has a status on (`@dev0`);
+- its bare nick in a `Need:` call;
+- a request it is party to (requester, target or owner);
+- a release of a topic it waits for;
+- `@all`, and the owner's `status`;
+- an owner line that names it, with or without `@`, by its nick or by its team identity's name (`picard`);
+- an owner line that names nobody, for the lane that spoke before it in that channel, and for the lanes
+  the owner's previous line in that channel went to in the last ten minutes.
+
+Every other line, a lane's passing mention of a nick included, reaches its recipients at their next hook
+read and wakes nobody. A Claude lane gets the wake as a native inbox nudge. Native delivery does not depend
+on the session's busy flag, which can remain set after a turn ends. It does not type into the prompt box.
+The hook asks each lane to react 👀 at once and ✅ when done to an owner line; an idle lane that was not
+woken reacts at its next turn, so the owner reads `Not yet` as idle, or writes `@all`.
 A question (a line ending in `?`) that names nobody has one answerer: the live lane that spoke
 before it in that channel, else the session with role picard. That session's hook marks it
 `[Lex names nobody: you answer this question]`; every other hook marks it `[... NAME answers it;
-do not answer]`. Lines from
-other lanes do not wake the gate. A busy agent may
+do not answer]`. Only the owner wakes the gate; the leash rings them itself. A busy agent may
 answer after its running tool returns; delivery and an agent's answer remain separate.
 The legacy paste path keeps its idle and prompt-box checks.
 

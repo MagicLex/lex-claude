@@ -79,6 +79,7 @@ NICK_MAX = 31
 SCAN_S = 5
 GONE_S = 600
 HOOK_FLOOR_S = 60
+OWNER_TALK_S = 600  # an owner line to nobody continues the owner's last line in that channel this long
 ROLE_GROUPS = {g for role in ROLES if role != "lane" for g in (role, role + "s")}  # @picard, @leads, @memory...
 HEAD_EVERY = 3600  # seconds between full how-to headers in one session's hook output
 HOOK_LINES = 40
@@ -426,9 +427,31 @@ def mentions(text, nick, role="", topics=()):
     return bool(groups & ({role, role + "s"} if role else set()) or groups & set(topics))
 
 
+def addressed(text, nick, role="", topics=()):
+    """Whether a line addresses a lane with @: its nick, its role group (@picard, @leads) or a topic it holds."""
+    groups = {g.lower() for g in re.findall(r"(?<![\w@])@([A-Za-z0-9_-]+)", text)}
+    return bool(groups & ({nick.lower(), role, role + "s"} if role else {nick.lower()}) or groups & {t.lower() for t in topics})
+
+
 def roll_call(text):
     return bool(re.search(r"(?<![\w@])@all(?![\w-])", text, re.I) or
                 re.fullmatch(r"status[.!?]?", text.strip(), re.I))
+
+
+def names_nobody(text, lanes):
+    """An owner line with no roll call, no @ and no lane's nick, role or topic: lanes are (nick, role, topics)."""
+    names = {role_name(lane[1]) for lane in lanes} - {""}
+    return not roll_call(text) and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text) and not any(
+        mentions(text, *lane) for lane in lanes) and not any(re.search(rf"(?<![\w@-]){n}(?![\w-])", text, re.I) for n in names)
+
+
+def answerer(previous, text, live, lead):
+    """The one session an owner line that names nobody answers: the speaker before it; for a question,
+    that speaker while live, else the general lead. previous is that speaker's event row or None."""
+    before = previous["sender"] if previous else ""
+    if not text.rstrip().endswith("?"):
+        return before
+    return before if before in live else lead
 
 
 class Client:
@@ -533,6 +556,7 @@ class Bridge:
         self.load_room()
         self.events = Events(STATE)
         self.held = {}  # (nick, chan) -> (message so far, its last piece, timer): pieces weechat split
+        self.owner_to = {}  # channel -> (event id, session keys) of the owner's last line that asked someone there
 
     def load_joins(self):
         try:
@@ -794,10 +818,6 @@ class Bridge:
                     del self.leases[key][word]
         if req:
             note += f"\nrequest {req['id']}: {req['state']}; lc irc receipts {event_id(ts)}"
-            for key in recipients:
-                other = self.clients[key]
-                if not mentions(text, other.nick, other.role, self.state.get(key, {})):
-                    asyncio.ensure_future(self.wake(other, home, c.nick, short(text, HOOK_CHARS) + f" [get {event_id(ts)}]"))
         return ts, note.strip()
 
     def dropped(self, client):
@@ -917,8 +937,6 @@ class Bridge:
                 if room in self.autojoins.get(c.key, []):
                     self.part(c, room)
                 waiting = [w for k, w in self.clients.items() if self.state.get(k, {}).get(topic, [""])[0] == "waiting"]
-                for w in waiting:
-                    asyncio.ensure_future(self.wake(w, "#using", c.nick, text))
                 if waiting:
                     note = f"{topic}: waiting {', '.join(w.nick for w in waiting)} (told)"
             else:
@@ -971,19 +989,21 @@ class Bridge:
                 recipients = self.events.changed_recipients("irc-" + nick, topic, text, recipients)
             self.events.append(ts, chan, "irc-" + nick, nick, verb, req["topic"] if req else topic, text, recipients, req)
         text = record(chan, nick, text, ts=ts)
-        everyone = nick == OWNER and roll_call(text)
         if nick == OWNER:
             # The owner's line is shown at each lane's next step, not at its next minute.
             old = time.time() - HOOK_FLOOR_S - 1
             for f in glob.glob(os.path.join(STATE, "seen", "*")):
                 os.utime(f, (old, old))
-            lanes = [c for c in self.clients.values() if c.cwd and c.key not in self.gone]
-            named = [c for c in lanes if mentions(text, c.nick, c.role, self.state.get(c.key, {}))]
-            if everyone or not named and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text):
-                # It names nobody: every live lane in #general, idle ones and the gate included; elsewhere the channel's members.
-                named = [c for c in lanes if everyone or chan == "#general" or chan in c.chans]
-            for c in named:
-                asyncio.ensure_future(self.wake(c, chan, nick, text, include_gate=True))
+        try:
+            event = self.events.get(event_id(ts))
+        except ValueError:
+            return
+        asked = {c.key for c in list(self.clients.values()) if self.asks(c, event)}
+        for key in asked:
+            asyncio.ensure_future(self.wake(self.clients[key], chan, nick, text, include_gate=nick == OWNER))
+        if nick == OWNER and asked and not roll_call(text):
+            self.owner_to[chan] = (event["id"], asked)
+        if nick == OWNER:
             # The owner's line that names a lane on hold for them is the answer: the hold ends.
             for key, topics in list(self.state.items()):
                 c = self.clients.get(key)
@@ -992,12 +1012,42 @@ class Bridge:
                     if not topics:
                         self.state.pop(key)
                     self.save()
-            return
-        for c in list(self.clients.values()):
-            if c.key in self.gone or c.nick == nick or not c.cwd or chan not in c.chans and chan != "#gate":
-                continue
-            if mentions(text, c.nick, c.role, self.state.get(c.key, {})):
-                asyncio.ensure_future(self.wake(c, chan, nick, text))
+
+    def asks(self, c, event):
+        """Whether a room event asks this session to act, so an idle one is woken for it (docs/design-one-room.md,
+        rule 2): an @ to its nick, role or a topic it holds, its nick in a Need: call, a request it is party to,
+        a release it waits for, @all, or an owner line that names it (its nick or its identity's name, with or without @) or names nobody and
+        answers it: the line before it is this session's, or the owner's last line here in OWNER_TALK_S went to it.
+        Every other line waits for the session's next hook read. The gate is woken by the owner only; the leash
+        rings them itself."""
+        if c.key in self.gone or not (c.cwd or codex_membership(c.key)) or event["sender"] == c.key or event["nick"] == c.nick:
+            return False
+        owner, text, topics = event["nick"] == OWNER, event["text"], self.state.get(c.key, {})
+        if c.role == "gate" and not owner:
+            return False
+        if addressed(text, c.nick, c.role, topics) or re.search(r"(?<![\w@])@all(?![\w-])", text, re.I):
+            return True
+        if event["verb"] == "Need:" and mentions(text, c.nick):
+            return True
+        if owner:
+            name = role_name(c.role)
+            if roll_call(text) or mentions(text, c.nick) or name and re.search(rf"(?<![\w@-]){name}(?![\w-])", text, re.I):
+                return True
+            lanes = [(x.nick, x.role, self.state.get(k, {})) for k, x in self.clients.items() if x.cwd or codex_membership(k)]
+            if not names_nobody(text, lanes):
+                return False
+            live = {k for k, x in self.clients.items()
+                    if k not in self.gone and (x.cwd or codex_membership(k)) and self.present(x)}
+            lead = next((k for k in live if self.clients[k].role == "picard"), "")
+            if answerer(self.events.previous_speaker(event["channel"], event["id"], OWNER), text, live, lead) == c.key:
+                return True
+            # The owner talks on with the session their last line here went to, even when another lane spoke between.
+            last, keys = self.owner_to.get(event["channel"], (0, set()))
+            return c.key in keys and event["id"] - last < OWNER_TALK_S * 10**9
+        if event["thread"]:
+            req = self.events.request(event["thread"])
+            return bool(req) and c.key in {req["requester"], req["owner"], *json.loads(req["targets"])}
+        return event["verb"] == "Released:" and topics.get(event["topic"], [""])[0] == "waiting"
 
     async def wake(self, c, chan, nick, text, include_gate=False):
         if not c.cwd or c.key in self.gone or c.role == "gate" and not include_gate:
@@ -1079,10 +1129,7 @@ class Bridge:
                         c.send(f"PART {chan}")
                     c.away = True
                 pending = self.events.pending(key)
-                topics = self.state.get(key, {})
-                asks = [r for r in pending if r["nick"] == OWNER or r["thread"]
-                        or mentions(r["text"], c.nick)
-                        or r["verb"] == "Released:" and r["topic"] in topics]
+                asks = [r for r in pending if self.asks(c, r)]
                 previous = self.codex_wakes.get(key, {})
                 from codex import room_idle
                 home = self.codex_env.get(key, {}).get("home") or os.path.expanduser("~/.codex")
@@ -1475,6 +1522,8 @@ def hook_lines(args, events):
     views = set(VIEWS) | {"#general", "#room"}
     owner = every.get("_owner", OWNER)
     lanes = [v for k, v in every.items() if not k.startswith("_")]
+    live = {k for k, v in every.items() if not k.startswith(("_", "from-")) and v.get("present", True) is True}
+    lead = next((k for k, v in every.items() if not k.startswith("_") and v.get("role") == "picard"), "")
     rows, extra = [], {}
     for chan in sorted(set(mine["chans"]) | views | {r["channel"] for r in archive.values()}):
         history = {r[0]: r for r in lines(chan, seen - CONTEXT_S * 10**9) if not r[3] and r[0] <= cutoff}
@@ -1493,20 +1542,20 @@ def hook_lines(args, events):
             verb, topic = parse(text, every.get("_verbs", list(VERBS)))
             earlier = [r for r in said[:i] if r[1] != owner]
             previous = events.previous_speaker(chan, ts, owner) if events and nick == owner else None
-            to_me = previous["sender"] == sid if previous else bool(earlier and earlier[-1][1] == mine["nick"])
-            unaddressed = (nick == owner and not roll_call(text) and not re.search(r"(?<![\w@])@[A-Za-z0-9_-]+", text)
-                           and not any(mentions(text, v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes))
-            answers_me = unaddressed and to_me
-            tag = f" [{owner} names nobody: this answers your line before it]" if answers_me else ""
-            if unaddressed and not answers_me and text.rstrip().endswith("?"):
-                # A question to nobody: the live speaker before it answers, else the general lead; the others stay quiet.
-                before = previous["sender"] if previous else ""
-                live = before if not before.startswith("from-") and every.get(before, {}).get("present", True) is True and before in every else ""
-                answerer = live or next((k for k, v in every.items() if not k.startswith("_") and v.get("role") == "picard"), "")
-                if answerer == sid:
-                    answers_me, tag = True, f" [{owner} names nobody: you answer this question]"
-                elif answerer:
-                    tag = f" [{owner} names nobody: {every[answerer]['nick']} answers it; do not answer]"
+            unaddressed = nick == owner and names_nobody(text, [(v["nick"], v.get("role", ""), v.get("topics", [])) for v in lanes])
+            answers_me, tag = False, ""
+            if unaddressed:
+                # One session answers a line to nobody (answerer); the others stay quiet on a question.
+                if previous or not earlier:
+                    who = answerer(previous, text, live, lead)
+                else:
+                    who = sid if earlier[-1][1] == mine["nick"] else ""
+                answers_me = who == sid
+                if answers_me:
+                    asked = text.rstrip().endswith("?") and not (previous and previous["sender"] == sid)
+                    tag = f" [{owner} names nobody: " + ("you answer this question]" if asked else "this answers your line before it]")
+                elif who and text.rstrip().endswith("?"):
+                    tag = f" [{owner} names nobody: {every[who]['nick']} answers it; do not answer]"
             replay = archived and nick != owner and not archived["thread"] and mine.get("feed", FEED) == "all" and chan in mine["chans"] and chan not in views
             if archived and sid not in recipients.get(ts, set()) and not answers_me and not replay:
                 continue

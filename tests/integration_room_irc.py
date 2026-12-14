@@ -1478,25 +1478,54 @@ w.hook_timer(200, 0, 0, "tick", "")
         roll = self.ask(self.names[1], "cmd", "react " + ref + " 👀")["info"]
         self.assertNotIn("t-script", roll)
 
-    def test_owner_line_rings_every_live_claude_in_general_and_only_members_elsewhere(self):
+    def test_owner_line_to_nobody_wakes_its_answerer_only_and_reaches_every_hook(self):
         def wakes(start):
             return re.findall(r"(?m)^wake (\S+):", self.bridge_out()[start:])
-        # A side channel: an owner line that names nobody reaches its members only, ring and hook.
+        # A side channel: the owner line reaches its members' hooks; only the speaker it answers is woken.
         side, member, outsider = f"#side{TAG}", self.names[1], f"t{TAG}-idle"
-        self.ask(member, "join", "", chan=side)
+        speaker = self.new_reader()
+        for name in (member, speaker):
+            self.ask(name, "join", "", chan=side)
+        self.say_as(speaker, "side work is on main", chan=side)
         start = len(self.bridge_out())
         aside = "side channel talk " + uuid.uuid4().hex[:8]
         self.assertEqual(self.lc("say", side, aside, sender="Lex").returncode, 0)
         self.assertTrue(wait_for(lambda: wakes(start), 10), self.bridge_out()[start:])
         time.sleep(1)
-        self.assertEqual(wakes(start), [self.nicks()[self.sids[member]]["nick"]])
+        self.assertEqual(wakes(start), [speaker])
         self.assertIn(aside, self.lc("hook", self.sids[member], "--force").stdout)
         self.assertNotIn(aside, self.lc("hook", self.sids[outsider], "--force").stdout)
-        # #general: every live lane.
-        expected = [v["nick"] for k, v in self.nicks().items() if k in self.sids.values()]
+        # #general: every live lane reads it at the next hook; only the speaker before it is woken.
+        # The owner's last line here goes to the speaker, so an earlier test's owner talk does not carry over.
+        self.assertEqual(self.lc("say", "#general", f"@{speaker} noted", sender="Lex").returncode, 0)
+        self.say_as(speaker, "general work is on main")
         start = len(self.bridge_out())
         marker = "everyone please rename " + uuid.uuid4().hex[:8]
         self.assertEqual(self.lc("say", "#general", marker, sender="Lex").returncode, 0)
+        self.assertTrue(wait_for(lambda: wakes(start), 10), self.bridge_out()[start:])
+        time.sleep(1)
+        self.assertEqual(wakes(start), [speaker])
+        # The owner talks on with the lane their last line went to, though another lane spoke between.
+        start = len(self.bridge_out())
+        self.assertEqual(self.lc("say", "#general", f"@{member} rename please", sender="Lex").returncode, 0)
+        self.say_as(speaker, "an aside from another lane")
+        self.assertEqual(self.lc("say", "#general", "and the colour too", sender="Lex").returncode, 0)
+        self.assertTrue(wait_for(lambda: len(wakes(start)) >= 3, 10), self.bridge_out()[start:])
+        time.sleep(1)
+        self.assertCountEqual(wakes(start), [member, member, speaker])
+        # A lane that names another lane in passing wakes nobody; an @ or a Need: call wakes the lane named.
+        start = len(self.bridge_out())
+        self.say_as(speaker, f"{member} landed the fix " + uuid.uuid4().hex[:8])
+        time.sleep(2)
+        self.assertEqual(wakes(start), [])
+        self.say_as(speaker, f"@{member} please read the fix")
+        self.assertTrue(wait_for(lambda: wakes(start) == [member], 10), self.bridge_out()[start:])
+        # A lane's @all wakes every other live lane but the gate; a plain talk line wakes nobody.
+        start = len(self.bridge_out())
+        self.say_as(speaker, "plain talk to nobody " + uuid.uuid4().hex[:8])
+        self.say_as(speaker, "@all check the room " + uuid.uuid4().hex[:8])
+        expected = [v["nick"] for k, v in self.nicks().items() if k in self.sids.values()
+                    and k != self.sids[speaker] and v.get("role") != "gate"]
         self.assertTrue(wait_for(lambda: len(wakes(start)) >= len(expected), 10), self.bridge_out()[start:])
         time.sleep(1)
         self.assertCountEqual(wakes(start), expected)
