@@ -55,6 +55,26 @@ class TeamMode(unittest.TestCase):
         self.assertEqual(out.stderr, "")
         return json.loads(out.stdout)["hookSpecificOutput"] if out.stdout.strip() else None
 
+    def test_gate_file_requires_docs_line(self):
+        gate = os.path.join(self.tmp, "gate")
+        env = {"GATE_DIR": gate, "LC_IRC_STATE": os.path.join(self.tmp, "irc"), "LC_IRC_PORT": "1"}
+        lane = "Lane: scratch-lane 00000000-0000-0000-0000-000000000000\n"
+        file_sh = os.path.join(ROOT, "team", "gate", "file.sh")
+
+        refused = sh(file_sh, "no-docs-abc", cwd=self.repo, stdin=lane + "Sha: abc\n", env=env)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("Docs:", refused.stderr)
+        self.assertFalse(os.path.exists(os.path.join(gate, "queue", "no-docs-abc.md")))
+
+        empty = sh(file_sh, "empty-docs-abc", cwd=self.repo, stdin=lane + "Docs:\n", env=env)
+        self.assertEqual(empty.returncode, 1)
+
+        for rid, docs in (("docs-abc", "- Docs: docs/OPS.md:168"), ("nodocs-abc", "Docs: none, a test-only change")):
+            ok = sh(file_sh, rid, cwd=self.repo, stdin=lane + docs + "\n", env=env)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            with open(os.path.join(gate, "queue", rid + ".md")) as f:
+                self.assertIn(docs, f.read())
+
     def test_switch_is_shared_by_worktrees_and_untracked(self):
         self.assertIn("team: off", self.team().stdout)
         self.assertEqual(self.team("on").returncode, 0)

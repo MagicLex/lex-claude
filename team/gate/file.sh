@@ -10,7 +10,8 @@
 #
 # GATE_DIR defaults to gateDir in the repo's .claude/team.json. Refuses an id
 # already in queue/ or done/ (a filed request is frozen: a change is a new id,
-# team/TEAM.md, Gate queue), an empty body, and an empty Lane.
+# team/TEAM.md, Gate queue), an empty body, a body with no "Docs:" line, and an
+# empty Lane.
 set -euo pipefail
 
 TEAM="$(dirname "$0")/.."
@@ -30,6 +31,10 @@ filed() {
 
 body=$(cat)
 [ -n "${body//[[:space:]]/}" ] || { echo "empty body on stdin" >&2; exit 1; }
+printf '%s\n' "$body" | grep -E '^[-* ]*Docs: *[^ ]' >/dev/null || {
+  echo "no Docs: line. Name the docs and decks this change updated (Docs: docs/OPS.md:168, slides ...) or say why none (Docs: none, <reason>)." >&2
+  exit 1
+}
 if ! printf '%s\n' "$body" | grep -E '^[-* ]*Lane: [^ ]+ [0-9A-Fa-f-]{36}' >/dev/null; then
   lane=$(python3 "$TEAM/claim.py" whoami)
   [[ $lane =~ ^[^\ ]+\ [0-9A-Fa-f-]{36}$ ]] || { echo "lc claim whoami gave no lane: '$lane'" >&2; exit 1; }
