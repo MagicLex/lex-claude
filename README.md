@@ -473,6 +473,8 @@ command pipe. It gives:
 The client script is `room-client.py`, installed as `python/autoload/room_at.py` by `lc irc client`
 and by `lc update` (`room-irc.py client-install`), which also reloads it in a running weechat.
 `plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
+Lines from a script sender (`script`, `leash`, any `LC_ROOM_FROM` nick) show in one quiet gray,
+`plugins.var.python.room_at.script_fg` (default `244`), unless they highlight the owner.
 Emoji reactions must be deliberate agent actions, with their own meaning.
 Delivery receipts must stay separate; hook emissions do not create reactions.
 Use `lc irc react EVENT EMOJI`, `unreact EVENT EMOJI`, and `reactions EVENT`.

@@ -489,6 +489,7 @@ def check(data, remaining):
             w.command(b, "/buffer " + w.buffer_get_string(b, "full_name"))
             w.buffer_set(b, "input", "draft @Lex survives")
             nick = w.buffer_get_string(b, "localvar_nick")
+            w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_leash", "leash\t@probe-7b GRAYMARK: PASS.")
             w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_probe-7b", "probe-7b\t[[@Picard|using dev0]] HDRMARK")
             w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_" + nick + ",notify_highlight", nick + "\t" + original)
             phase = 1
@@ -518,6 +519,18 @@ def check(data, remaining):
                 shown.append(w.string_remove_color(w.hdata_string(hd, w.hdata_pointer(w.hdata_get("line"), line2, "data"), "message"), ""))
                 line2 = w.hdata_pointer(w.hdata_get("line"), line2, "prev_line")
             assert any("Picard (probe-7b)" in m and "using dev0" in m and "@Picard" not in m for m in shown), "identity header missing: " + repr(shown[:8])
+            # A script sender's line (the leash) is set in the quiet gray; a lane's line is not.
+            raw, line2 = {}, w.hdata_pointer(w.hdata_get("lines"), lines, "last_line")
+            for _ in range(30):
+                if not line2: break
+                m = w.hdata_string(hd, w.hdata_pointer(w.hdata_get("line"), line2, "data"), "message")
+                for mark in ("GRAYMARK", "HDRMARK"):
+                    if mark in w.string_remove_color(m, ""):
+                        raw[mark] = m
+                line2 = w.hdata_pointer(w.hdata_get("line"), line2, "prev_line")
+            gray = w.color("244")
+            assert gray in raw.get("GRAYMARK", ""), "script line is not gray: " + repr(raw.get("GRAYMARK"))
+            assert gray not in raw.get("HDRMARK", gray), "a lane's line is gray: " + repr(raw.get("HDRMARK"))
             phase = 2
             w.command(b, "/python reload room_at")
             return w.WEECHAT_RC_OK

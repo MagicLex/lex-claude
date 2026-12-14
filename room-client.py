@@ -12,7 +12,7 @@ import time
 import weechat as w
 
 w.register("room_at", "lex-claude", "2", "MIT", "Room messages and reactions", "shutdown", "")
-for key, value in {"highlight_bg": "235", "own_bg": "236", "owner_mention_bg": "237", "state": os.path.expanduser("~/.claude/lex-claude/state/irc"),
+for key, value in {"highlight_bg": "235", "own_bg": "236", "owner_mention_bg": "237", "script_fg": "244", "state": os.path.expanduser("~/.claude/lex-claude/state/irc"),
                    "sessions": os.path.expanduser("~/.claude*/sessions/*.json")}.items():
     if not w.config_is_set_plugin(key):
         w.config_set_plugin(key, value)
@@ -35,6 +35,23 @@ def nick_names(buffer):
             result[name.lower()] = name
     w.infolist_free(rows)
     return result
+
+
+scripts = {"nicks": {"script", "leash"}, "mtime": 0}
+
+
+def is_script(nick):
+    """A script sender (lc say from a script, LC_ROOM_FROM=NAME): the bridge keys it from-NAME in nicks.json."""
+    path = os.path.join(w.config_get_plugin("state"), "nicks.json")
+    try:
+        mtime = os.path.getmtime(path)
+        if mtime != scripts["mtime"]:
+            with open(path) as f:
+                scripts["nicks"] |= {v["nick"] for k, v in json.load(f).items() if k.startswith("from-") and v.get("nick")}
+            scripts["mtime"] = mtime
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return nick in scripts["nicks"]
 
 
 def labels():
@@ -65,6 +82,9 @@ def mention_name(value, names):
 
 
 def color(name, shaded=False):
+    # A script's line is set in one quiet gray, so people's lines stand out.
+    if shaded == "quiet":
+        return w.color(w.config_get_plugin("script_fg"))
     option = "own_bg" if shaded == "own" else "highlight_bg"
     return w.color(name + ("," + w.config_get_plugin(option) if shaded else ""))
 
@@ -75,7 +95,7 @@ def width(buffer):
 
 
 def pad(buffer, text, shaded):
-    if not shaded:
+    if not shaded or shaded == "quiet":
         return text
     size = w.strlen_screen(w.string_remove_color(text, ""))
     return text + color("default", shaded) + " " * max(0, width(buffer) - size)
@@ -161,6 +181,8 @@ def room_line(data, line):
     owner = w.buffer_get_string(buffer, "localvar_nick")
     if nick in (owner, owner + "-phone"):
         shaded = "own"
+    elif not shaded and is_script(nick):
+        shaded = "quiet"
     if plain.startswith("\u2060"):
         shaded = shaded or continuations.get(key, False)
     else:
