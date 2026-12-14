@@ -429,6 +429,28 @@ class NativeBus(Base):
         self.assertIn(next_message, self.context(self.hook("PostToolUse", SID, env=env)))
         self.assertEqual(self.context(self.hook("PostToolUse", SID, env=env)), "")
 
+    def test_waiter_survives_its_temp_dir_going_away(self):
+        sink = Sink(self.home)
+        self.addCleanup(sink.close)
+        self.session(SID, status="idle")
+        tmp = self.home / "waiter-tmp"
+        tmp.mkdir()
+        env = {**self.env, "CMUX_SURFACE_ID": Path(str(sink.file) + ".surface-id").read_text(), "TMPDIR": str(tmp)}
+        waiter = subprocess.Popen(["bash", str(HOOK), "--native-wait"], env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiter.poll() is None and (waiter.terminate(), waiter.wait(5)))
+        waiter.stdin.write(json.dumps({"hook_event_name": "Stop", "session_id": SID}))
+        waiter.stdin.close()
+        waiter.stdin = None
+        time.sleep(2)
+        shutil.rmtree(tmp)
+        message = "[room] the waiter keeps no file a cleanup can take"
+        cmux("agent", "message", sink.surface, "--from", "room-test", "--", message)
+        stdout, stderr = waiter.communicate(timeout=15)
+        self.assertEqual(waiter.returncode, 2, stdout + stderr)
+        self.assertIn(message, stderr)
+        self.assertNotIn("No such file", stderr)
+
 
 def extract(src, names):
     out = []

@@ -46,12 +46,10 @@ if [ "${1:-}" = --native-wait ]; then
   [ -n "${CMUX_SURFACE_ID:-}" ] && [ "${CMUX_CLAUDE_HEADLESS:-}" != 1 ] && [ "${CMUX_CLAUDE_HOOKS_DISABLED:-}" != 1 ] || exit 0
   command -v cmux >/dev/null 2>&1 || exit 0
   export CMUX_CLAUDE_PID="$native_pid"
-  wake=$(mktemp "${TMPDIR:-/tmp}/lc-room-wake.XXXXXX") || exit 0
-  trap 'rm -f "$wake"' EXIT
+  # The message comes on stderr: captured in memory, so the waiter holds no file a cleanup can take.
   while true; do
-    cmux hooks claude inbox-wait <<< "$in" > /dev/null 2> "$wake"
+    native=$(cmux hooks claude inbox-wait <<< "$in" 2>&1 > /dev/null)
     status=$?
-    native=$(cat "$wake")
     [ "$status" = 2 ] || { [ -z "$native" ] || printf '%s\n' "$native" >&2; exit "$status"; }
     filtered=$(python3 "$SELF_DIR/room-irc.py" native-context "$sid" <<< "$native" 2>/dev/null) || filtered="$native"
     # A stale room nudge leaves the native waiter armed without waking the model.
@@ -76,15 +74,6 @@ if [ -n "${CMUX_SURFACE_ID:-}" ] && [ "${CMUX_CLAUDE_HEADLESS:-}" != 1 ] && [ "$
 
 }$native"
   fi
-fi
-
-# New lines of the lanes' room (room-irc.py), at most once a minute.
-seen="$STATE_ROOT/irc/seen/$sid"
-if [ -d "$STATE_ROOT/irc" ] && { [ ! -f "$seen" ] || [ $((now - $(mtime_s "$seen" || echo 0))) -ge 60 ]; }; then
-  irc=$(python3 "$SELF_DIR/room-irc.py" hook "$sid" 2>/dev/null) || irc=""
-  [ -z "$irc" ] || text="${text:+$text
-
-}$irc"
 fi
 
 # New lines of the lanes' room (room-irc.py), at most once a minute.
