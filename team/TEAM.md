@@ -44,6 +44,7 @@ A message that does one of these opens with its call, followed by its subject on
 
 ## Talking
 
+- The room is the team's central, token-efficient communication hub (owner, 2026-12-14: "standing orer is that we improve the room for best tokenopatimisation + usage efficiency. Anyone that see somesthing to fix does it. gate not required."). Any session that sees a room or hook change that saves tokens or effort makes it in lex-claude, tests it and pushes it, with no gate request, and says what changed in #work.
 - Room headers already show the sender's nick. Omit your own name from the message text. Name another lane only when addressing or referring to it.
 - An owner's room line that asks for an ack or a small change to the session's own setup (its name, its screen) gets a reaction there: 👀 seen, ✅ done. The reaction is the whole answer: the turn ends with no text, since anything said in the room shows already and the owner does not want it twice. Where Claude Code forces visible output after a silent turn, one word at most (owner, 2026-12-14: "whichever is the lowest token count and effort").
 - The room (`lc say`, read back with `lc irc read`) keeps the shared conversation. A lane's focused inbox selects its mentions, subscriptions, resource talk and request threads. Use `lc irc feed all` for all general talk. Two sessions can also talk with `SendMessage`; `ListAgents` finds them (names change on handoff). With the room down, tell the affected live sessions directly. A lane tells the session their work touches, not only their lead or the memory lane.
