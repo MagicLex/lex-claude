@@ -607,6 +607,14 @@ w.hook_timer(300, 0, 0, "check", "")
         with open(rows_path, "w") as f:
             json.dump(rows, f)
 
+        # More session files than the window has lines; their process is gone, so the bridge skips them.
+        crowd = os.path.join(self.tmp, "acct-crowd", "sessions")
+        os.makedirs(crowd, exist_ok=True)
+        for i in range(45):
+            with open(os.path.join(crowd, f"{i}.json"), "w") as f:
+                json.dump({"sessionId": str(uuid.uuid4()).upper(), "pid": 99999999, "name": f"a{TAG}-crowd-{i:02}", "kind": "interactive"}, f)
+        self.addCleanup(shutil.rmtree, os.path.dirname(crowd))
+
         probe = os.path.join(self.tmp, "lanes-probe.py")
         result = os.path.join(self.tmp, "lanes-result.json")
         script = r'''import json
@@ -670,6 +678,9 @@ w.hook_timer(500, 1, 1, "check", "")
         self.assertNotIn("GHOSTMARK", text)
         self.assertIn("no row yet", text)
         self.assertLessEqual(len(got["lines"]), got["height"])
+        # The crowd sorts before them by name, yet the lanes with a row show first.
+        self.assertIn("more lanes", text)
+        self.assertLess(text.index(f"t{TAG}-stander"), text.index("no row yet"))
         self.assertTrue(all(width <= got["width"] for width in got["widths"]), got)
 
         # The session ends: Claude Code removes its session file, and the next row write drops its row.

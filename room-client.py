@@ -592,7 +592,8 @@ def lanes_render(data, remaining):
     next_w = rest * 3 // 5
     block_w = rest - next_w - 2
     lines = [w.color("bold") + cut("lane", name_w) + cut("%".rjust(pct_w - 1), pct_w) + cut("next action", next_w) + "  " + cut("blocker", block_w) + w.color("reset")]
-    entries = sorted(live.items(), key=lambda kv: kv[1]["nick"].lower())
+    # Lanes with a row first: a table too long for the window hides only lanes that report nothing.
+    entries = sorted(live.items(), key=lambda kv: (kv[0] not in rows, kv[1]["nick"].lower()))
     if len(entries) > height - 1:
         entries, hidden = entries[:height - 2], len(entries) - (height - 2)
     else:
