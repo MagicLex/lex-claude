@@ -478,6 +478,25 @@ def accounts_watch(data, remaining):
     return w.WEECHAT_RC_OK
 
 
+def members_item(data, item, window):
+    """Who is in the channel on screen, as in an IRC nick list: above the accounts in the right bar."""
+    buffer = w.window_get_pointer(window or w.current_window(), "buffer")
+    if w.buffer_get_string(buffer, "localvar_type") != "channel":
+        return ""
+    nicks = sorted(nick_names(buffer).values(), key=str.lower)
+    lines = [w.color("bold") + w.buffer_get_string(buffer, "short_name") + w.color("reset") + w.color("238") + f"  {len(nicks)}"]
+    lines += [w.color(w.info_get("nick_color_name", n) or "default") + n for n in nicks]
+    return "\n".join(lines + [""])
+
+
+def members_changed(data, signal, signal_data):
+    w.bar_item_update("room_members")
+    return w.WEECHAT_RC_OK
+
+
+w.bar_item_new("room_members", "members_item", "")
+for signal in ("nicklist_nick_added", "nicklist_nick_removed", "buffer_switch", "window_switch", "nicklist_nick_changed"):
+    w.hook_signal(signal, "members_changed", "")
 w.bar_item_new("room_accounts", "accounts_item", "")
 w.hook_timer(5000, 0, 0, "accounts_watch", "")
 w.hook_hsignal("room_accounts_click", "accounts_click", "")

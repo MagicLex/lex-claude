@@ -415,7 +415,7 @@ command pipe. It gives:
   Double-click a message body to prepare `@name [event]` in the input, preserving its draft.
   With the mouse on, hold Shift to select text (Option in terminals such as iTerm).
   `Alt+m` toggles WeeChat's mouse capture.
-- a right side bar `room_accounts` with every Claude account on this Mac (`~/.claude`, `~/.claude-*`):
+- in the right bar, the channel on screen and who is in it (`room_members`, as an IRC nick list), then `room_accounts`: every Claude account on this Mac (`~/.claude`, `~/.claude-*`):
   email, plan, live sessions and each usage limit with its reset, fetched every 5 minutes by
   `accounts.py --json` and reread within 5 seconds whenever `state/accounts.json` changes (`lc accounts`,
   a login, a launch pick). It reads each account's token from the keychain; an expired one

@@ -1645,7 +1645,8 @@ CLIENT = [
     '/set weechat.completion.default_template "%(nicks)|%(irc_channels)|%(room_at)"',
     '/set weechat.completion.nick_completer ""',
     # Accounts on this Mac and their usage, refreshed by room_at every 5 minutes.
-    "/bar add room_accounts root right 0 1 room_accounts",
+    "/bar add room_accounts root right 0 1 room_members,room_accounts",
+    "/bar set room_accounts items room_members,room_accounts",
     "/bar set room_accounts color_bg 234",
     "/mute /script unload room_at",
     "/script load room_at.py",
