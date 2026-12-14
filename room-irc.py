@@ -261,6 +261,16 @@ def role_of(sid, cwd, snapshot=True):
     return ""
 
 
+def role_name(role):
+    """The name a role's team identity gives: the first word of team/identities/<role>.md's title, else ""."""
+    try:
+        with open(os.path.join(HERE, "team", "identities", role + ".md")) as f:
+            m = re.match(r"#\s*([A-Za-z][A-Za-z0-9_-]*)", f.readline())
+    except OSError:
+        return ""
+    return m[1] if role and m else ""
+
+
 def refresh_roles(sid=""):
     for session in sessions():
         if sid and session["sessionId"] != sid or not alive(session["pid"]):
@@ -556,7 +566,7 @@ class Bridge:
             "codex_wakes": self.codex_wakes,
             "verbs": {k: v for k, v in self.verbs.items() if VERBS.get(k) != v},
             "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
-        data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
+        data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "label": role_name(c.role), "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
                     "subs": self.subs.get(k, SUBS), "leases": self.leases.get(k, {}),
                     "feed": self.feeds.get(k, FEED),
                     **({"wake": self.codex_wakes.get(k)} if codex_membership(k) else {})}
@@ -578,8 +588,10 @@ class Bridge:
 
     def pills(self, c):
         """The speaker's role and statuses, "[[lead|using dev0]] " before the text: lc irc client shows them as
-        blocks beside the name; another IRC client shows the brackets."""
-        pills = ([c.role] if c.role and c.role != "lane" else []) + [f"{v[0]} {t}" for t, v in sorted(self.state.get(c.key, {}).items())]
+        blocks beside the name, and a role's identity name ("[[@Picard]] ") as "Picard (nick)"; another IRC
+        client shows the brackets."""
+        label = role_name(c.role)
+        pills = (["@" + label] if label else [c.role] if c.role and c.role != "lane" else []) + [f"{v[0]} {t}" for t, v in sorted(self.state.get(c.key, {}).items())]
         return f"[[{'|'.join(pills)}]] " if pills else ""
 
     def command(self, key, line):

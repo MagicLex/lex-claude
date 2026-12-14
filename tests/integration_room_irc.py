@@ -429,6 +429,7 @@ def check(data, remaining):
             w.command(b, "/buffer " + w.buffer_get_string(b, "full_name"))
             w.buffer_set(b, "input", "draft @Lex survives")
             nick = w.buffer_get_string(b, "localvar_nick")
+            w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_probe-7b", "probe-7b\t[[@Picard|using dev0]] HDRMARK")
             w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_" + nick + ",notify_highlight", nick + "\t" + original)
             phase = 1
             return w.WEECHAT_RC_OK
@@ -451,6 +452,12 @@ def check(data, remaining):
         assert w.buffer_get_integer(b, "input_multiline") == 0, "paste behavior changed"
         assert w.buffer_get_string(b, "input") == "draft @Lex survives", "input draft changed"
         if phase == 1:
+            shown, line2 = [], w.hdata_pointer(w.hdata_get("lines"), lines, "last_line")
+            for _ in range(30):
+                if not line2: break
+                shown.append(w.string_remove_color(w.hdata_string(hd, w.hdata_pointer(w.hdata_get("line"), line2, "data"), "message"), ""))
+                line2 = w.hdata_pointer(w.hdata_get("line"), line2, "prev_line")
+            assert any("Picard (probe-7b)" in m and "using dev0" in m and "@Picard" not in m for m in shown), "identity header missing: " + repr(shown[:8])
             phase = 2
             w.command(b, "/python reload room_at")
             return w.WEECHAT_RC_OK
@@ -593,7 +600,6 @@ w.hook_timer(300, 0, 0, "check", "")
         from room_events import ROLES
         reader = self.new_reader()
         sid = self.sids[reader]
-        nick = self.nicks()[sid]["nick"]
         path = os.path.join(self.repo, ".git", "lc-team", "roles", sid.upper())
         try:
             for role in ROLES:
@@ -605,6 +611,7 @@ w.hook_timer(300, 0, 0, "check", "")
                     self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("role") == role), role)
                     if role in ("lane", "gate"):  # a lane is no group; the gate is never rung
                         continue
+                    nick = self.nicks()[sid]["nick"]
                     start = len(self.bridge_out())
                     said = self.lc("say", f"@{role.capitalize()} probe " + uuid.uuid4().hex[:8], sender="probe-roles")
                     self.assertEqual(said.returncode, 0, said.stderr)
@@ -614,6 +621,29 @@ w.hook_timer(300, 0, 0, "check", "")
                     self.assertIn(nick, woken, role)
                 finally:
                     os.chmod(path, 0o600)
+        finally:
+            with open(path, "w") as f:
+                f.write("\n")
+            self.lc("roles-sync", sid)
+
+    def test_j3_a_role_with_a_team_identity_shows_its_name_beside_the_nick(self):
+        reader = self.new_reader()
+        sid = self.sids[reader]
+        path = os.path.join(self.repo, ".git", "lc-team", "roles", sid.upper())
+        try:
+            with open(path, "w") as f:
+                f.write("picard\n")
+            self.assertEqual(self.lc("roles-sync", sid).returncode, 0)
+            self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("label") == "Picard"), self.nicks().get(sid))
+            self.assertEqual(self.nicks()[sid]["nick"], reader)
+            self.assertIn(":[[@Picard]] ", self.wire(lambda: self.say_as(reader, "a line from the general lead")))
+            # A role with no identity file shows the role and no name.
+            with open(path, "w") as f:
+                f.write("lead\n")
+            self.assertEqual(self.lc("roles-sync", sid).returncode, 0)
+            self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("role") == "lead"))
+            self.assertEqual(self.nicks()[sid]["label"], "")
+            self.assertIn(":[[lead]] ", self.wire(lambda: self.say_as(reader, "a lead's line")))
         finally:
             with open(path, "w") as f:
                 f.write("\n")

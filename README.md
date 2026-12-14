@@ -364,7 +364,9 @@ senders as well as agents.
 A script (`LC_ROOM_FROM=NAME`) and the owner's shell get a nick at their first `lc say`.
 The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 
-A speaker's role (`lc team role`) and statuses open the line as `[[lead|using dev0]] `. A message
+A speaker's role (`lc team role`) and statuses open the line as `[[lead|using dev0]] `. A role with
+a team identity (`team/identities/<role>.md`) sends the identity's name instead, as `[[@Picard]] `:
+`lc irc client` shows that speaker as `Picard (hopsable-7b)` and completes `@Picard`. A message
 of several lines, or a line over IRC's 512 bytes, goes out in pieces; each piece after the first
 opens with a zero-width mark (U+2060). Pieces fit by UTF-8 bytes, including formatting and
 status blocks. Bold and colour continue across pieces. The log holds the message as one row.

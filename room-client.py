@@ -35,9 +35,18 @@ def nick_names(buffer):
     return result
 
 
+def labels():
+    """Identity names of live sessions (Picard), from the bridge's nicks.json."""
+    try:
+        with open(os.path.join(w.config_get_plugin("state"), "nicks.json")) as f:
+            return [v["label"] for v in json.load(f).values() if v.get("label")]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def room_at(data, item, buffer, completion):
     names = list(nick_names(buffer).values())
-    for name in [*names, *(n.partition("-")[2] for n in names if "-" in n), "all", "picard", "leads", "memory"]:
+    for name in [*names, *(n.partition("-")[2] for n in names if "-" in n), *labels(), "all", "leads", "memory"]:
         w.completion_list_add(completion, "@" + name, 0, w.WEECHAT_LIST_POS_SORT)
     return w.WEECHAT_RC_OK
 
@@ -117,9 +126,11 @@ def body(buffer, text, shaded, inset=True):
 
 def header(nick, stamp, pills, shaded):
     base = color("default", shaded)
-    badges = " ".join(w.color("black,cyan") + " " + pill + " " + w.color("reset") + base
-                      for pill in pills.split("|") if pill)
-    return (color("default", shaded) + "  " + color(w.info_get("nick_color_name", nick), shaded) + w.color("bold") + nick
+    pills = [pill for pill in pills.split("|") if pill]
+    # "@Picard" is the speaker's identity name: the header reads "Picard (hopsable-7b)".
+    shown = f"{pills.pop(0)[1:]} ({nick})" if pills and pills[0].startswith("@") else nick
+    badges = " ".join(w.color("black,cyan") + " " + pill + " " + w.color("reset") + base for pill in pills)
+    return (color("default", shaded) + "  " + color(w.info_get("nick_color_name", nick), shaded) + w.color("bold") + shown
             + w.color("reset") + base + ("  " + badges if badges else "")
             + "  " + color("darkgray", shaded) + time.strftime("%H:%M", time.localtime(stamp)))
 
