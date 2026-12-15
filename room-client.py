@@ -21,6 +21,7 @@ continuations = {}
 groups = {}
 reactions = {}
 originals = {}
+speakers = {}  # line pointer -> (nick, stamp, pills) of a header, (nick, None, None) of a body or spacer row
 pending_body = {}
 last_click = ("", 0.0)
 MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9_-]+)")
@@ -54,6 +55,49 @@ def is_script(nick):
     return nick in scripts["nicks"]
 
 
+presence = {"live": None, "mtime": 0, "drawn": None}
+
+
+def live_nicks():
+    """The nicks the bridge holds (nicks.json): it removes a session there when its process ends.
+    None when the file cannot be read, so no line is marked gone on a guess."""
+    path = os.path.join(w.config_get_plugin("state"), "nicks.json")
+    try:
+        mtime = os.path.getmtime(path)
+        if mtime != presence["mtime"]:
+            with open(path) as f:
+                presence["live"] = {v["nick"] for k, v in json.load(f).items()
+                                    if not k.startswith("_") and isinstance(v, dict) and v.get("nick")}
+            presence["mtime"] = mtime
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return presence["live"]
+
+
+def gone_nicks(buffer, nicks):
+    """Which of nicks are lanes that left: not held by the bridge and not in the channel.
+    The owner, script senders and outside IRC clients are never gone."""
+    live = live_nicks()
+    if live is None:
+        return set()
+    owner = w.buffer_get_string(buffer, "localvar_nick")
+    present = nick_names(buffer)
+    return {n for n in nicks if n and n not in live and n.lower() not in present
+            and n not in (owner, owner + "-phone") and not is_script(n)}
+
+
+def shown(ptr, gone=None):
+    """A tracked row's text and shading as displayed: a gone speaker's row in the quiet gray, its header
+    with a single "gone" badge instead of its status badges."""
+    buffer, text, shaded, title = originals[ptr]
+    who = speakers.get(ptr)
+    if who and shaded != "own" and who[0] in (gone_nicks(buffer, {who[0]}) if gone is None else gone):
+        shaded = "gone"
+        if title:
+            text = header(*who, shaded) if who[1] is not None else color("default", shaded)
+    return text, shaded
+
+
 def labels():
     """Identity names of live sessions (Picard), from the bridge's nicks.json."""
     try:
@@ -82,8 +126,8 @@ def mention_name(value, names):
 
 
 def color(name, shaded=False):
-    # A script's line is set in one quiet gray, so people's lines stand out.
-    if shaded == "quiet":
+    # A script's line, and every line of a lane that left, is set in one quiet gray.
+    if shaded in ("quiet", "gone"):
         return w.color(w.config_get_plugin("script_fg"))
     option = "own_bg" if shaded == "own" else "highlight_bg"
     return w.color(name + ("," + w.config_get_plugin(option) if shaded else ""))
@@ -95,7 +139,7 @@ def width(buffer):
 
 
 def pad(buffer, text, shaded):
-    if not shaded or shaded == "quiet":
+    if not shaded or shaded in ("quiet", "gone"):
         return text
     size = w.strlen_screen(w.string_remove_color(text, ""))
     return text + color("default", shaded) + " " * max(0, width(buffer) - size)
@@ -136,7 +180,7 @@ def body(buffer, text, shaded, inset=True):
             shade = "cyan"
         else:
             return match[0]
-        ink = w.color(shade + "," + w.config_get_plugin("owner_mention_bg")) if name and name == w.buffer_get_string(buffer, "localvar_nick") else color(shade, shaded)
+        ink = w.color(shade + "," + w.config_get_plugin("owner_mention_bg")) if name and name == w.buffer_get_string(buffer, "localvar_nick") and shaded != "gone" else color(shade, shaded)
         return ink + match[0] + base
 
     if inset:
@@ -151,7 +195,11 @@ def header(nick, stamp, pills, shaded):
     pills = [pill for pill in pills.split("|") if pill]
     # "@Picard" is the speaker's identity name: the header reads "Picard (hopsable-7b)".
     shown = f"{pills.pop(0)[1:]} ({nick})" if pills and pills[0].startswith("@") else nick
-    badges = " ".join(w.color("black,cyan") + " " + pill + " " + w.color("reset") + base for pill in pills)
+    ink = w.color("black,cyan")
+    if shaded == "gone":
+        # Its statuses ended with the session: one quiet badge says so.
+        pills, ink = ["gone"], w.color(w.config_get_plugin("script_fg") + ",236")
+    badges = " ".join(ink + " " + pill + " " + w.color("reset") + base for pill in pills)
     return (color("default", shaded) + "  " + color(w.info_get("nick_color_name", nick), shaded) + w.color("bold") + shown
             + w.color("reset") + base + ("  " + badges if badges else "")
             + "  " + color("darkgray", shaded) + time.strftime("%H:%M", time.localtime(stamp)))
@@ -213,17 +261,23 @@ def room_line(data, line):
         continuations[key] = shaded
         title = header(nick, stamp, pills[1] if pills else "", shaded)
         if separate:
-            w.prnt_date_tags(buffer, stamp, "no_log,notify_none,slack_hdr", "\t" + pad(buffer, color("default", shaded), shaded))
-            pointer = last_data(buffer)
-            originals[pointer] = (buffer, color("default", shaded), shaded, True)
+            pointer = print_tracked(buffer, stamp, (buffer, color("default", shaded), shaded, True), (nick, None, None))
             group["pointers"].append(pointer)
-        w.prnt_date_tags(buffer, stamp, "no_log,notify_none,slack_hdr", "\t" + pad(buffer, title, shaded))
-        pointer = last_data(buffer)
-        originals[pointer] = (buffer, title, shaded, True)
+        pointer = print_tracked(buffer, stamp, (buffer, title, shaded, True), (nick, stamp, pills[1] if pills else ""))
         track(buffer, pointer, nick, plain, stamp, title, shaded, pills[1] if pills else "")
         group["pointers"].append(pointer)
-    pending_body[buffer] = (buffer, text, shaded, False)
+    pending_body[buffer] = (buffer, text, shaded, False, nick)
     return {"prefix": "", "message": text}
+
+
+def print_tracked(buffer, stamp, row, who):
+    """Print a header or spacer row as displayed, and track it with its speaker."""
+    w.prnt_date_tags(buffer, stamp, "no_log,notify_none,slack_hdr", "\t")
+    pointer = last_data(buffer)
+    originals[pointer], speakers[pointer] = row, who
+    text, shaded = shown(pointer)
+    w.hdata_update(w.hdata_get("line_data"), pointer, {"message": pad(buffer, text, shaded)})
+    return pointer
 
 
 def live_lines(buffer, limit=400):
@@ -247,6 +301,7 @@ def update_reactions(data, remaining):
     try:
         with closing(sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=0.05)) as db:
             used = {(r["buffer"], r["event"]) for r in reactions.values() if r["event"]}
+            gone = {b: gone_nicks(b, {r["nick"] for r in reactions.values() if r["buffer"] == b}) for b in {r["buffer"] for r in reactions.values()}}
             for ptr, row in reactions.items():
                 if row["event"] is None:
                     owner = w.buffer_get_string(row["buffer"], "localvar_nick")
@@ -267,12 +322,13 @@ def update_reactions(data, remaining):
                     groups.setdefault(emoji, []).append(nick)
                 row["people"] = groups
                 total = db.execute("SELECT count(*) FROM deliveries WHERE event=?", (row["event"],)).fetchone()[0]
-                badge = "".join("  " + w.color("default,238") + "  " + emoji + (" " + str(len(names)) + ("/" + str(total) if total else "")) + "  " + w.color("reset") + color("default", row["shaded"])
+                title, shaded = shown(ptr, gone[row["buffer"]]) if ptr in originals else (row["title"], row["shaded"])
+                badge = "".join("  " + w.color("default,238") + "  " + emoji + (" " + str(len(names)) + ("/" + str(total) if total else "")) + "  " + w.color("reset") + color("default", shaded)
                                 for emoji, names in groups.items())
-                if badge != row["badge"]:
+                if (badge, shaded) != (row["badge"], row.get("shown")):
                     w.hdata_update(w.hdata_get("line_data"), ptr,
-                                   {"message": pad(row["buffer"], row["title"] + color("darkgray", row["shaded"]) + badge, row["shaded"])})
-                    row["badge"] = badge
+                                   {"message": pad(row["buffer"], title + color("darkgray", shaded) + badge, shaded)})
+                    row["badge"], row["shown"] = badge, shaded
     except sqlite3.Error:
         pass
     return w.WEECHAT_RC_OK
@@ -285,6 +341,7 @@ def forget_buffer(data, signal, buffer):
         del continuations[key]
     for ptr in [p for p, r in originals.items() if r[0] == buffer]:
         del originals[ptr]
+        speakers.pop(ptr, None)
     pending_body.pop(buffer, None)
     groups.pop(buffer, None)
     return w.WEECHAT_RC_OK
@@ -303,30 +360,50 @@ def replace_line(buffer, pointer, message):
 
 def record_body(data, buffer, date, tags, displayed, highlight, prefix, message):
     if buffer in pending_body:
-        row = pending_body.pop(buffer)
+        *row, nick = pending_body.pop(buffer)
         ptr = last_data(buffer)
-        originals[ptr] = row
+        originals[ptr], speakers[ptr] = tuple(row), (nick, None, None)
         if buffer in groups:
             groups[buffer]["pointers"].append(ptr)
             groups[buffer]["pointers"] = groups[buffer]["pointers"][-400:]
-        replace_line(buffer, ptr, body(buffer, row[1], row[2]))
+        replace_line(buffer, ptr, body(buffer, *shown(ptr)))
     while len(originals) > 2000:
-        originals.pop(next(iter(originals)))
+        first = next(iter(originals))
+        originals.pop(first)
+        speakers.pop(first, None)
     return w.WEECHAT_RC_OK
 
 
 def reflow(data, signal, signal_data=""):
     active = {ptr for buffer in {r[0] for r in originals.values()} for ptr in live_lines(buffer)}
-    for ptr, (buffer, text, shaded, title) in list(originals.items()):
+    gone = {buffer: gone_nicks(buffer, {speakers[p][0] for p, r in originals.items() if r[0] == buffer and p in speakers})
+            for buffer in {r[0] for r in originals.values()}}
+    for ptr, (buffer, _, _, title) in list(originals.items()):
         if ptr not in active:
             originals.pop(ptr)
+            speakers.pop(ptr, None)
             continue
+        text, shaded = shown(ptr, gone[buffer])
         if title:
-            badge = reactions.get(ptr, {}).get("badge", "")
+            tracked = reactions.get(ptr, {})
+            # A badge painted for another shading is redrawn by update_reactions.
+            badge = tracked.get("badge", "") if tracked.get("shown", shaded) == shaded else ""
             rendered = pad(buffer, text + color("darkgray", shaded) + badge, shaded)
+            if tracked and not badge:
+                tracked["badge"] = ""
         else:
             rendered = body(buffer, text, shaded)
         replace_line(buffer, ptr, rendered)
+    return w.WEECHAT_RC_OK
+
+
+def presence_changed(data, remaining):
+    """A lane that leaves (or comes back) is redrawn within one tick of the bridge's nicks.json."""
+    live = live_nicks()
+    if live != presence["drawn"]:
+        presence["drawn"] = live
+        reflow("", "", "")
+        update_reactions("", 0)
     return w.WEECHAT_RC_OK
 
 
@@ -346,7 +423,7 @@ def restyle(data, remaining):
     buffer = w.hdata_get_list(hb, "gui_buffers")
     while buffer:
         if w.buffer_get_string(buffer, "full_name").startswith("irc.room."):
-            previous = ""
+            previous = spacer = ""
             try:
                 saved_raw = json.loads(w.buffer_get_string(buffer, "localvar_room_raw") or "{}")
             except ValueError:
@@ -355,8 +432,11 @@ def restyle(data, remaining):
                 tags = [w.hdata_string(hd, ptr, str(i) + "|tags_array")
                         for i in range(w.hdata_integer(hd, ptr, "tags_count"))]
                 text = w.string_remove_color(w.hdata_string(hd, ptr, "message"), "")
-                if "slack_hdr" in tags and text.strip():
-                    previous = ptr
+                if "slack_hdr" in tags:
+                    if text.strip():
+                        previous = ptr
+                    else:
+                        spacer = ptr
                     continue
                 if "irc_privmsg" not in tags:
                     continue
@@ -389,13 +469,17 @@ def restyle(data, remaining):
                         old = w.string_remove_color(w.hdata_string(hd, previous, "message"), "").replace("▌", "").strip()
                         match = re.match(re.escape(nick) + r"\s+(.*?)\s*\d\d:\d\d", old)
                         title = header(nick, stamp, match[1].strip() if match else "", shaded)
-                        w.hdata_update(hd, previous, {"message": pad(buffer, title, shaded)})
                         originals[previous] = (buffer, title, shaded, True)
+                        speakers[previous] = (nick, stamp, match[1].strip() if match else "")
                         track(buffer, previous, nick, text, stamp, title, shaded, match[1].strip() if match else "")
-                replace_line(buffer, ptr, body(buffer, text, shaded))
+                        if spacer:
+                            originals[spacer], speakers[spacer] = (buffer, color("default", shaded), shaded, True), (nick, None, None)
                 originals[ptr] = (buffer, text, shaded, False)
-                previous = ""
+                speakers[ptr] = (nick, None, None)
+                previous = spacer = ""
         buffer = w.hdata_pointer(hb, buffer, "next_buffer")
+    presence["drawn"] = live_nicks()
+    reflow("", "", "")
     update_reactions("", 0)
     return w.WEECHAT_RC_OK
 
@@ -724,5 +808,6 @@ for signal in ("window_switch", "buffer_switch", "signal_sigwinch"):
     w.hook_signal(signal, "queue_reflow", "")
 w.hook_command_run("/window *", "queue_reflow", "")
 w.hook_timer(2000, 0, 0, "update_reactions", "")
+w.hook_timer(2000, 0, 0, "presence_changed", "")
 w.hook_signal("buffer_closing", "forget_buffer", "")
 w.hook_timer(1, 0, 1, "restyle", "")

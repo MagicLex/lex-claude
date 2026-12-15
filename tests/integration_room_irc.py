@@ -499,7 +499,7 @@ def check(data, remaining):
             w.buffer_set(b, "input", "draft @Lex survives")
             nick = w.buffer_get_string(b, "localvar_nick")
             w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_leash", "leash\t@probe-7b GRAYMARK: PASS.")
-            w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_probe-7b", "probe-7b\t[[@Picard|using dev0]] HDRMARK")
+            w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_" + LIVE, LIVE + "\t[[@Picard|using dev0]] HDRMARK")
             w.prnt_date_tags(b, int(time.time()), "irc_privmsg,nick_" + nick + ",notify_highlight", nick + "\t" + original)
             phase = 1
             return w.WEECHAT_RC_OK
@@ -527,7 +527,7 @@ def check(data, remaining):
                 if not line2: break
                 shown.append(w.string_remove_color(w.hdata_string(hd, w.hdata_pointer(w.hdata_get("line"), line2, "data"), "message"), ""))
                 line2 = w.hdata_pointer(w.hdata_get("line"), line2, "prev_line")
-            assert any("Picard (probe-7b)" in m and "using dev0" in m and "@Picard" not in m for m in shown), "identity header missing: " + repr(shown[:8])
+            assert any("Picard (" + LIVE + ")" in m and "using dev0" in m and "@Picard" not in m for m in shown), "identity header missing: " + repr(shown[:8])
             # A script sender's line (the leash) is set in the quiet gray; a lane's line is not.
             raw, line2 = {}, w.hdata_pointer(w.hdata_get("lines"), lines, "last_line")
             for _ in range(30):
@@ -562,7 +562,8 @@ def check(data, remaining):
 w.hook_timer(300, 0, 0, "check", "")
 '''
         with open(probe, "w") as f:
-            f.write("RESULT = " + repr(result) + "\n" + script)
+            # A lane the bridge holds: a nick it does not hold is drawn as a lane that left.
+            f.write("RESULT = " + repr(result) + "\nLIVE = " + repr(self.new_reader()) + "\n" + script)
         import pty, fcntl, termios, struct, select
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
@@ -588,6 +589,106 @@ w.hook_timer(300, 0, 0, "check", "")
             os.close(master)
         with open(result) as f:
             self.assertEqual(json.load(f), {"ok": True})
+
+    def test_weechat_marks_a_lane_that_left(self):
+        """A lane's lines turn gray with one "gone" badge once its session ends, in #general and #lex."""
+        leaver, live = f"t{TAG}-leaver", self.new_reader()
+        self.sids[leaver] = self.session(leaver, "acct1")
+        process = self.procs[-1]
+        self.assertTrue(wait_for(lambda: self.sids[leaver] in self.nicks()))
+        probe = os.path.join(self.tmp, "gone-probe.py")
+        sig = os.path.join(self.tmp, "gone-")
+        script = r'''import json, os, time
+import weechat as w
+w.register("gone_probe", "lc", "1", "MIT", "Gone lane integration", "", "")
+started = time.time()
+def rows(b):
+    """mark -> (body, header): the header is the row printed just above the body."""
+    hd, found, above = w.hdata_get("line_data"), {}, []
+    line = w.hdata_pointer(w.hdata_get("lines"), w.hdata_pointer(w.hdata_get("buffer"), b, "own_lines"), "last_line")
+    while line:
+        above.append(w.hdata_string(hd, w.hdata_pointer(w.hdata_get("line"), line, "data"), "message"))
+        line = w.hdata_pointer(w.hdata_get("line"), line, "prev_line")
+    above.reverse()
+    for i, m in enumerate(above):
+        for mark in ("LEAVEMARK", "LIVEMARK"):
+            if mark in w.string_remove_color(m, ""):
+                found[mark] = (m, above[i - 1] if i else "")
+    return found
+def done(result):
+    with open(SIG + "result", "w") as f: json.dump(result, f)
+    w.command("", "/quit")
+def check(data, remaining):
+    try:
+        g, lex = w.buffer_search("irc", "room.#general"), w.buffer_search("irc", "room.#lex")
+        if time.time() - started > 40:
+            return done({"error": "timeout", "general": g and rows(g), "lex": lex and rows(lex)})
+        if not g or not lex:
+            return w.WEECHAT_RC_OK
+        if not os.path.exists(SIG + "ready"):
+            if w.nicklist_search_nick(g, "", LEAVER):
+                open(SIG + "ready", "w").close()
+            return w.WEECHAT_RC_OK
+        gray = w.color("244")
+        seen = {name: rows(b) for name, b in (("general", g), ("lex", lex))}
+        if not os.path.exists(SIG + "seen"):
+            if all("LEAVEMARK" in r for r in seen.values()) and "LIVEMARK" in seen["general"]:
+                for r in seen.values():
+                    body, head = r["LEAVEMARK"]
+                    assert "using light" in w.string_remove_color(head, "") and gray not in head and gray not in body, "a live lane is drawn gone: " + repr(head)
+                open(SIG + "seen", "w").close()
+            return w.WEECHAT_RC_OK
+        heads = {name: r["LEAVEMARK"] for name, r in seen.items()}
+        if not all(gray in head and gray in body for body, head in heads.values()) or w.nicklist_search_nick(g, "", LEAVER):
+            return w.WEECHAT_RC_OK
+        for name, (body, head) in heads.items():
+            plain = w.string_remove_color(head, "")
+            assert "gone" in plain and "using light" not in plain, name + " header keeps its status: " + repr(plain)
+            assert w.color("default," + w.config_get_plugin("owner_mention_bg")) not in body, name + " body keeps the owner highlight"
+        body, head = seen["general"]["LIVEMARK"]
+        assert gray not in head and gray not in body and "gone" not in w.string_remove_color(head, ""), "a live lane turned gray: " + repr(head)
+        return done({"ok": True})
+    except Exception as e:
+        return done({"error": str(e)})
+w.hook_timer(300, 0, 0, "check", "")
+'''
+        with open(probe, "w") as f:
+            f.write(f"SIG = {sig!r}\nLEAVER = {leaver!r}\n" + script)
+        import pty, fcntl, termios, struct, select
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+        client = subprocess.Popen(["weechat", "-d", os.path.join(self.tmp, "weechat-gone"), "-a",
+            "-r", "/server add room 127.0.0.1/" + str(self.port) + " -notls -nicks=Lex -autojoin=#general,#lex",
+            "-r", "/python load " + os.path.join(ROOT, "room-client.py"),
+            "-r", "/set plugins.var.python.room_at.state " + self.state,
+            "-r", "/python load " + probe, "-r", "/connect room"],
+            stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm-256color"})
+        os.close(slave)
+        deadline, said, killed = time.time() + 50, False, False
+        try:
+            while client.poll() is None and time.time() < deadline:
+                if not said and os.path.exists(sig + "ready"):
+                    self.say_as(leaver, "Using: light gone probe")
+                    self.say_as(leaver, "@Lex LEAVEMARK the plan is on prod")
+                    self.say_as(live, "LIVEMARK still here")
+                    said = True
+                if said and not killed and os.path.exists(sig + "seen"):
+                    process.kill()
+                    process.wait()
+                    killed = True
+                if select.select([master], [], [], 0.1)[0]:
+                    try: os.read(master, 65536)
+                    except OSError: break
+            self.assertEqual(client.poll(), 0)
+        finally:
+            if client.poll() is None:
+                client.kill()
+            client.wait()
+            os.close(master)
+        self.assertTrue(killed)
+        self.assertNotIn(self.sids[leaver], self.nicks())
+        with open(sig + "result") as f:
+            self.assertEqual(json.load(f), {"ok": True}, f.name)
 
     def row_as(self, name, *args):
         """lc irc row run under a live session: the session file names the shell that starts it."""

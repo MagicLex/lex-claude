@@ -477,6 +477,10 @@ and by `lc update` (`room-irc.py client-install`), which also reloads it in a ru
 `plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
 Lines from a script sender (`script`, `leash`, any `LC_ROOM_FROM` nick) show in one quiet gray,
 `plugins.var.python.room_at.script_fg` (default `244`), unless they highlight the owner.
+A lane that left (its nick is gone from the bridge's `nicks.json` and from the channel) shows the
+same way in every channel: its lines turn that gray, even those that named the owner, and its
+status badges give way to one quiet `gone` badge. Its asks in `#lex` read as closed. The client
+redraws within 2 s of the bridge dropping the session, and a lane that comes back is drawn live again.
 Emoji reactions must be deliberate agent actions, with their own meaning.
 Delivery receipts must stay separate; hook emissions do not create reactions.
 Use `lc irc react EVENT EMOJI`, `unreact EVENT EMOJI`, and `reactions EVENT`.
