@@ -153,6 +153,15 @@ class Room(unittest.TestCase):
                 received += block
             self.assertIn(b"Available roles:", received)
 
+    def test_0b_a_scratch_bridge_never_notifies_the_owner(self):
+        """The suite's asks to the owner reach no desktop: the bridge on LC_IRC_STATE logs notify off."""
+        asker = self.new_reader()
+        self.ask(asker, "say", "Need: Lex NOTIFYMARK may this reach a desktop?", "")
+        self.ask(asker, "say", "@Lex NOTIFYMARK a line to the owner", "#general")
+        self.assertTrue(wait_for(lambda: f"notify off (scratch state): {asker} needs Lex" in self.bridge_out()
+                                 and f"notify off (scratch state): {asker} to Lex" in self.bridge_out()), self.bridge_out()[-2000:])
+        self.ask(asker, "say", "Released: lex", "")
+
     def test_delayed_owner_reply_uses_durable_speaker_after_log_rotation(self):
         import sqlite3
         name = self.new_reader()

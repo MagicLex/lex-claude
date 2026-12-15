@@ -519,6 +519,9 @@ on the Mac's tailnet address; opening the app does not consume agent inboxes.
 /usr/bin/python3 tests/integration_room_irc.py     # a real ngircd on a free port, scratch state, no live lane reached
 ```
 
+A bridge on scratch state (`LC_IRC_STATE` set, as in the suite) sends no desktop notification:
+only the owner's room notifies, and the bridge logs `notify off` instead.
+
 ### Addressed lines and wakes
 
 `lc say --to NAME [--to NAME]... [#CHAN] TEXT` is a room line with an `@` for each named

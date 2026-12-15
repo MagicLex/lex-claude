@@ -291,7 +291,11 @@ def refresh_roles(sid=""):
 
 
 async def notify(title, text):
-    """A desktop notification, best effort."""
+    """A desktop notification, best effort. Only the owner's room (the default state) notifies:
+    a bridge on scratch state (LC_IRC_STATE, the test suite) never reaches the owner's desktop."""
+    if os.environ.get("LC_IRC_STATE"):
+        print(f"notify off (scratch state): {title}", flush=True)
+        return
     script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
     try:
         p = await asyncio.create_subprocess_exec("osascript", "-e", script, title, text[:200],
