@@ -77,7 +77,7 @@ lane_of() {
 }
 
 # ring <key> <lane> <text>: one @<lane> line in the room from the nick leash (lc say --to),
-# in #gate for a text that opens with "gate: ". It is delivered once the event's
+# in the repo's #<repo>-gate (#gate names it) for a text that opens with "gate: ". It is delivered once the event's
 # receipts (lc irc receipts) list the lane; lc refuses a lane not live in the room.
 # A key is sent once per lane: a later round re-reads the receipts of the event in
 # SENT and never says the line again. RING_OUT holds lc's answer.

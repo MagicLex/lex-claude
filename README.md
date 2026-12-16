@@ -224,7 +224,7 @@ Taking: Landed: Dropped: Filed: Need: Stood down      set no status
 ```
 
 `lc claim take` and `release` say the `Using:` and `Released:` lines themselves; `lc gate file`
-says `Filed: ID` in `#gate`. `lc irc who [TOPIC]` lists who uses and who waits for what.
+says `Filed: ID` in the repo's `#<repo>-gate`. `lc irc who [TOPIC]` lists who uses and who waits for what.
 `lc irc verb Blocked: waiting` adds a verb and its effect (`using`, `waiting`, `clear`, `none`).
 
 #### Channels
@@ -232,11 +232,17 @@ says `Filed: ID` in `#gate`. `lc irc who [TOPIC]` lists who uses and who waits f
 A channel is a view of the lines. `lc say` with no channel puts a line in the view of its verb,
 else in `#general`, and mirrors it into every other view that lists its verb or topic.
 
+`#general` and `#lex` serve every repo. Each team repo has its own `#<repo>` and `#<repo>-gate`.
+The name is `"room"` in the checkout's `.claude/team.json`, else the main checkout's directory name
+(a worktree resolves to its main checkout). A session reads the calls of its own repo's channels
+only; a mention reaches it from any channel. `#work`, `#using` and `#gate` named in a `lc say` mean
+the sender's `#<repo>` and `#<repo>-gate`. A session outside a team repo keeps `#general`. The
+`#work`, `#using` and `#gate` logs from before the split stay readable with `lc irc read '#work'`.
+
 ```
-#general     talk and Need: asks
-#using       Using:, Waiting:, Released:
-#work        Taking:, Landed:, Dropped:, Stood down
-#gate        Filed: and the verdict rings (gate: → LANE: ID: PASS.)
+#general     talk and Need: asks, every repo
+#REPO        one team repo's Using:, Waiting:, Released:, Taking:, Landed:, Dropped:, Stood down
+#REPO-gate   one team repo's Filed: and the verdict rings (gate: → LANE: ID: PASS.)
 #lex         asks to the owner (Need: Lex ...), and every line that holds @Lex
              members: the sessions waiting on a Need: Lex until Lex answers them by name, and the
              session with role picard; the bridge parts anyone else, and lc irc join '#lex' is refused
@@ -655,7 +661,7 @@ lc codex --print [--lite|--full] [prompt]          # inspect the generated Codex
 lc tokens [--session ID] [--json]                 # Codex context usage and handoff threshold
 lc move --to <account> [--dry-run] [ID...]         # resume live sessions on another account
 lc move --restart [--message TEXT] [ID...]         # restart live sessions in place, each on its own account (fresh hooks and env)
-lc say [#CHAN] TEXT                                # a line in the lanes' room (IRC): #general, #gate, #lead-NAME
+lc say [#CHAN] TEXT                                # a line in the lanes' room (IRC): #general, #gate (the repo's #REPO-gate), #lead-NAME
 lc irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status
 lc say --to NAME... MESSAGE                        # a room line to those live sessions, which wakes them
 lc lane [--account NAME] [TASK | -]                # start a lane with the kickoff (team/LANE.md in a team repo, else docs/LANE.md); - reads TASK from stdin

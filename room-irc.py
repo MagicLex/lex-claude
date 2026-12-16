@@ -26,8 +26,10 @@
 A line opens with a verb (Using:, Waiting:, Released:, Taking:, Landed:, Need:, any "Word:") and the
 word after it is its topic. Using: and Waiting: give the speaker that status on the topic, Released:
 clears it and tells the lanes waiting for it. Need: Lex <question> is an ask to the owner: it goes to
-#lex, notifies them and holds the lane ("needs lex") until the owner answers it by name. A channel is a view: #general (talk and asks), #using,
-#work, #gate, one per topic in use (#dev0), #lead-<name>, and any a lane or Lex adds (lc irc view).
+#lex, notifies them and holds the lane ("needs lex") until the owner answers it by name. A channel is a view: #general (talk and asks,
+every repo), one #<repo> and one #<repo>-gate per team repo, one per topic in use (#dev0), #lead-<name>, and any a lane or Lex
+adds (lc irc view). A team repo's name is .claude/team.json's "room", else its main checkout's directory name; its sessions
+read only its own channels' calls, and #work, #using and #gate in a say are its #<repo> and #<repo>-gate.
 #room takes the same settings typed as text.
 
 The server listens on 127.0.0.1 only. Lex reads and writes with any IRC client on that port.
@@ -113,9 +115,6 @@ VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Waiting:": "13", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
     "#general": f"Shared talk and asks. Agent inboxes select mentions, subscriptions and request threads. A line from {OWNER} that names nobody calls every live agent, including the gate.",
-    "#using": "Shared resources. Using: a lane works on it now. Waiting: wants it. Released: free again.",
-    "#work": "Work log. Taking: a lane starts a piece of work. Landed: it is on main. Dropped / Stood down: stopped.",
-    "#gate": "Review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict.",
     "#lex": "Asks to the owner. Need: Lex <question> puts the lane on hold here until Lex answers it by name; it leaves then. The general lead stays.",
     "#room": "Control. Type: who [topic] | views | view #chan word... | unview #chan | verbs | verb Name: using|waiting|clear|none | help",
     "#steps": "Experimental human view of SendMessage reports. Copies add no agent context. @name sends a new room message.",
@@ -127,7 +126,12 @@ VERBS = {"Using:": "using", "Waiting:": "waiting", "Released:": "clear", "Taking
 # A view is a channel that shows the lines of some verbs or topics. A line goes to the first view
 # that lists its verb (its home, logged there), else to #general, and is mirrored to every other
 # view that lists its verb or topic and, for a verb that sets a status, to the topic's own channel.
-VIEWS = {"#using": ["Using:", "Waiting:", "Released:"], "#work": ["Taking:", "Landed:", "Dropped:", "Stood down"], "#gate": ["Filed:"]}
+# A team repo's own views, by the suffix after #<repo>; a session outside a team repo has none.
+REPO_VIEWS = {"": ["Using:", "Waiting:", "Released:", "Taking:", "Landed:", "Dropped:", "Stood down"], "-gate": ["Filed:"]}
+REPO_TOPICS = {"": "This repo's work log and resources. Using:, Waiting:, Released:, Taking:, Landed:, Dropped:, Stood down.",
+               "-gate": "This repo's review queue. Filed: a lane asks for a review. gate -> lane: id: PASS, FIX or REJECT is the verdict."}
+# The shared channels before the split per repo: named in a say, each means the sender's repo channel.
+LEGACY = {"#using": "", "#work": "", "#gate": "-gate"}
 # What a lane's hook shows it with no subscription of its own: asks, and what stops two lanes doing one piece of work.
 SUBS = ["Need:", "Taking:", "Dropped:"]
 ROOM_NUDGE = ("[room] Pending IRC asks. Run lc irc poll; reply to the asks in the room. "
@@ -221,6 +225,36 @@ def team_root(cwd):
             d = os.path.dirname(d)
         _team[cwd] = found
     return _team[cwd]
+
+
+_repo = {}
+
+
+def repo_name(cwd):
+    """The name of the team repo that holds cwd, for its channels #<name> and #<name>-gate, else "".
+    It is .claude/team.json's "room", else the directory name of the main checkout (a worktree's too)."""
+    root = team_root(cwd) if cwd else ""
+    if root and root not in _repo:
+        try:
+            with open(os.path.join(root, ".claude", "team.json")) as f:
+                name = str(json.load(f).get("room") or "")
+        except (OSError, ValueError, AttributeError):
+            name = ""
+        if not name:
+            try:
+                r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                   cwd=root, capture_output=True, text=True, timeout=5)
+                common = r.stdout.strip() if r.returncode == 0 else ""
+            except (OSError, subprocess.TimeoutExpired):
+                common = ""
+            name = os.path.basename(os.path.dirname(common) if os.path.basename(common) == ".git" else root)
+        _repo[root] = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")[:35]
+    return _repo.get(root, "")
+
+
+def repo_views(repo):
+    """A team repo's own views (REPO_VIEWS): {"#<repo>": verbs, "#<repo>-gate": verbs}; none outside a team repo."""
+    return {f"#{repo}{suffix}": words for suffix, words in REPO_VIEWS.items()} if repo else {}
 
 
 _common = {}
@@ -482,6 +516,7 @@ class Client:
         self.bridge, self.key, self.name = bridge, key, name
         self.nick, self.chans, self.writer, self.used = "", set(), None, time.monotonic()
         self.cwd, self.status, self.role = "", "", ""
+        self.repo = ""  # the team repo whose channels this session reads (repo_name)
         self.away = False  # an idle Codex member out of its IRC channels; routing still uses chans
         self.pid = None
         self.pings = {}
@@ -582,7 +617,7 @@ class Bridge:
     def load_joins(self):
         try:
             with open(os.path.join(STATE, "nicks.json")) as f:
-                return {k: set(v.get("chans", [])) for k, v in json.load(f).items() if not k.startswith("_")}
+                return {k: set(v.get("chans", [])) - set(LEGACY) for k, v in json.load(f).items() if not k.startswith("_")}
         except (OSError, ValueError):
             return {}
 
@@ -600,7 +635,7 @@ class Bridge:
         self.autojoins = d.get("autojoins", {})
         self.codex_wakes = d.get("codex_wakes", {})
         self.verbs = {**VERBS, **d.get("verbs", {})}
-        self.views = {**VIEWS, **d.get("views", {})}
+        self.views = {k: v for k, v in d.get("views", {}).items() if k not in LEGACY}  # the views lanes added
 
     def write(self, name, data):
         tmp = os.path.join(STATE, name + ".tmp")
@@ -613,13 +648,22 @@ class Bridge:
             "status": self.state, "subs": self.subs, "leases": self.leases, "feeds": self.feeds, "autojoins": self.autojoins,
             "codex_wakes": self.codex_wakes,
             "verbs": {k: v for k, v in self.verbs.items() if VERBS.get(k) != v},
-            "views": {k: v for k, v in self.views.items() if VIEWS.get(k) != v}})
+            "views": self.views})
         data = {k: {"nick": c.nick, "name": c.name, "role": c.role, "present": self.present(c), "label": role_name(c.role), "chans": sorted(c.chans), "topics": sorted(self.state.get(k, {})),
+                    "repo": c.repo, "views": sorted(self.views_of(c.repo)),
                     "subs": self.subs.get(k, SUBS), "leases": self.leases.get(k, {}),
                     "feed": self.feeds.get(k, FEED),
                     **({"wake": self.codex_wakes.get(k)} if codex_membership(k) else {})}
                 for k, c in self.clients.items()}
         self.write("nicks.json", {**data, "_verbs": sorted(self.verbs), "_who": self.who(), "_owner": OWNER})
+
+    def views_of(self, repo):
+        """The views a line of a session of this repo can go to: the repo's own, then the ones lanes added."""
+        return {**repo_views(repo), **self.views}
+
+    def repo_of(self, chan):
+        """The team repo whose own view chan is, among the live sessions' repos, else ""."""
+        return next((c.repo for c in self.clients.values() if c.repo and chan in repo_views(c.repo)), "")
 
     def who(self, topic="", but=""):
         """One line per topic: who uses it and who waits for it."""
@@ -705,16 +749,18 @@ class Bridge:
             targets = self.resolve(target)
             ref, note = self.publish(self.clients[key], "", f"Need: {name} {target} " + " ".join(args[3:]), targets, resource)
             return f"request {name}: {event_id(ref)}\n{note}".rstrip()
-        if cmd == "view" and len(args) > 1 and chan_ok(args[0].lower()) and args[0].lower() not in TOPICS:
+        if (cmd == "view" and len(args) > 1 and chan_ok(args[0].lower()) and args[0].lower() not in TOPICS
+                and args[0].lower() not in LEGACY and not self.repo_of(args[0].lower())):
             self.views[args[0].lower()] = args[1:]
             self.logger.join(args[0].lower())
             self.logger.send(f"TOPIC {args[0].lower()} :A view of: {' '.join(args[1:])}")
             return f"{args[0].lower()} shows: {' '.join(args[1:])}"
-        if cmd == "unview" and args and args[0].lower() in self.views and args[0].lower() not in VIEWS:
+        if cmd == "unview" and args and args[0].lower() in self.views:
             del self.views[args[0].lower()]
             return f"{args[0].lower()} is no view any more"
         if cmd == "views":
-            return "\n".join(f"{v} shows: {' '.join(words)}" for v, words in sorted(self.views.items()))
+            repo = self.clients[key].repo if key in self.clients else ""
+            return "\n".join(f"{v} shows: {' '.join(words)}" for v, words in self.views_of(repo).items())
         if cmd == "verb" and len(args) == 2 and re.fullmatch(r"[A-Z][A-Za-z]{1,20}:", args[0]) and args[1] in ("using", "waiting", "clear", "none"):
             self.verbs[args[0]] = "" if args[1] == "none" else args[1]
             return f"{args[0]} {'sets ' + args[1] if args[1] in ('using', 'waiting') else 'clears the status' if args[1] == 'clear' else 'sets no status'} on its topic"
@@ -786,10 +832,12 @@ class Bridge:
 
         return re.sub(r"(?<![\w@])@([A-Za-z0-9_-]+)", expand, text)
 
-    def audience(self, sender, chan, text, verb, topic, req):
+    def audience(self, sender, chan, text, verb, topic, req, repo=None):
         recipients = set()
         owner = sender in ("irc-" + OWNER, "owner-phone") or sender in self.clients and self.clients[sender].nick == OWNER
         addresses = set(re.findall(r"(?<![\w@])@([A-Za-z0-9_-]+)", text.lower()))
+        if repo is None:
+            repo = self.repo_of(chan)  # a call in a repo's own channel reaches that repo's subscribers only
         for key, c in self.clients.items():
             if key == sender or key in self.gone:
                 continue
@@ -809,7 +857,7 @@ class Bridge:
                 interested |= matches(scoped, verb, req["id"]) or matches(scoped, verb, req["topic"])
                 interested |= req["topic"] in topics
             else:
-                interested = matches(words, verb, topic) or topic in topics
+                interested = (not repo or c.repo == repo) and (matches(words, verb, topic) or topic in topics)
                 interested |= not verb and (chan in c.chans and chan != "#general" or
                                              self.feeds.get(key, FEED) == "all" and chan == "#general")
             interested |= mentions(text, c.nick, c.role, topics) or "@all" in text
@@ -818,7 +866,7 @@ class Bridge:
                 recipients.add(key)
         return recipients
 
-    def publish(self, c, chan, text, targets=None, resource=None):
+    def publish(self, c, chan, text, targets=None, resource=None, repo=None):
         if SECRET.search(text):
             raise ValueError("refused: the line looks like a secret")
         text = self.expand_mentions(text, require_roles=c.key == "owner-phone" or c.nick == OWNER)
@@ -835,11 +883,12 @@ class Bridge:
         req = self.events.transition(c.key, verb, topic, text, targets, resource)
         if req and req["first_event"] and not chan:
             chan = self.events.get(event_id(req["first_event"]))["channel"]
-        home, mirrors, note = self.place(c, chan, text)
+        repo = c.repo if repo is None else repo
+        home, mirrors, note = self.place(c, chan, text, repo)
         ts = time.time_ns()
         if req:
             req.update(updated=ts, first_event=req["first_event"] or ts, last_event=ts)
-        recipients = self.audience(c.key, home, text, verb, topic, req)
+        recipients = self.audience(c.key, home, text, verb, topic, req, repo if home in repo_views(repo) else None)
         if verb == "Update:" and not req:
             recipients = self.events.changed_recipients(c.key, topic, text, recipients)
         speaker = OWNER if c.key == "owner-phone" else c.nick
@@ -876,7 +925,7 @@ class Bridge:
             c = Client(self, key, name)
             await c.connect(sanitize(name))
             self.clients[key] = c
-            for chan in {"#general", "#using", "#work"} | self.joins.get(key, set()):
+            for chan in {"#general"} | self.joins.get(key, set()) - set(LEGACY):
                 self.join(c, chan)
             self.save()
         elif name and name != c.name:
@@ -893,6 +942,20 @@ class Bridge:
             c.away = False
             self.save()
         return c
+
+    def set_repo(self, c, repo):
+        """The session reads its team repo's channels: it joins them, and leaves those of a repo it left."""
+        if repo == c.repo:
+            return
+        for chan in repo_views(c.repo):
+            self.part(c, chan)
+        c.repo = repo
+        for chan, suffix in zip(repo_views(repo), REPO_VIEWS):
+            if chan not in self.logger.chans:
+                self.logger.join(chan)
+                self.logger.send(f"TOPIC {chan} :{REPO_TOPICS[suffix]}")
+            self.join(c, chan)
+        self.save()
 
     def present(self, c):
         """Lists leave out a Codex member whose thread has not run in the last GONE_S."""
@@ -964,9 +1027,13 @@ class Bridge:
                     self.logger.send(f"PRIVMSG #room :{piece}")
             self.save()
 
-    def place(self, c, chan, text):
-        """Where a line goes, after its verb changed the speaker's status: (home, mirrors, a note for the speaker)."""
+    def place(self, c, chan, text, repo=""):
+        """Where a line goes, after its verb changed the speaker's status: (home, mirrors, a note for the speaker).
+        repo is the speaker's team repo: its own views take the calls, and a legacy channel named means one of them."""
         verb, topic = parse(text, self.verbs)
+        if chan in LEGACY:
+            chan = f"#{repo}{LEGACY[chan]}" if repo else ""
+        views = self.views_of(repo)
         effect, note = self.verbs.get(verb, ""), ""
         if verb == "Need:" and topic == OWNER.lower():
             # An ask to the owner: the lane is on hold ("needs lex") until the owner answers it by name.
@@ -992,8 +1059,8 @@ class Bridge:
                     self.join(c, room)
             if not mine:
                 self.state.pop(c.key, None)
-        home = chan or next((v for v, words in self.views.items() if verb and verb in words), "#general")
-        mirrors = [v for v, words in self.views.items() if v != home and (verb in words or topic in words) and verb]
+        home = chan or next((v for v, words in views.items() if verb and verb in words), "#general")
+        mirrors = [v for v, words in views.items() if v != home and (verb in words or topic in words) and verb]
         if effect and topic and chan_ok(room) and room != home and room not in mirrors:
             mirrors.append(room)
         if "@" + OWNER.lower() in text.lower() and home != "#lex" and "#lex" not in mirrors:
@@ -1164,6 +1231,7 @@ class Bridge:
             try:
                 c = await self.client(sid, d.get("name") or "lane-" + sid[:4])
                 c.cwd, c.status, c.pid = d["cwd"], d.get("status", ""), d["pid"]
+                self.set_repo(c, await asyncio.to_thread(repo_name, c.cwd))
                 role = await asyncio.to_thread(role_of, sid, c.cwd)
                 if role != c.role:
                     c.role = role
@@ -1279,6 +1347,10 @@ class Bridge:
                 except (OSError, ValueError):
                     pass
             c = await self.client(req["key"], req["name"])
+            # A session's repo follows its session file; a Codex thread's or a script's, the cwd it says from.
+            repo = c.repo if c.cwd else repo_name(req.get("cwd") or "")
+            if membership:
+                self.set_repo(c, repo)
             chan, info, ref = req.get("chan") or "", "", None
             if chan and not chan_ok(chan):
                 raise ValueError("bad channel: use # followed by lowercase letters, digits, - or _")
@@ -1318,7 +1390,7 @@ class Bridge:
                 if SECRET.search(text):
                     raise ValueError("refused: the line looks like a secret")
                 text, reached = self.address(text, req.get("to") or [])
-                ref, info = self.publish(c, chan, text)
+                ref, info = self.publish(c, chan, text, repo=repo)
                 info = "\n".join(x for x in (info, reached) if x)
                 chan = self.events.get(event_id(ref))["channel"]
             elif req["op"] == "join":
@@ -1450,10 +1522,18 @@ def me():
     return ("lex", "Lex") if sys.stdin.isatty() else ("from-script", "script")
 
 
+def here():
+    """This process's working directory: a script's say goes to the channels of the team repo it runs in."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return ""
+
+
 def call(op, chan, text="", identity=None, **extra):
     key, name = identity or me()
     membership = codex_membership(key)
-    req = {"op": op, "key": key, "name": name, "chan": chan, "text": text, **extra}
+    req = {"op": op, "key": key, "name": name, "chan": chan, "text": text, "cwd": here(), **extra}
     if membership:
         req["runtime"] = {"path": os.environ.get("PATH", ""),
                           "home": os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"),
@@ -1579,7 +1659,7 @@ def hook_lines(args, events):
     recipients = events.recipients(seen, cutoff) if events else {}
     settled = events.settled(sid, seen) if events else set()
     subs, topics = set(mine.get("subs", SUBS)), set(mine.get("topics", []))
-    views = set(VIEWS) | {"#general", "#room"}
+    views = set(mine.get("views", [])) | {"#general", "#room"}
     owner = every.get("_owner", OWNER)
     lanes = [v for k, v in every.items() if not k.startswith("_")]
     live = {k for k, v in every.items() if not k.startswith(("_", "from-")) and v.get("present", True) is True}
@@ -1789,7 +1869,7 @@ def cmd_up():
         die(f"launchctl bootstrap failed: {r.stderr.strip()}")
     for _ in range(50):
         if bridge_healthy():
-            print(f"room up: 127.0.0.1:{PORT}, channels #general and #gate. Client: weechat, /server add room 127.0.0.1/{PORT} -notls")
+            print(f"room up: 127.0.0.1:{PORT}, channels #general, #lex and #<repo>, #<repo>-gate per team repo. Client: lc irc client")
             return
         time.sleep(0.2)
     die(f"the bridge did not come up: read {STATE}/bridge.out")
@@ -1798,7 +1878,7 @@ def cmd_up():
 # weechat set up for the room: one server, the channels, joins and channel details hidden, and a
 # message shown as a blank line, the name and time, then the text at full width.
 CLIENT = [
-    "/server add room 127.0.0.1/{port} -notls -nicks={owner} -autoconnect -autojoin=#lex,#general,#using,#work,#gate,#room,#steps",
+    "/server add room 127.0.0.1/{port} -notls -nicks={owner} -autoconnect -autojoin={chans}",
     "/set irc.look.server_buffer merge_with_core",
     "/filter addreplace joinquit * irc_join,irc_part,irc_quit,irc_nick *",
     "/filter addreplace roominfo * irc_329,irc_333,irc_366,irc_353 *",
@@ -1837,6 +1917,8 @@ CLIENT = [
     # The client script owns the layout, mentions, reactions and completion.
     '/set weechat.completion.default_template "%(nicks)|%(irc_channels)|%(room_at)"',
     '/set weechat.completion.nick_completer ""',
+    # @pic completes to @Picard: an identity name is capitalised, and the owner types lowercase.
+    "/set weechat.completion.case_sensitive off",
     # Accounts on this Mac and their usage, refreshed by room_at every 5 minutes.
     "/bar add room_accounts root right 0 1 room_members,room_accounts",
     "/bar set room_accounts items room_members,room_accounts",
@@ -1924,6 +2006,13 @@ def cmd_client():
     if not weechat:
         die("weechat missing: brew install weechat")
     cmd_client_install()
+    try:
+        with open(os.path.join(STATE, "nicks.json")) as f:
+            views = {chan for v in json.load(f).values() if isinstance(v, dict) for chan in v.get("views", [])}
+    except (OSError, ValueError):
+        views = set()
+    # The views of the live sessions: each team repo's #<repo> and #<repo>-gate, and the views lanes added.
+    chans = ",".join(["#lex", "#general", *sorted(views), "#room", "#steps"])
     if os.fork() == 0:
         pid = os.getppid()
         fifos = [os.path.join(d, f"weechat_fifo_{pid}") for d in fifo_dirs()]
@@ -1932,7 +2021,7 @@ def cmd_client():
             if fifo:
                 with open(fifo, "w") as f:
                     for line in CLIENT:
-                        f.write("*" + line.format(port=PORT, owner=OWNER, home=os.path.expanduser("~"), here=HERE) + "\n")
+                        f.write("*" + line.format(port=PORT, owner=OWNER, home=os.path.expanduser("~"), here=HERE, chans=chans) + "\n")
                 break
             time.sleep(0.2)
         os._exit(0)

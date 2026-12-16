@@ -90,7 +90,7 @@ class Room(unittest.TestCase):
             p.wait()
 
     @classmethod
-    def session(cls, name, acct, status="busy", sid=None):
+    def session(cls, name, acct, status="busy", sid=None, cwd=None):
         # No cmux variables: a wake must never reach the surface that runs the tests.
         p = subprocess.Popen(["sleep", "600"], env={k: v for k, v in os.environ.items() if not k.startswith("CMUX_")})
         cls.procs.append(p)
@@ -98,7 +98,7 @@ class Room(unittest.TestCase):
         d = os.path.join(cls.tmp, acct, "sessions")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, f"{p.pid}.json"), "w") as f:
-            json.dump({"sessionId": sid.upper(), "pid": p.pid, "name": name, "cwd": cls.repo, "kind": "interactive", "status": status}, f)
+            json.dump({"sessionId": sid.upper(), "pid": p.pid, "name": name, "cwd": cwd or cls.repo, "kind": "interactive", "status": status}, f)
         return sid
 
     @classmethod
@@ -109,9 +109,11 @@ class Room(unittest.TestCase):
         except (OSError, ValueError):
             return {}
 
-    def lc(self, *args, sender=None):
+    def lc(self, *args, sender=None, cwd=None):
+        # A script says from the test repo, so its calls go to that repo's channels (#repo, #repo-gate).
         env = {**self.env, **({"LC_ROOM_FROM": sender} if sender else {})}
-        return subprocess.run([sys.executable, IRC, *args], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return subprocess.run([sys.executable, IRC, *args], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              cwd=cwd or self.repo)
 
     def ask(self, name, op, text, chan="#general"):
         out = self.raw_ask(name, op, text, chan)
@@ -1295,7 +1297,7 @@ w.hook_timer(500, 1, 1, "check", "")
         r = self.lc("hook", self.sids[late])
         self.assertIn(f"{late} please look", r.stdout)
         self.assertIn("plain talk every lane hears", r.stdout)
-        self.assertIn("#work", r.stdout)
+        self.assertIn("#repo", r.stdout)
         self.assertIn("Taking: the sidebar bug", r.stdout)
         self.assertNotIn("bookkeeping", r.stdout)
         self.assertIn("Using: hopsabl2 the test user, filming [earlier line, for context]", r.stdout)
@@ -1315,7 +1317,7 @@ w.hook_timer(500, 1, 1, "check", "")
         r = self.lc("say", "--to", idle, "--to", f"t{TAG}-nobody", "#gate", "some-id: PASS.", sender="t-leash")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"to: {idle}; not live: t{TAG}-nobody", r.stdout)
-        self.assertIn(f"\tt-leash\t@{idle} some-id: PASS.\n", self.log("gate"))
+        self.assertIn(f"\tt-leash\t@{idle} some-id: PASS.\n", self.log("repo-gate"))
         self.assertTrue(wait_for(lambda: len(wakes()) == 3))
         time.sleep(2)
         self.assertCountEqual(wakes(), [idle, busy, idle], self.bridge_out())
@@ -1361,8 +1363,8 @@ w.hook_timer(500, 1, 1, "check", "")
             self.assertTrue(wait_for(lambda: f"rang {lane}: leash-{TAG} PASS" in out(), 30), out())
             self.assertTrue(wait_for(lambda: f"ring 1/3 for leash-gone-{TAG}" in out(), 30), out())
             self.assertTrue(wait_for(lambda: f"gave up ringing {lane} for leash-sent-{TAG} after 3 tries: PASS sent before as {other}" in out(), 30), out())
-            self.assertEqual(self.log("gate").count(f"leash-{TAG}: PASS"), 1)
-            self.assertNotIn(f"leash-sent-{TAG}", self.log("gate"))
+            self.assertEqual(self.log("repo-gate").count(f"leash-{TAG}: PASS"), 1)
+            self.assertNotIn(f"leash-sent-{TAG}", self.log("repo-gate"))
             event = re.search(r"\((e[0-9a-f]+)\)", self.lc("say", "--to", lane, "#gate", "probe", sender="t-leash").stdout).group(1)
             self.assertIn(f"{lane}: ", self.lc("receipts", event).stdout)
             # lc update rewrites the script: the running leash takes the new one, same pid.
@@ -1476,6 +1478,29 @@ w.hook_timer(200, 0, 0, "tick", "")
         nick = self.nicks()[self.sids[target]]["nick"]
         self.assertEqual(self.bridge_out().count(f"wake {nick}: #general {sender}\n"), 1)
 
+    def test_8c_the_owner_client_completes_a_lowercase_role_name(self):
+        # The completion settings lc irc client gives weechat, and the client script, on a scratch weechat dir.
+        import importlib.util
+        sys.path.insert(0, ROOT)
+        spec = importlib.util.spec_from_file_location("room_irc", IRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sets = [line for line in mod.CLIENT if line.startswith("/set weechat.completion.")]
+        home, state = os.path.join(self.tmp, "weechat-complete"), os.path.join(self.tmp, "complete-state")
+        os.makedirs(os.path.join(home, "python", "autoload"))
+        os.makedirs(state)
+        shutil.copyfile(os.path.join(ROOT, "room-client.py"), os.path.join(home, "python", "autoload", "room_at.py"))
+        with open(os.path.join(state, "nicks.json"), "w") as f:
+            json.dump({"k": {"nick": "lane-cd", "label": "Picard"}}, f)
+        out = os.path.join(self.tmp, "completed")
+        commands = [f"/set plugins.var.python.room_at.state {state}", *sets, "/input insert @pic", "/input complete_next",
+                    f"/eval /exec -sh printf %s '${{buffer.input_buffer}}' > {out}", "/wait 2 /quit"]
+        client = subprocess.run(["weechat-headless", "--dir", home, "-r", ";".join(commands)],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=40)
+        self.assertEqual(client.returncode, 0, client.stderr)
+        with open(out) as f:
+            self.assertEqual(f.read(), "@Picard ")
+
     def test_9_pieces_join_only_where_weechat_cut_them(self):
         c = socket.create_connection(("127.0.0.1", self.port))
         sender = "psplit" + TAG
@@ -1508,18 +1533,69 @@ w.hook_timer(200, 0, 0, "tick", "")
         c.close()
 
     def test_9b_a_line_goes_to_the_channel_of_its_call(self):
-        for text, chan in (("Using: cluster a deploy", "using"), ("Landed: abc1234 a fix", "work"), ("Filed: some-id", "gate"),
+        for text, chan in (("Using: cluster a deploy", "repo"), ("Landed: abc1234 a fix", "repo"), ("Filed: some-id", "repo-gate"),
                            ("Need: someone an answer", "general"), ("plain talk", "general")):
             self.assertEqual(self.lc("say", text, sender="t-route").returncode, 0)
             self.assertIn(f"\tt-route\t{text}\n", self.log(chan))
         self.assertEqual(self.lc("say", "#general", "Using: a named channel wins", sender="t-route").returncode, 0)
         self.assertIn("\tt-route\tUsing: a named channel wins\n", self.log())
 
+    def test_9b2_each_team_repo_has_its_own_channels(self):
+        # Repo "sqn" names its room in team.json; repo "plain" has none and is reached from a worktree, which
+        # resolves to its main checkout's directory name.
+        named, plain = os.path.join(self.tmp, "named-repo"), os.path.join(self.tmp, "plain")
+        for repo, cfg in ((named, '{"room": "SQN"}'), (plain, "{}")):
+            os.makedirs(os.path.join(repo, ".claude"))
+            with open(os.path.join(repo, ".claude", "team.json"), "w") as f:
+                f.write(cfg)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+        git = ["git", "-C", plain, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "team"], check=True)
+        tree = os.path.join(self.tmp, "plain-wt")
+        subprocess.run([*git, "worktree", "add", "-q", "--detach", tree], check=True)
+        here, sqn, wt = self.new_reader(), f"t{TAG}-sqn", f"t{TAG}-wt"
+        self.sids[sqn] = self.session(sqn, "acct1", cwd=named)
+        self.sids[wt] = self.session(wt, "acct2", cwd=tree)
+        views = lambda name: self.nicks().get(self.sids[name], {}).get("views")
+        self.assertTrue(wait_for(lambda: views(sqn) == ["#sqn", "#sqn-gate"]), views(sqn))
+        self.assertTrue(wait_for(lambda: views(wt) == ["#plain", "#plain-gate"]), views(wt))
+        self.assertEqual(views(here), ["#repo", "#repo-gate"])
+        chans = self.nicks()[self.sids[sqn]]["chans"]
+        self.assertIn("#sqn-gate", chans)
+        self.assertNotIn("#work", chans)
+        self.assertNotIn("#repo", chans)
+        # Each repo's calls go to its own channels, and #work or #gate named in a say means them too.
+        for name, text, chan, want in ((sqn, "Taking: sqn-work the cart", "", "#sqn"), (sqn, "Filed: sqn-id", "", "#sqn-gate"),
+                                       (sqn, "Landed: abc1234 the cart", "#work", "#sqn"), (sqn, "sqn-id2: PASS.", "#gate", "#sqn-gate"),
+                                       (wt, "Taking: plain-work a page", "", "#plain"), (wt, "Using: cluster a deploy", "", "#plain"),
+                                       (here, "Taking: repo-work a fix", "", "#repo")):
+            self.assertEqual(self.ask(name, "say", text, chan)["chan"], want, text)
+            self.assertIn(f"\t{text}\n", self.log(want[1:]))
+        self.assertNotIn("sqn-work", self.log("repo") + self.log("general") + self.log("work"))
+        # A script says to the channels of the repo it runs in; outside a team repo its calls stay in #general.
+        self.assertIn("said in #sqn-gate ", self.lc("say", "Filed: sqn-script", sender="t-sqn", cwd=named).stdout)
+        self.assertIn("said in #general ", self.lc("say", "Taking: no-repo work", sender="t-out", cwd=self.tmp).stdout)
+        self.assertIn("said in #general ", self.lc("say", "#gate", "no-repo-id: PASS.", sender="t-out", cwd=self.tmp).stdout)
+        # A lane's inbox shows its own repo's calls only: Taking: is in every lane's default subscriptions.
+        self.lc("hook", self.sids[here], "--force")
+        self.ask(sqn, "say", "Taking: sqn-other the shelf", "")
+        self.ask(wt, "say", "Taking: plain-other the menu", "")
+        self.say_as(self.names[1], "Taking: repo-other the sidebar", chan="")
+        got = self.lc("hook", self.sids[here], "--force").stdout
+        self.assertIn("#repo " + self.names[1] + ": Taking: repo-other the sidebar", got)
+        self.assertNotIn("sqn-other", got)
+        self.assertNotIn("plain-other", got)
+        self.assertNotIn("sqn-other", self.lc("hook", self.sids[wt], "--force").stdout)
+        # A mention still reaches a lane of another repo.
+        self.ask(sqn, "say", f"Taking: sqn-third with @{here}", "")
+        self.assertIn("sqn-third", self.lc("hook", self.sids[here], "--force").stdout)
+
     def test_9c_status_subscribes_a_lane_and_a_release_tells_the_waiters(self):
         user, waiter, other, idle = self.names[1], self.names[3], self.names[4], f"t{TAG}-idle"
         self.assertIn("dev9: nobody else", self.ask(user, "say", "Using: dev9 a build", "")["info"])
         out = self.ask(waiter, "say", "Waiting: dev9 for my own build", "")
-        self.assertEqual(out["chan"], "#using")
+        self.assertEqual(out["chan"], "#repo")
         self.assertIn(f"dev9: using {user} (", out["info"])
         self.assertIn("#dev9", out["info"])
         self.ask(idle, "say", "Waiting: the dev9 too", "")
@@ -1527,7 +1603,7 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertIn(f"using {user}", who)
         self.assertIn(f"waiting {waiter} (", who)
         self.assertIn(idle, who)
-        self.assertIn(f"\t{waiter}\tWaiting: dev9 for my own build\n", self.log("using"))
+        self.assertIn(f"\t{waiter}\tWaiting: dev9 for my own build\n", self.log("repo"))
         self.assertIn(f"m\t{waiter}\tWaiting: dev9 for my own build\n", self.log("dev9"))
         start = len(self.bridge_out())
         out = self.ask(user, "say", "Released: dev9 build done", "")
@@ -1557,7 +1633,7 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertIn("Blocked: waiting", self.lc("verbs", sender="t-script").stdout)
         self.assertEqual(self.lc("say", "Landed: abc1234 a fix for the view", sender="t-view").returncode, 0)
         self.assertEqual(self.lc("say", "Blocked: dev8 by a full disk", sender="t-view").returncode, 0)
-        self.assertIn("\tt-view\tLanded: abc1234 a fix for the view\n", self.log("work"))
+        self.assertIn("\tt-view\tLanded: abc1234 a fix for the view\n", self.log("repo"))
         self.assertIn("m\tt-view\tLanded: abc1234 a fix for the view\n", self.log("infra"))
         self.assertIn("\tt-view\tBlocked: dev8 by a full disk\n", self.log())
         self.assertIn("dev8: waiting t-view", self.lc("who", sender="t-script").stdout)

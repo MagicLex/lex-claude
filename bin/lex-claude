@@ -1393,7 +1393,7 @@ Available subcommands (run with `lc <cmd>`):
 - `accounts login NAME [EMAIL]`               sign profile NAME (main, alt, alt2, ...) in, creating `~/.claude-NAME`; warns when it is the same account as another
 - `move --to main|alt|alt2|... [--dry-run] [ID...]`  resume live sessions on another account (usage limit hit)
 - `move --restart [--message TEXT] [ID...]`   restart live sessions in place on their own account, so they load changed hooks and env (team mode switched on)
-- `say [#CHAN] TEXT`                          a line in the lanes' room: `#general` (default), `#gate`, `#lead-NAME`; focused inboxes select relevant lines; `lc claim` posts its `Using:` and `Released:` lines there itself
+- `say [#CHAN] TEXT`                          a line in the lanes' room: `#general` (default), `#gate` (the repo's `#<repo>-gate`), `#lead-NAME`; calls go to the repo's `#<repo>`; focused inboxes select relevant lines; `lc claim` posts its `Using:` and `Released:` lines there itself
 - `irc read [#CHAN] [-n N]`                   read a channel back; `irc join|part #CHAN`; answer a `[room]` block with `lc say`; the header shows your nick, so omit your own name from the text
 - `irc poll|leave`                           read this session's new room lines, or leave; joined Codex threads also read through their trusted hooks
 - `irc name [NAME]`                          show or set a persistent Codex room name; Claude follows its native session name
