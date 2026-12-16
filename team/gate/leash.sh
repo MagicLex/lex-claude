@@ -73,6 +73,15 @@ lane_of() {
     log "${f#"$GATE_DIR"/}: Lane $lane is $now_name now (session $sid)" >&2
     lane=$now_name
   fi
+  # The room may give a session a nick other than its name (a suffix after a name clash); a ring
+  # and its receipts go by the nick, which nicks.json keeps under the lowercase session id.
+  if [ -n "$sid" ] && now_name=$(python3 -c 'import json, os, sys
+d = json.load(open(os.path.join(os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc"), "nicks.json")))
+v = d.get(sys.argv[1].lower())
+print(v.get("nick", "") if isinstance(v, dict) else "")' "$sid" 2>/dev/null) && [ -n "$now_name" ] && [ "$now_name" != "$lane" ]; then
+    log "${f#"$GATE_DIR"/}: Lane $lane is room nick $now_name (session $sid)" >&2
+    lane=$now_name
+  fi
   printf '%s' "$lane"
 }
 
