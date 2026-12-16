@@ -944,17 +944,19 @@ class Bridge:
         return c
 
     def set_repo(self, c, repo):
-        """The session reads its team repo's channels: it joins them, and leaves those of a repo it left."""
+        """The session joins its team repo's #<repo> and leaves the one of a repo it left. Like #gate before,
+        #<repo>-gate has no session members: a verdict ring there reaches the lane it names, not the channel."""
         if repo == c.repo:
             return
-        for chan in repo_views(c.repo):
-            self.part(c, chan)
+        if c.repo:
+            self.part(c, "#" + c.repo)
         c.repo = repo
         for chan, suffix in zip(repo_views(repo), REPO_VIEWS):
             if chan not in self.logger.chans:
                 self.logger.join(chan)
                 self.logger.send(f"TOPIC {chan} :{REPO_TOPICS[suffix]}")
-            self.join(c, chan)
+        if repo:
+            self.join(c, "#" + repo)
         self.save()
 
     def present(self, c):

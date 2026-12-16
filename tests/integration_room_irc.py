@@ -1346,7 +1346,11 @@ w.hook_timer(500, 1, 1, "check", "")
         bin_dir = os.path.join(self.tmp, "leash-bin")
         os.makedirs(bin_dir, exist_ok=True)
         if not os.path.exists(os.path.join(bin_dir, "lc")):
-            os.symlink(os.path.join(ROOT, "bin", "lex-claude"), os.path.join(bin_dir, "lc"))
+            # A wrapper, not a symlink: lc finds room-irc.py beside the script it runs as, so a symlink here
+            # would run the installed copy instead of this checkout's.
+            with open(os.path.join(bin_dir, "lc"), "w") as f:
+                f.write(f"#!/bin/bash\nexec {shlex.quote(os.path.join(ROOT, 'bin', 'lex-claude'))} \"$@\"\n")
+            os.chmod(os.path.join(bin_dir, "lc"), 0o755)
         env = {**self.env, "GATE_DIR": gate, "GATE_LEASH_INTERVAL": "1", "GATE_LEASH_MEMORY": f"t{TAG}-nobody",
                "LEX_CLAUDE_NO_AUTO_UPDATE": "1", "PATH": bin_dir + ":" + self.env["PATH"]}
         # A copy of team/, so the test can change the script under a running leash.
@@ -1562,7 +1566,8 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertTrue(wait_for(lambda: views(wt) == ["#plain", "#plain-gate"]), views(wt))
         self.assertEqual(views(here), ["#repo", "#repo-gate"])
         chans = self.nicks()[self.sids[sqn]]["chans"]
-        self.assertIn("#sqn-gate", chans)
+        self.assertIn("#sqn", chans)
+        self.assertNotIn("#sqn-gate", chans)
         self.assertNotIn("#work", chans)
         self.assertNotIn("#repo", chans)
         # Each repo's calls go to its own channels, and #work or #gate named in a say means them too.
