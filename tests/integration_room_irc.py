@@ -690,6 +690,104 @@ w.hook_timer(300, 0, 0, "check", "")
         with open(sig + "result") as f:
             self.assertEqual(json.load(f), {"ok": True}, f.name)
 
+    def test_weechat_draws_a_long_message_as_one_block(self):
+        """A message cut into IRC pieces shows as one block: one body, no gap, no cut inside a sentence, also after a reload."""
+        speaker = self.new_reader()
+        words = " ".join(f"word{i:03d}." if i % 9 == 8 else f"word{i:03d}" for i in range(200))
+        long = "@Lex STARTLONG " + words + " ENDLONG"
+        rows = "STARTROWS the first row\nthe second row " + words[:600] + " ENDROWS"
+        self.assertGreater(len(long), 1500)
+        probe, sig = os.path.join(self.tmp, "block-probe.py"), os.path.join(self.tmp, "block-")
+        script = r'''import json, os, time
+import weechat as w
+w.register("block_probe", "lc", "1", "MIT", "One block integration", "", "")
+started, phase = time.time(), [0]
+def shown(b):
+    """The displayed rows of the speaker's messages, oldest first, each with its tags."""
+    hd, out = w.hdata_get("line_data"), []
+    line = w.hdata_pointer(w.hdata_get("lines"), w.hdata_pointer(w.hdata_get("buffer"), b, "own_lines"), "last_line")
+    while line:
+        ptr = w.hdata_pointer(w.hdata_get("line"), line, "data")
+        tags = [w.hdata_string(hd, ptr, str(i) + "|tags_array") for i in range(w.hdata_integer(hd, ptr, "tags_count"))]
+        if "nick_" + SPEAKER in tags and "irc_privmsg" in tags and w.hdata_char(hd, ptr, "displayed"):
+            out.append(w.string_remove_color(w.hdata_string(hd, ptr, "message"), ""))
+        line = w.hdata_pointer(w.hdata_get("line"), line, "prev_line")
+    return out[::-1]
+def done(result):
+    with open(SIG + "result", "w") as f: json.dump(result, f)
+    w.command("", "/quit")
+def flat(text):
+    return " ".join(text.split())
+def check(data, remaining):
+    try:
+        b = w.buffer_search("irc", "room.#general")
+        if time.time() - started > 40:
+            return done({"error": "timeout", "rows": b and shown(b)})
+        if not b:
+            return w.WEECHAT_RC_OK
+        if not os.path.exists(SIG + "ready"):
+            if w.nicklist_search_nick(b, "", SPEAKER):
+                open(SIG + "ready", "w").close()
+            return w.WEECHAT_RC_OK
+        bodies = shown(b)
+        if not any("ENDROWS" in m for m in bodies):
+            return w.WEECHAT_RC_OK
+        stage = ("live", "after reload", "old pieces")[phase[0]]
+        if phase[0] == 2:
+            assert len(bodies) == 3 and flat(bodies[2]) == "OLDSTART first piece second piece OLDEND", stage + ": " + repr(bodies[2:])
+            return done({"ok": True})
+        assert len(bodies) == 2, stage + ": a message is drawn as more than one body: " + repr([m[:60] for m in bodies])
+        one, two = bodies
+        assert flat(one) == flat(LONG), stage + ": the long message changed: " + repr(flat(one)[-200:])
+        assert all(row.strip() for row in one.split("\n")[:-1]), stage + ": a gap inside the long message"
+        assert flat(two) == flat(ROWS), stage + ": the message of two rows changed: " + repr(flat(two)[:200])
+        assert any(row.strip().startswith("the second row") for row in two.split("\n")), stage + ": the row break is lost"
+        if phase[0] == 1:
+            # Pieces an older script drew as bodies of their own (no piece tag, the cut space dropped).
+            w.command(b, "/python unload room_at")
+            now = int(time.time())
+            w.prnt_date_tags(b, now, "irc_privmsg,nick_" + SPEAKER, SPEAKER + "\tOLDSTART first piece")
+            w.prnt_date_tags(b, now, "irc_privmsg,nick_" + SPEAKER, SPEAKER + "\t\u2060second piece OLDEND")
+            w.command(b, "/python load " + CLIENT)
+        else:
+            w.command(b, "/python reload room_at")
+        phase[0] += 1
+        return w.WEECHAT_RC_OK
+    except Exception as e:
+        return done({"error": str(e)})
+w.hook_timer(300, 0, 0, "check", "")
+'''
+        with open(probe, "w") as f:
+            f.write(f"SIG = {sig!r}\nSPEAKER = {speaker!r}\nLONG = {long!r}\nROWS = {rows!r}\nCLIENT = {os.path.join(ROOT, 'room-client.py')!r}\n" + script)
+        import pty, fcntl, termios, struct, select
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+        client = subprocess.Popen(["weechat", "-d", os.path.join(self.tmp, "weechat-block"), "-a",
+            "-r", "/server add room 127.0.0.1/" + str(self.port) + " -notls -nicks=Lex -autojoin=#general",
+            "-r", "/python load " + os.path.join(ROOT, "room-client.py"),
+            "-r", "/set plugins.var.python.room_at.state " + self.state,
+            "-r", "/python load " + probe, "-r", "/connect room"],
+            stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm-256color"})
+        os.close(slave)
+        deadline, said = time.time() + 50, False
+        try:
+            while client.poll() is None and time.time() < deadline:
+                if not said and os.path.exists(sig + "ready"):
+                    self.say_as(speaker, long)
+                    self.say_as(speaker, rows)
+                    said = True
+                if select.select([master], [], [], 0.1)[0]:
+                    try: os.read(master, 65536)
+                    except OSError: break
+            self.assertEqual(client.poll(), 0)
+        finally:
+            if client.poll() is None:
+                client.kill()
+            client.wait()
+            os.close(master)
+        with open(sig + "result") as f:
+            self.assertEqual(json.load(f), {"ok": True}, f.name)
+
     def row_as(self, name, *args):
         """lc irc row run under a live session: the session file names the shell that starts it."""
         shell = subprocess.Popen(["sh", "-c", 'read go; exec "$0" "$@"', sys.executable, IRC, "row", *args],
@@ -1534,7 +1632,7 @@ w.hook_timer(200, 0, 0, "tick", "")
         got = self.wire(lambda: self.lc("say", "#general", "Need: someone on three items. (1) the first. (2) the **second**. (3) the third.", sender="t-list"))
         said = [l.split(" :", 1)[1] for l in got.splitlines() if "t-list!" in l and " PRIVMSG " in l]
         self.assertEqual(len(said), 4)
-        self.assertTrue(said[1].startswith("\u2060(1) the first."))
+        self.assertTrue(said[1].startswith("\u2060\u2060(1) the first."))
         self.assertIn("\x02second\x02", said[2])
         self.assertIn("\tt-list\tNeed: someone on three items.\\n(1) the first.\\n(2) the **second**.\\n(3) the third.\n", self.log())
         self.assertEqual(self.lc("say", "#general", "two lines\n- a bullet", sender="t-list").returncode, 0)

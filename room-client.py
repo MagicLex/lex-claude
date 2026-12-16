@@ -23,8 +23,32 @@ reactions = {}
 originals = {}
 speakers = {}  # line pointer -> (nick, stamp, pills) of a header, (nick, None, None) of a body or spacer row
 pending_body = {}
+last_body = {}  # (buffer, nick) -> the line pointer of that speaker's last message body
 last_click = ("", 0.0)
 MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9_-]+)")
+MORE = "\u2060"
+# The bridge cuts a long message into IRC pieces (room-irc.py, message_pieces). A piece after the
+# first joins its message's body, and the filter hides the piece's own line.
+PIECE_TAG = "room_piece"
+w.command("", "/mute filter addreplace room_piece irc.room.* " + PIECE_TAG + " *")
+
+
+def piece_text(text):
+    """A piece's text as it joins the body: ROW (two marks) starts a row; MORE continues the row
+    and carries the space it was cut at."""
+    marks = len(text) - len(text.lstrip(MORE))
+    return ("\n" if marks > 1 else "") + text[marks:]
+
+
+def join_piece(key, text):
+    """Join a piece to its speaker's last body. False when that body is unknown (it came before this script)."""
+    ptr = last_body.get(key)
+    if ptr not in originals:
+        return False
+    buffer, raw, shaded, _ = originals[ptr]
+    originals[ptr] = (buffer, raw + piece_text(text), shaded, False)
+    replace_line(buffer, ptr, body(buffer, *shown(ptr)))
+    return True
 
 
 def nick_names(buffer):
@@ -231,8 +255,10 @@ def room_line(data, line):
         shaded = "own"
     elif not shaded and is_script(nick):
         shaded = "quiet"
-    if plain.startswith("\u2060"):
+    if plain.startswith(MORE):
         shaded = shaded or continuations.get(key, False)
+        if join_piece(key, w.string_remove_color(text, "")):
+            return {"prefix": "", "message": text, "tags": line["tags"] + "," + PIECE_TAG}
     else:
         continuations[key] = shaded
         pills = re.match(r"^\[\[([^]]*)\]\] ", plain)
@@ -344,6 +370,8 @@ def forget_buffer(data, signal, buffer):
         speakers.pop(ptr, None)
     pending_body.pop(buffer, None)
     groups.pop(buffer, None)
+    for key in [k for k in last_body if k[0] == buffer]:
+        del last_body[key]
     return w.WEECHAT_RC_OK
 
 
@@ -363,6 +391,7 @@ def record_body(data, buffer, date, tags, displayed, highlight, prefix, message)
         *row, nick = pending_body.pop(buffer)
         ptr = last_data(buffer)
         originals[ptr], speakers[ptr] = tuple(row), (nick, None, None)
+        last_body[(buffer, nick)] = ptr
         if buffer in groups:
             groups[buffer]["pointers"].append(ptr)
             groups[buffer]["pointers"] = groups[buffer]["pointers"][-400:]
@@ -424,6 +453,7 @@ def restyle(data, remaining):
     while buffer:
         if w.buffer_get_string(buffer, "full_name").startswith("irc.room."):
             previous = spacer = ""
+            from_cache = set()
             try:
                 saved_raw = json.loads(w.buffer_get_string(buffer, "localvar_room_raw") or "{}")
             except ValueError:
@@ -443,6 +473,7 @@ def restyle(data, remaining):
                 cached = saved_raw.get(ptr)
                 if cached and cached[0] == w.hdata_time(hd, ptr, "date"):
                     text = cached[1]
+                    from_cache.add(ptr)
                 else:
                     text = " ".join(part.rstrip() for part in text.split("\n")).strip()
                 nick = next((tag[5:] for tag in tags if tag.startswith("nick_")), "")
@@ -460,9 +491,24 @@ def restyle(data, remaining):
                     except sqlite3.Error:
                         pass
                 key = (buffer, nick)
-                if text.startswith("\u2060"):
+                if text.startswith(MORE):
                     shaded = shaded or continuations.get(key, False)
+                    if PIECE_TAG not in tags:
+                        # A piece the previous script drew as a body of its own: the bridge then
+                        # dropped the space it cut at, so the piece joins with one.
+                        if last_body.get(key) in originals:
+                            b, raw, s, _ = originals[last_body[key]]
+                            originals[last_body[key]] = (b, raw + " " + text.lstrip(MORE), s, False)
+                            w.hdata_update(hd, ptr, {"tags_array": ",".join(tags + [PIECE_TAG])})
+                            continue
+                    else:
+                        # A body saved at the reload already holds its pieces.
+                        if last_body.get(key) in originals and last_body[key] not in from_cache:
+                            b, raw, s, _ = originals[last_body[key]]
+                            originals[last_body[key]] = (b, raw + piece_text(text), s, False)
+                        continue
                 else:
+                    last_body[key] = ptr
                     continuations[key] = shaded
                     if previous:
                         stamp = w.hdata_time(hd, ptr, "date")

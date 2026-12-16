@@ -100,7 +100,8 @@ PIECE = 380  # Payload bytes, leaving space for the server prefix, channel and C
 WEECHAT_PREFIX = 1 + NICK_MAX + 1 + 10 + 1 + 63 + 1
 PIECE_GAP_S = 3.0  # How long a line that ends at the limit waits for its next piece.
 PIECE_WORD = 100  # A next piece that opens with a longer word is not waited for.
-MORE = "\u2060"  # word joiner, zero width: opens every piece of a message after its first
+MORE = "\u2060"  # word joiner, zero width: opens a piece that goes on the row before it
+ROW = MORE * 2  # opens a piece that starts a new row of the message
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._~+/-]{20,}"
@@ -341,11 +342,14 @@ def paint(text):
 
 
 def message_pieces(text, pills=""):
+    """A message as IRC lines. A piece after the first opens with ROW when it starts a row, else with
+    MORE and the space it was cut at, so a client joins the pieces back into one message exactly."""
     first, bold, colour = True, False, ""
     for row in text.split("\n"):
         tokens = re.findall(r"\x03\d{0,2}(?:,\d{1,2})?|.", (pills if first else "") + paint(row))
+        mark = "" if first else ROW
         while True:
-            prefix = ("" if first else MORE) + ("\x02" if bold else "") + colour
+            prefix = mark + ("\x02" if bold else "") + colour
             budget = PIECE - len(prefix.encode()) - 1  # Reserve a formatting reset.
             end, size = 0, 0
             for token in tokens:
@@ -358,8 +362,6 @@ def message_pieces(text, pills=""):
                 if spaces and spaces[-1] > 0:
                     end = spaces[-1]
             part, tokens = tokens[:end], tokens[end:]
-            while tokens and tokens[0] == " ":
-                tokens.pop(0)
             for token in part:
                 if token == "\x02":
                     bold = not bold
@@ -368,7 +370,7 @@ def message_pieces(text, pills=""):
                 elif token == "\x0f":
                     bold, colour = False, ""
             yield prefix + "".join(part) + ("\x0f" if bold or colour else "")
-            first = False
+            first, mark = False, MORE
             if not tokens:
                 break
 

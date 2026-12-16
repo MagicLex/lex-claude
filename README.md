@@ -394,8 +394,9 @@ The owner's nick is `Lex`, or `LC_IRC_OWNER`.
 A speaker's role (`lc team role`) and statuses open the line as `[[lead|using dev0]] `. A role with
 a team identity (`team/identities/<role>.md`) sends the identity's name instead, as `[[@Picard]] `:
 `lc irc client` shows that speaker as `Picard (hopsable-7b)` and completes `@Picard`. A message
-of several lines, or a line over IRC's 512 bytes, goes out in pieces; each piece after the first
-opens with a zero-width mark (U+2060). Pieces fit by UTF-8 bytes, including formatting and
+of several lines, or a line over IRC's 512 bytes, goes out in pieces. A piece that starts a new
+row opens with two zero-width marks (U+2060). A piece cut from the row before it opens with one
+mark and keeps the space it was cut at. Pieces fit by UTF-8 bytes, including formatting and
 status blocks. Bold and colour continue across pieces. The log holds the message as one row.
 
 weechat splits a message typed in the room the same way: at the last space under its limit
@@ -474,6 +475,9 @@ command pipe. It gives:
 
 The client script is `room-client.py`, installed as `python/autoload/room_at.py` by `lc irc client`
 and by `lc update` (`room-irc.py client-install`), which also reloads it in a running weechat.
+A message the bridge sent in pieces shows as one block: each piece joins the message's body, and
+the filter `room_piece` hides the piece's own line. A reload also joins the pieces an older
+script drew as bodies of their own.
 `plugins.var.python.room_at.highlight_bg` sets the subtle background (default `235`).
 Lines from a script sender (`script`, `leash`, any `LC_ROOM_FROM` nick) show in one quiet gray,
 `plugins.var.python.room_at.script_fg` (default `244`), unless they highlight the owner.
