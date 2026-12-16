@@ -66,6 +66,12 @@ team_on=""
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on() else 1)' "$(dirname "$0")/team" 2>/dev/null \
   && [ -f "$team_md" ] && team_on=1
 
+# A team-mode successor starts by reading the protocol and the first reads in full (team/TEAM.md, Closing).
+team_clause=""
+[ -n "$team_on" ] && team_clause="
+In this TEAM MODE repo the move must also start by reading the team protocol
+(TEAM.md) and the repo's first reads in full; a move without that read FAILS."
+
 # --- compose the verifier prompt ---
 if [ "$phase" = "identity" ] && [ -n "$team_on" ]; then
   prompt=$(cat <<EOF
@@ -144,7 +150,7 @@ single next step. In the second case any of those duties is a valid start.
 
 PASS if: the opening move is specific (it names the command, file, session or
 check it starts with), starts the briefed next step or one of the briefed duties,
-and contradicts nothing in the briefing (it breaks no trap or decision it states).
+and contradicts nothing in the briefing (it breaks no trap or decision it states).$team_clause
 FAIL if: it is vague or generic, just restates/summarises the briefing without a
 real step, targets work the briefing does not hold, or contradicts the briefing.
 Do not fail a move for leaving out briefed items it does not act on yet, or for

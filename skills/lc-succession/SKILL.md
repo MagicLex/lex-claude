@@ -71,6 +71,10 @@ Steps, in order:
      from git; any trap (server-side state, a pending choice, a gotcha). Keep it
      to what a fresh agent needs to continue without re-deriving. Do not restate
      rules/identity. The successor loads those and the master verifies them.
+   - **In a team repo (`lc team on`)** the briefing's first line tells the
+     successor to read TEAM.md and the repo's first reads in full, untruncated,
+     before their first action, and to say so in their first message. The
+     master fails an opening move that does not start with that read.
    - **The briefing stays under 6,000 characters** (`succeed.sh` refuses a longer
      one; `LEX_CLAUDE_BRIEFING_MAX` overrides). It is the index, not the record:
      end it with the line `Predecessor transcript: <path>`, the absolute path of
