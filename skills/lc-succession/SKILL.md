@@ -76,7 +76,8 @@ Steps, in order:
      `lc team first-reads` prints them, before their first action, and to say
      so in their first message. A doc listed there by its lines is read by those
      lines: `succeed.sh` refuses a briefing that asks for more of it. The
-     master fails an opening move that does not start with that read.
+     master fails an opening move that does not start with that read. The
+     successor names it in the opening move and makes it once, after the resume.
    - **The briefing stays under 6,000 characters** (`succeed.sh` refuses a longer
      one; `LEX_CLAUDE_BRIEFING_MAX` overrides). It is the index, not the record:
      end it with the line `Predecessor transcript: <path>`, the absolute path of

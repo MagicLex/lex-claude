@@ -160,6 +160,8 @@ class FirstReadsGuard(unittest.TestCase):
                              input=json.dumps({"source": "startup", "session_id": "s9"}), capture_output=True, timeout=60).stdout
         self.assertIn("docs/PHILOSOPHY.md; docs/OPS.md lines 7 to 11 only, its section Team", out)
         self.assertIn(f"- {self.repo}/docs/OPS.md lines 7 to 11 only, its section Team\n", out)
+        # A resumed session holds what it read before: neither list asks for it again.
+        self.assertEqual(out.count("skip every one whose text this conversation already holds"), 2)
 
     def test_session_start_injection_counts_as_whole(self):
         self.read(TEAM_MD, 1, lines(TEAM_MD), lines(TEAM_MD))

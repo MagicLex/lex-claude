@@ -62,7 +62,7 @@ if python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exi
   alert=""
   [ -e "$(git -C "${CLAUDE_PROJECT_DIR:-$PWD}" rev-parse --path-format=absolute --git-common-dir)/lc-team/alert" ] \
     && alert=" RED ALERT is on: every change goes gate first until the owner lifts it."
-  printf '\n===== team mode =====\nThis repo runs in team mode. Read %s in full now, then the repo'"'"'s first reads (%s).%s\nRegister: formal and professional. The global identity'"'"'s persona, voice, name and catchphrases do not apply in this repo; its engineering rules do. Your name is the one ListAgents shows. No language drip.\n' \
+  printf '\n===== team mode =====\nThis repo runs in team mode. Read %s in full now, then the repo'"'"'s first reads (%s). Each is read once: skip every one whose text this conversation already holds.%s\nRegister: formal and professional. The global identity'"'"'s persona, voice, name and catchphrases do not apply in this repo; its engineering rules do. Your name is the one ListAgents shows. No language drip.\n' \
     "$TEAM_DIR/TEAM.md" "$(printf '%s\n' "$team_reads" | paste -sd ';' - | sed 's/;/; /g')" "$alert"
 fi
 
@@ -121,7 +121,7 @@ if [ -n "$skipped" ]; then
     label=$(printf '%s\n' "$team_reads" | awk -v f="$f" '$1 == f { print; exit }')
     printf -- '- %s/%s\n' "${CLAUDE_PROJECT_DIR:-$PWD}" "${label:-$f}"
   done
-  printf 'Read these now with the Read tool, each in full or only the lines named, before your first change. In a team repo the first-reads guard refuses a change until TEAM.md and the first reads are read.\n'
+  printf 'Read these now with the Read tool, each in full or only the lines named, before your first change; skip every one whose text this conversation already holds. In a team repo the first-reads guard refuses a change until TEAM.md and the first reads are read.\n'
 fi
 
 # The ack is an état readout the user can falsify at a glance, not ceremony.

@@ -58,7 +58,7 @@ TEAM_ON=""
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on() else 1)' "$SELF_DIR/team" 2>/dev/null && TEAM_ON=1
 TEAM_READS=""
 [ -n "$TEAM_ON" ] && TEAM_READS=$(python3 "$SELF_DIR/team/team.py" first-reads 2>/dev/null | paste -sd ';' - | sed 's/;/; /g')
-[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads, untruncated, each in full or only the lines named: $TEAM_READS. Say so in your first message. Then take over the briefed work, starting with the opening move you gave."
+[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads, untruncated, each in full or only the lines named: $TEAM_READS. Each is read once: skip every one whose text this conversation already holds. Say in your first message that all are read. Then take over the briefed work, starting with the opening move you gave."
 
 # Open the verified successor in a NEW terminal window running `claude --resume`.
 # macOS only: cmux (new workspace, via its CLI), iTerm, Terminal.app. A cmux that
@@ -240,7 +240,7 @@ $(cat "$briefing_file")
 
 Do not summarise the briefing back. In 6 lines max, give your concrete opening
 move: the specific first step you will take and how you will do it. The actual
-approach, as if starting now. Do NOT modify any files yet.${TEAM_ON:+ This repo runs in team mode: your first step reads TEAM.md and the repo first reads, untruncated, each in full or only the lines named: $TEAM_READS.}"
+approach, as if starting now. Do NOT modify any files yet.${TEAM_ON:+ This repo runs in team mode: your first step reads TEAM.md and the repo first reads, untruncated, each in full or only the lines named: $TEAM_READS. Name that read as your first step and do not make it for this answer, even where the briefing says to read first: you make it once, when you start.}"
         command claude -p --output-format json --resume "$uuid" "$proj_prompt" 2>/dev/null \
           | jq -r '.result // empty' > "$tmp/proj.txt"
         if ! "$MASTER" verify --answer "$tmp/proj.txt" --phase project --briefing "$briefing_file" >"$tmp/v2.json" 2>/dev/null; then
