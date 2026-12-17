@@ -23,7 +23,8 @@ CONFIG = {
 }
 
 
-def sh(*cmd, cwd, stdin=None, env=None):
+def sh(*cmd, cwd, stdin="", env=None):
+    # Never the caller's stdin: hook.sh reads it and waits on an open pipe.
     return subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=30,
                           env={**os.environ, **(env or {})})
 
