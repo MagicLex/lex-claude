@@ -33,7 +33,8 @@ die() { echo "move: $*" >&2; exit 1; }
 # A session copied into another organization's account loses its name: Claude
 # Code 2.1.340 replaces it with the copied transcript's title one to three
 # minutes after the resume, over --name. This waiter, started detached per
-# moved session, types /rename once the lane is idle with an empty prompt. The
+# moved session, types /rename once the lane's turn has ended (status idle, or
+# shell while a background shell of its own runs) with an empty prompt. The
 # kickoff's turn can run for an hour, so the waiter lives as long as the process.
 # It ends after 20 minutes when the name was never replaced, and after 5 tries.
 #   move.sh __rename SURFACE PID NAME CONFIG_DIR
@@ -45,7 +46,7 @@ if [ "${1:-}" = __rename ]; then
     cur=$(jq -r '.name // empty' "$f" 2>/dev/null) || cur=""
     if [ -z "$cur" ] || [ "$cur" = "$name" ]; then
       rounds=$((rounds+1)); [ "$rounds" -lt 240 ] || exit 0
-    elif [ "$(jq -r '.status // empty' "$f" 2>/dev/null)" = idle ] && prompt_free "$s"; then
+    elif [[ "$(jq -r '.status // empty' "$f" 2>/dev/null)" =~ ^(idle|shell)$ ]] && prompt_free "$s"; then
       tries=$((tries+1))
       { cmux send --surface "$s" "/rename $name" && cmux send-key --surface "$s" Enter; } >/dev/null || true
       sleep 5
