@@ -23,7 +23,7 @@ if [ "$source" = compact ]; then
   printf '\n===== rebrief after compaction =====\nThe summary can drop rules and state. Before the next step:\n'
   if python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on(sys.argv[2]) else 1)' "$SELF_DIR/team" "$dir" 2>/dev/null; then
     printf -- '- Reread %s in full, then %s, and the docs of the area you work in.\n' \
-      "$SELF_DIR/team/TEAM.md" "$(cd "$dir" && python3 "$SELF_DIR/team/team.py" config firstReads 2>/dev/null)"
+      "$SELF_DIR/team/TEAM.md" "$(cd "$dir" && python3 "$SELF_DIR/team/team.py" first-reads 2>/dev/null | paste -sd ';' - | sed 's/;/; /g')"
     printf -- '- Read live state from its source: `lc claim status`, `lc gate wait <id>` for each request you filed with no verdict in context, `git status` in your worktree.\n'
     role=$(cat "$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/lc-team/roles/$(printf %s "$sid" | tr a-z A-Z)" 2>/dev/null)
     [ "$role" = gate ] && printf -- '- As the gate: reread %s/BRIEF.md and its newest handover, then take the queue oldest first.\n' "$(cd "$dir" && python3 "$SELF_DIR/team/team.py" config gateDir 2>/dev/null)"
@@ -55,13 +55,15 @@ ETAT_SH="$SELF_DIR/etat.sh"
 # Team mode (lc team on): the repo's sessions work as one team under team/TEAM.md.
 TEAM_DIR="$SELF_DIR/team"
 team_on=""
+team_reads=""
 if python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on(sys.argv[2]) else 1)' "$TEAM_DIR" "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null; then
   team_on=1
+  team_reads=$(cd "${CLAUDE_PROJECT_DIR:-$PWD}" && python3 "$TEAM_DIR/team.py" first-reads 2>/dev/null)
   alert=""
   [ -e "$(git -C "${CLAUDE_PROJECT_DIR:-$PWD}" rev-parse --path-format=absolute --git-common-dir)/lc-team/alert" ] \
     && alert=" RED ALERT is on: every change goes gate first until the owner lifts it."
   printf '\n===== team mode =====\nThis repo runs in team mode. Read %s in full now, then the repo'"'"'s first reads (%s).%s\nRegister: formal and professional. The global identity'"'"'s persona, voice, name and catchphrases do not apply in this repo; its engineering rules do. Your name is the one ListAgents shows. No language drip.\n' \
-    "$TEAM_DIR/TEAM.md" "$(cd "${CLAUDE_PROJECT_DIR:-$PWD}" && python3 "$TEAM_DIR/team.py" config firstReads 2>/dev/null)" "$alert"
+    "$TEAM_DIR/TEAM.md" "$(printf '%s\n' "$team_reads" | paste -sd ';' - | sed 's/;/; /g')" "$alert"
 fi
 
 # Claude Code shows a SessionStart output over ~10,000 chars only as a 2 KB
@@ -115,8 +117,11 @@ fi
 
 if [ -n "$skipped" ]; then
   printf '\n===== docs to read now (too large for this hook) =====\n'
-  for f in $skipped; do printf -- '- %s/%s\n' "${CLAUDE_PROJECT_DIR:-$PWD}" "$f"; done
-  printf 'Read these now, each in full with the Read tool, before your first change. In a team repo the first-reads guard refuses a change until TEAM.md and the first reads are read.\n'
+  for f in $skipped; do
+    label=$(printf '%s\n' "$team_reads" | awk -v f="$f" '$1 == f { print; exit }')
+    printf -- '- %s/%s\n' "${CLAUDE_PROJECT_DIR:-$PWD}" "${label:-$f}"
+  done
+  printf 'Read these now with the Read tool, each in full or only the lines named, before your first change. In a team repo the first-reads guard refuses a change until TEAM.md and the first reads are read.\n'
 fi
 
 # The ack is an état readout the user can falsify at a glance, not ceremony.

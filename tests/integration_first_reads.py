@@ -14,6 +14,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 GUARD = os.path.join(ROOT, "team", "first-reads-guard.py")
+TEAM_PY = os.path.join(ROOT, "team", "team.py")
 TEAM_MD = os.path.realpath(os.path.join(ROOT, "team", "TEAM.md"))
 OPS = "# Ops\n\n## Access\na\nb\n\n## Team\nt1\nt2\nt3\n\n## Deploy\nd\n"
 
@@ -106,6 +107,60 @@ class FirstReadsGuard(unittest.TestCase):
         self.read(phil, 40, 1, 41)
         self.assertIsNone(self.run_guard())
 
+    def test_a_whole_read_of_a_sectioned_doc_is_refused(self):
+        ops = os.path.join(self.repo, "docs", "OPS.md")
+        for whole in ({}, {"allow_large": True}, {"offset": 1, "limit": 500}, {"offset": 3}):
+            out = self.run_guard(tool="Read", tool_input={"file_path": ops, **whole})
+            self.assertEqual(out["permissionDecision"], "deny", whole)
+            self.assertIn("offset 7, limit 5.", out["permissionDecisionReason"])
+        for part in ({"offset": 7, "limit": 5}, {"offset": 1, "limit": 11}, {"offset": 12}):
+            self.assertIsNone(self.run_guard(tool="Read", tool_input={"file_path": ops, **part}), part)
+        self.assertIsNone(self.run_guard(tool="Read", tool_input={
+            "file_path": os.path.join(self.repo, "docs", "PHILOSOPHY.md")}))
+
+        self.read(TEAM_MD, 1, lines(TEAM_MD), lines(TEAM_MD))
+        self.read(os.path.join(self.repo, "docs", "PHILOSOPHY.md"), 1, 41, 41)
+        self.read(ops, 7, 5, 15)
+        self.assertIsNone(self.run_guard())
+        self.assertIsNotNone(self.run_guard(tool="Read", tool_input={"file_path": ops}))
+        self.assertIsNone(self.run_guard(tool="Read", tool_input={"file_path": ops}, agent_id="a1"))
+
+        other = os.path.join(self.tmp, "other", "docs")
+        os.makedirs(other)
+        shutil.copy(ops, other)
+        self.assertEqual(sh("git", "init", "-q", cwd=other).returncode, 0)
+        self.assertIsNone(self.run_guard(tool="Read", tool_input={"file_path": os.path.join(other, "OPS.md")}))
+
+    def test_a_briefing_asks_for_the_section_only(self):
+        with open(os.path.join(self.repo, ".claude", "team.json"), "w") as f:
+            json.dump({"firstReads": ["docs/PHILOSOPHY.md", "docs/OPS.md (Team)", "docs/TODO.md"]}, f)
+        printed = sh("python3", TEAM_PY, "first-reads", cwd=self.repo).stdout
+        self.assertEqual(printed, "docs/PHILOSOPHY.md\ndocs/OPS.md lines 7 to 11 only, its section Team\ndocs/TODO.md\n")
+        path = os.path.join(self.tmp, "b.md")
+
+        def rc(ops, rest=""):
+            with open(path, "w") as f:
+                f.write(f"First: read TEAM.md, docs/PHILOSOPHY.md, {ops}, docs/TODO.md in full.{rest}\n")
+            return sh("python3", TEAM_PY, "check-briefing", path, cwd=self.repo).returncode
+
+        for ops in ("docs/OPS.md", "docs/OPS.md (Team, Limits, every RonDB passage)", "OPS.md lines 1 to 15",
+                    "docs/OPS.md Team and Deploy", "docs/OPS.md (Deploy)"):
+            self.assertEqual(rc(ops), 1, ops)
+        for ops in ("docs/OPS.md (Team)", "OPS.md lines 1 to 12", "docs/OPS.md lines 7-12 (Team)", "OPS.md section Team",
+                    "docs/OPS.md lines 7 to 11 only, its section Team"):
+            self.assertEqual(rc(ops), 0, ops)
+        self.assertEqual(rc("docs/OPS.md (Team)", " Of the rest of OPS.md, read Deploy (line 12 on)."), 0)
+        with open(path, "w") as f:
+            f.write("The hourly round is OPS.md:9, and its LOWs go to TODO.\n")
+        self.assertEqual(sh("python3", TEAM_PY, "check-briefing", path, cwd=self.repo).returncode, 0)
+
+    def test_session_start_names_the_lines(self):
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": self.repo, "LEX_CLAUDE_HOOK_BUDGET": "620"}
+        out = subprocess.run(["bash", os.path.join(ROOT, "hook.sh")], cwd=self.repo, env=env, text=True,
+                             input=json.dumps({"source": "startup", "session_id": "s9"}), capture_output=True, timeout=60).stdout
+        self.assertIn("docs/PHILOSOPHY.md; docs/OPS.md lines 7 to 11 only, its section Team", out)
+        self.assertIn(f"- {self.repo}/docs/OPS.md lines 7 to 11 only, its section Team\n", out)
+
     def test_session_start_injection_counts_as_whole(self):
         self.read(TEAM_MD, 1, lines(TEAM_MD), lines(TEAM_MD))
         self.read(os.path.join(self.repo, "docs", "OPS.md"), 1, 15, 15)
@@ -114,6 +169,7 @@ class FirstReadsGuard(unittest.TestCase):
 
     def test_only_change_calls_and_main_sessions_are_held(self):
         self.assertIsNone(self.run_guard(tool="Read"))
+        self.assertIsNone(self.run_guard(tool="Read", tool_input={"file_path": "/nowhere/docs/OPS.md"}))
         self.assertIsNone(self.run_guard(tool="Bash", tool_input={"command": "git status"}))
         self.assertEqual(self.run_guard(tool="Bash", tool_input={"command": "cd x && lc say '#a' hi"})["permissionDecision"], "deny")
         self.assertEqual(self.run_guard(tool="Bash", tool_input={"command": "lc gate file r1 <<'EOF'"})["permissionDecision"], "deny")

@@ -327,7 +327,7 @@ wire_hook_file() {
     ] |
     .hooks.PreToolUse += [
       {"matcher":"Skill","hooks":[{"type":"command","command":$ucmd}]},
-      {"matcher":"Edit|Write|NotebookEdit|Agent|SendMessage|Bash","hooks":[{"type":"command","command":$fcmd,"timeout":10}]},
+      {"matcher":"Read|Edit|Write|NotebookEdit|Agent|SendMessage|Bash","hooks":[{"type":"command","command":$fcmd,"timeout":10}]},
       {"matcher":"Agent","hooks":[{"type":"command","command":$bcmd,"timeout":10}]},
       {"matcher":"SendMessage","hooks":[{"type":"command","command":$ricmd,"timeout":10}]}
     ] |

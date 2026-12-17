@@ -72,8 +72,10 @@ Steps, in order:
      to what a fresh agent needs to continue without re-deriving. Do not restate
      rules/identity. The successor loads those and the master verifies them.
    - **In a team repo (`lc team on`)** the briefing's first line tells the
-     successor to read TEAM.md and the repo's first reads in full, untruncated,
-     before their first action, and to say so in their first message. The
+     successor to read TEAM.md and the repo's first reads, untruncated, as
+     `lc team first-reads` prints them, before their first action, and to say
+     so in their first message. A doc listed there by its lines is read by those
+     lines: `succeed.sh` refuses a briefing that asks for more of it. The
      master fails an opening move that does not start with that read.
    - **The briefing stays under 6,000 characters** (`succeed.sh` refuses a longer
      one; `LEX_CLAUDE_BRIEFING_MAX` overrides). It is the index, not the record:

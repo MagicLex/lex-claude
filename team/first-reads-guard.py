@@ -8,11 +8,14 @@ session's transcript holds Read results that cover every line of it, or the
 SessionStart hook loaded it whole. A first read named "docs/X.md (Section)"
 needs only the lines of its "## Section". Once every read is found, a marker in
 the repo's lc-team/ state skips the scan for the rest of the session.
+A Read that takes the whole of a doc whose first read is one section is refused
+too, at any time: such a doc can fill a session's context on its own.
 Subagents and other repos pass. Fail-open: any error leaves the call unchanged.
 """
 import json
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -33,19 +36,33 @@ def wanted(data):
 
 def required(cwd):
     """(label, path suffix, (first, last) line range or None for the whole file)."""
-    top = team.git("rev-parse", "--show-toplevel", cwd=cwd)
-    out = [("TEAM.md", os.path.realpath(team.TEAM_MD), None)]
+    return [("TEAM.md", os.path.realpath(team.TEAM_MD), None)] + [
+        (entry, "/" + rel, span) for entry, rel, _, span in team.first_reads(cwd)]
+
+
+def common_dir(path):
+    r = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def whole_read(cwd, tool_input):
+    """Why a Read of a whole doc whose first read is one section is refused, else None."""
+    path = os.path.realpath(os.path.join(cwd, tool_input.get("file_path") or ""))
     for entry in team.config(cwd).get("firstReads") or []:
         m = re.match(r"^(\S+)\s+\((.+)\)$", entry.strip())
-        rel, section = (m.group(1), m.group(2)) if m else (entry.strip(), None)
-        span = None
-        if section:
-            lines = open(os.path.join(top, rel)).read().split("\n")
-            start = next(i for i, ln in enumerate(lines, 1) if ln.strip() == f"## {section}")
-            end = next((i - 1 for i, ln in enumerate(lines, 1) if i > start and ln.startswith("## ")), len(lines))
-            span = (start, end)
-        out.append((entry.strip(), "/" + rel, span))
-    return out
+        if not m or not path.endswith("/" + m.group(1)) or common_dir(os.path.dirname(path)) != common_dir(cwd):
+            continue
+        rel, section = m.groups()
+        start, end = team.section_span(path, section)
+        with open(path, encoding="utf-8") as f:
+            total = f.read().count("\n")
+        first, limit = int(tool_input.get("offset") or 1), tool_input.get("limit")
+        if first > start or (limit and first + int(limit) - 1 < total):
+            return None
+        return (f"{rel} is too long to read whole ({os.path.getsize(path) // 1000} KB). Its first read is {section}: "
+                f"offset {start}, limit {end - start + 1}. Find any other passage by its heading, then read its lines.")
+    return None
 
 
 def covered(intervals, first, last):
@@ -99,12 +116,23 @@ def missing(transcript, reqs):
     return out
 
 
+def deny(reason):
+    json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                      "permissionDecisionReason": reason}}, sys.stdout)
+
+
 def main():
     data = json.load(sys.stdin)
-    if data.get("agent_id") or not wanted(data):
+    reading = data.get("tool_name") == "Read"
+    if data.get("agent_id") or not (reading or wanted(data)):
         return
     cwd = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
     if not team.is_on(cwd):
+        return
+    if reading:
+        reason = whole_read(cwd, data.get("tool_input") or {})
+        if reason:
+            deny(reason)
         return
     sid = data.get("session_id") or ""
     mark = os.path.join(team.state_dir(cwd), "first-reads", sid) if sid else ""
@@ -122,8 +150,7 @@ def main():
     reason = ("First reads first (team/TEAM.md, Standard; owner 2026-12-17). This session has not read in full, "
               "with the Read tool: " + "; ".join(gaps) + ". Read each one whole (offset and limit chunks that "
               "cover every line count), then retry this call.")
-    json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                      "permissionDecisionReason": reason}}, sys.stdout)
+    deny(reason)
 
 
 if __name__ == "__main__":

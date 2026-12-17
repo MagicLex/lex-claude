@@ -56,7 +56,9 @@ KICKOFF="Resumed after the handover: take over the briefed work now. Start with 
 # In a team repo (lc team on) the successor reads the protocol and the first reads in full first (team/TEAM.md, Closing).
 TEAM_ON=""
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on() else 1)' "$SELF_DIR/team" 2>/dev/null && TEAM_ON=1
-[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads in full, untruncated, and say so in your first message. Then take over the briefed work, starting with the opening move you gave."
+TEAM_READS=""
+[ -n "$TEAM_ON" ] && TEAM_READS=$(python3 "$SELF_DIR/team/team.py" first-reads 2>/dev/null | paste -sd ';' - | sed 's/;/; /g')
+[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads, untruncated, each in full or only the lines named: $TEAM_READS. Say so in your first message. Then take over the briefed work, starting with the opening move you gave."
 
 # Open the verified successor in a NEW terminal window running `claude --resume`.
 # macOS only: cmux (new workspace, via its CLI), iTerm, Terminal.app. A cmux that
@@ -193,6 +195,9 @@ case "${1:-}" in
       bsize=$(wc -c < "$briefing_file" | tr -d ' ')
       [ "$bsize" -gt "$BMAX" ] && { echo "succeed.sh run: briefing is $bsize characters, over $BMAX: cut it to the index and point at the transcript (lc-succession step 2)" >&2; exit 2; }
       grep -q '^Predecessor transcript: ' "$briefing_file" || { echo "succeed.sh run: briefing lacks the 'Predecessor transcript: <path>' line (lc-succession step 2)" >&2; exit 2; }
+      if [ -n "$TEAM_ON" ]; then
+        python3 "$SELF_DIR/team/team.py" check-briefing "$briefing_file" || exit 2
+      fi
     fi
     [ -x "$MASTER" ] || { echo "succeed.sh run: master.sh not found/executable" >&2; exit 2; }
     case "$briefing_file" in ""|/*) ;; *) briefing_file="$PWD/$briefing_file" ;; esac
@@ -235,7 +240,7 @@ $(cat "$briefing_file")
 
 Do not summarise the briefing back. In 6 lines max, give your concrete opening
 move: the specific first step you will take and how you will do it. The actual
-approach, as if starting now. Do NOT modify any files yet.${TEAM_ON:+ This repo runs in team mode: your first step reads TEAM.md and the repo first reads in full, untruncated.}"
+approach, as if starting now. Do NOT modify any files yet.${TEAM_ON:+ This repo runs in team mode: your first step reads TEAM.md and the repo first reads, untruncated, each in full or only the lines named: $TEAM_READS.}"
         command claude -p --output-format json --resume "$uuid" "$proj_prompt" 2>/dev/null \
           | jq -r '.result // empty' > "$tmp/proj.txt"
         if ! "$MASTER" verify --answer "$tmp/proj.txt" --phase project --briefing "$briefing_file" >"$tmp/v2.json" 2>/dev/null; then

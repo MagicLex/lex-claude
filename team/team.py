@@ -7,6 +7,8 @@
   lc team role [gate|memory|picard|lead|lane]   show or set this session's role
   lc team who <role>             live names of the sessions holding a role
   lc team config <key>           a value from .claude/team.json (gateDir expanded)
+  lc team first-reads            the repo's first reads, a section with its line range
+  lc team check-briefing <file>  fail when a briefing asks for more of a doc than its first-read section
   lc team lane-prompt            the lane kickoff text, task on stdin
   lc team brief                  the subagent brief: TEAM.md's section plus the repo's lines
 
@@ -19,6 +21,7 @@ The repo's specifics live in its tracked .claude/team.json:
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -72,9 +75,60 @@ def brief(cwd=None):
     return body + "".join(f"\n- {line}" for line in lines)
 
 
+def first_reads(cwd=None):
+    """(entry, path in the repo, section, (first, last) line) per first read; the last two None for a whole doc."""
+    top = git("rev-parse", "--show-toplevel", cwd=cwd)
+    out = []
+    for entry in config(cwd).get("firstReads") or []:
+        entry = entry.strip()
+        m = re.match(r"^(\S+)\s+\((.+)\)$", entry)
+        if not m:
+            out.append((entry, entry, None, None))
+            continue
+        rel, section = m.groups()
+        out.append((entry, rel, section, section_span(os.path.join(top, rel), section)))
+    return out
+
+
+def section_span(path, section):
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    start = next(i for i, ln in enumerate(lines, 1) if ln.strip() == f"## {section}")
+    end = next((i - 1 for i, ln in enumerate(lines, 1) if i > start and ln.startswith("## ")), len(lines))
+    return start, end
+
+
+def read_label(rel, section, span):
+    return f"{rel} lines {span[0]} to {span[1]} only, its section {section}" if span else rel
+
+
+def check_briefing(text, cwd=None):
+    """The complaint when the line that lists the first reads asks for more of a doc than its section.
+    A line lists them when it names two others; a later mention on it is a pointer, not a first read."""
+    reads = first_reads(cwd)
+    stems = [os.path.basename(rel).rsplit(".", 1)[0] for _, rel, _, _ in reads]
+    for _, rel, section, span in reads:
+        if not span:
+            continue
+        name = os.path.basename(rel)
+        sec = re.escape(section)
+        asked = re.compile(rf"[ ,(]{{1,3}}(?:(?:its )?section )?{sec}(?: section)?(?![\w]|\s*(?:,[^.)]*\)|and\b|\+))"
+                           r"|[ ,(]{1,3}lines? (\d+) ?(?:to|-) ?(\d+)")
+        for line in text.split("\n"):
+            at = line.find(name)
+            if at < 0 or sum(s in line for s in stems if not name.startswith(s + ".")) < 2:
+                continue
+            m = asked.match(line, at + len(name))
+            if m and (m.group(1) is None or int(m.group(2)) <= span[1] + 1):
+                continue
+            return (f"the briefing lists {name} as a first read beyond its section {section}: write "
+                    f"\"{read_label(rel, section, span)}\", and point at any other passage on a line of its own, by its lines")
+    return None
+
+
 def lane_prompt(task, cwd=None):
     cfg = config(cwd)
-    reads = cfg.get("firstReads") or ["the repo's CLAUDE.md"]
+    reads = [read_label(*r[1:]) for r in first_reads(cwd)] or ["the repo's CLAUDE.md"]
     return (open(LANE_MD).read()
             .replace("{team_md}", TEAM_MD)
             .replace("{first_reads}", ", ".join(reads))
@@ -172,6 +226,17 @@ def main(argv):
             die("config <key>")
         value = gate_dir() if args[0] == "gateDir" else config().get(args[0], "")
         print(value if isinstance(value, str) else json.dumps(value))
+        return 0
+    if cmd == "first-reads":
+        print("\n".join(read_label(*r[1:]) for r in first_reads()))
+        return 0
+    if cmd == "check-briefing":
+        if len(args) != 1:
+            die("check-briefing <file>")
+        with open(args[0], encoding="utf-8") as f:
+            complaint = check_briefing(f.read())
+        if complaint:
+            die(complaint)
         return 0
     if cmd == "lane-prompt":
         task = sys.stdin.read().strip() or "open TODO work"
