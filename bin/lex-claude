@@ -275,6 +275,7 @@ wire_hook_file() {
   local ncmd="bash $INSTALL_DIR/cmux-name.sh"
   local rcmd="python3 $INSTALL_DIR/retirement.py hook claude"
   local bcmd="python3 $INSTALL_DIR/team/subagent-brief.py"
+  local fcmd="python3 $INSTALL_DIR/team/first-reads-guard.py"
   local ricmd="bash $INSTALL_DIR/room-inbox.sh"
   local acmd="python3 $INSTALL_DIR/accounts.py on-limit"
   if ! command -v jq >/dev/null 2>&1; then
@@ -299,7 +300,7 @@ wire_hook_file() {
     || stat -f %Lp "$SETTINGS" 2>/dev/null || stat -c %a "$SETTINGS" 2>/dev/null || echo 644)
 
   local out; out=$(mktemp 2>/dev/null) || out="/tmp/lc-settings-out.$$"
-  if jq --arg cmd "$cmd" --arg wcmd "$wcmd" --arg ucmd "$ucmd" --arg dcmd "$dcmd" --arg scmd "$scmd" --arg tcmd "$tcmd" --arg sucmd "$sucmd" --arg ncmd "$ncmd" --arg rcmd "$rcmd" --arg bcmd "$bcmd" --arg ricmd "$ricmd" --arg acmd "$acmd" '
+  if jq --arg cmd "$cmd" --arg wcmd "$wcmd" --arg ucmd "$ucmd" --arg dcmd "$dcmd" --arg scmd "$scmd" --arg tcmd "$tcmd" --arg sucmd "$sucmd" --arg ncmd "$ncmd" --arg rcmd "$rcmd" --arg bcmd "$bcmd" --arg fcmd "$fcmd" --arg ricmd "$ricmd" --arg acmd "$acmd" '
     .promptSuggestionEnabled = false |
     .hooks //= {} |
     .hooks.SessionStart //= [] |
@@ -322,10 +323,11 @@ wire_hook_file() {
     .hooks.PreToolUse //= [] |
     .hooks.PreToolUse = [
       .hooks.PreToolUse[]
-      | select(all(.hooks[]?; (.command // "") | (test("lex-claude/usage") or test("lex-claude/handoff") or test("lex-claude/succeed") or test("lex-claude/team/subagent-brief") or test("lex-claude/room-inbox")) | not))
+      | select(all(.hooks[]?; (.command // "") | (test("lex-claude/usage") or test("lex-claude/handoff") or test("lex-claude/succeed") or test("lex-claude/team/subagent-brief") or test("lex-claude/team/first-reads-guard") or test("lex-claude/room-inbox")) | not))
     ] |
     .hooks.PreToolUse += [
       {"matcher":"Skill","hooks":[{"type":"command","command":$ucmd}]},
+      {"matcher":"Edit|Write|NotebookEdit|Agent|SendMessage|Bash","hooks":[{"type":"command","command":$fcmd,"timeout":10}]},
       {"matcher":"Agent","hooks":[{"type":"command","command":$bcmd,"timeout":10}]},
       {"matcher":"SendMessage","hooks":[{"type":"command","command":$ricmd,"timeout":10}]}
     ] |

@@ -613,6 +613,11 @@ In team mode:
   while `lc team alert on` holds;
 - every Agent prompt starts with the TEAM.md subagent brief plus the repo's
   `subagentBrief` lines (`team/subagent-brief.py`);
+- a session's first change (Edit, Write, NotebookEdit, Agent, SendMessage,
+  `lc gate file`, `lc say`) is refused until its transcript shows TEAM.md and the
+  repo's `firstReads` read in full with the Read tool, or loaded whole by the
+  SessionStart hook (`team/first-reads-guard.py`); a "docs/X.md (Section)" entry
+  needs only that section;
 - `lc lane` starts lanes from `team/LANE.md`.
 
 The tools: `lc claim take|release|check|status|whoami` (one holder per

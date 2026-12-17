@@ -114,9 +114,9 @@ if [ -f "$LEX_CLAUDE_LANG_FILE" ]; then
 fi
 
 if [ -n "$skipped" ]; then
-  printf '\n===== docs not loaded (budget) =====\n'
+  printf '\n===== docs to read now (too large for this hook) =====\n'
   for f in $skipped; do printf -- '- %s/%s\n' "${CLAUDE_PROJECT_DIR:-$PWD}" "$f"; done
-  printf 'Read each one in full before work that touches its area. A file the project CLAUDE.md names as first read is read now.\n'
+  printf 'Read these now, each in full with the Read tool, before your first change. In a team repo the first-reads guard refuses a change until TEAM.md and the first reads are read.\n'
 fi
 
 # The ack is an état readout the user can falsify at a glance, not ceremony.
