@@ -89,8 +89,9 @@ def missing(transcript, reqs):
         for path, entry in reads.items():
             if not (path == suffix or path.endswith(suffix)):
                 continue
-            first, last = span or (1, entry["total"])
-            if last and covered(entry["spans"], first, last):
+            # totalLines counts the empty string after the last newline.
+            first, last = span or (1, max(entry["total"] - 1, 1))
+            if covered(entry["spans"], first, last):
                 ok = True
                 break
         if not ok:

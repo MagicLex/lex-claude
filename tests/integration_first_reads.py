@@ -95,6 +95,17 @@ class FirstReadsGuard(unittest.TestCase):
         self.assertIsNone(self.run_guard())
         self.assertTrue(os.path.exists(os.path.join(self.marks, "s1")))
 
+    def test_chunks_to_the_last_numbered_line_are_whole(self):
+        # Read's totalLines counts the empty string after the last newline: 41 for 40 lines.
+        self.read(TEAM_MD, 1, lines(TEAM_MD), lines(TEAM_MD))
+        self.read(os.path.join(self.repo, "docs", "OPS.md"), 1, 15, 15)
+        phil = os.path.join(self.repo, "docs", "PHILOSOPHY.md")
+        self.read(phil, 1, 20, 41)
+        self.read(phil, 21, 19, 41)
+        self.assertIn("docs/PHILOSOPHY.md", self.run_guard()["permissionDecisionReason"])
+        self.read(phil, 40, 1, 41)
+        self.assertIsNone(self.run_guard())
+
     def test_session_start_injection_counts_as_whole(self):
         self.read(TEAM_MD, 1, lines(TEAM_MD), lines(TEAM_MD))
         self.read(os.path.join(self.repo, "docs", "OPS.md"), 1, 15, 15)
