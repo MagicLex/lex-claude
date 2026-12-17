@@ -8,6 +8,7 @@
   lc team who <role>             live names of the sessions holding a role
   lc team config <key>           a value from .claude/team.json (gateDir expanded)
   lc team first-reads            the repo's first reads, a section with its line range
+  lc team index <doc> [part]     a doc's headings, terms, rows and list lines with their line numbers
   lc team check-briefing <file>  fail when a briefing asks for more of a doc than its first-read section
   lc team lane-prompt            the lane kickoff text, task on stdin
   lc team brief                  the subagent brief: TEAM.md's section plus the repo's lines
@@ -15,7 +16,7 @@
 State lives in the repo's git common dir (lc-team/), so every worktree of a clone
 shares it and nothing is tracked: on (the switch), alert, roles/<session id>.
 The repo's specifics live in its tracked .claude/team.json:
-  {"gateDir": "~/.x/gate", "firstReads": ["docs/PHILOSOPHY.md"],
+  {"gateDir": "~/.x/gate", "firstReads": ["docs/PHILOSOPHY.md", "docs/OPS.md (Team)", "docs/TODO.md (index)"],
    "resources": {"<name>": "<what it covers>"}, "subagentBrief": ["<line>"]}
 """
 
@@ -76,7 +77,8 @@ def brief(cwd=None):
 
 
 def first_reads(cwd=None):
-    """(entry, path in the repo, section, (first, last) line) per first read; the last two None for a whole doc."""
+    """(entry, path in the repo, section, (first, last) line) per first read; the last two None for a
+    whole doc, and "index" with no lines for one read by its index."""
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
     out = []
     for entry in config(cwd).get("firstReads") or []:
@@ -86,7 +88,8 @@ def first_reads(cwd=None):
             out.append((entry, entry, None, None))
             continue
         rel, section = m.groups()
-        out.append((entry, rel, section, section_span(os.path.join(top, rel), section)))
+        span = None if section == "index" else section_span(os.path.join(top, rel), section)
+        out.append((entry, rel, section, span))
     return out
 
 
@@ -99,7 +102,43 @@ def section_span(path, section):
 
 
 def read_label(rel, section, span):
+    if section == "index":
+        return f"{rel} by its index, lc team index {rel}, then in full each part the work touches"
     return f"{rel} lines {span[0]} to {span[1]} only, its section {section}" if span else rel
+
+
+INDEX_CHARS = 28000  # Claude Code cuts a Bash result at 30,000 characters
+INDEX_WIDTH = 90
+
+
+def index(rel, part=1, cwd=None):
+    """Every heading, bold term, table row and top-level list line of a doc, each
+    with its line number, in parts of at most INDEX_CHARS."""
+    top = os.path.realpath(git("rev-parse", "--show-toplevel", cwd=cwd))
+    # The guard matches the tag on the path team.json uses.
+    rel = os.path.relpath(os.path.realpath(os.path.join(top, rel)), top)
+    if rel.startswith(".."):
+        die(f"{rel} is outside this repo")
+    lines = open(os.path.join(top, rel), encoding="utf-8").read().split("\n")
+    parts = [""]
+    for n, ln in enumerate(lines, 1):
+        if ln.startswith("| "):
+            if n < len(lines) and lines[n].startswith("|--"):
+                continue  # the table's header row
+            ln = ln[2:]
+        elif not (ln.startswith(("## ", "### ", "- ")) or re.fullmatch(r"\*\*[^*]+\*\*\s*", ln)):
+            continue
+        text = re.sub(r"\[([^\]]+)\]\(http[^)]+\)", r"\1", ln).strip()[:INDEX_WIDTH]
+        entry = f"{n}: {text}\n"
+        if len(parts[-1]) + len(entry) > INDEX_CHARS:
+            parts.append("")
+        parts[-1] += entry
+    if not 1 <= part <= len(parts):
+        die(f"{rel} has {len(parts)} index part(s)")
+    tag = f"{rel} {part}/{len(parts)}"
+    more = f"Next: lc team index {rel} {part + 1}\n" if part < len(parts) else ""
+    note = f"Entries are cut at {INDEX_WIDTH} characters: read the line itself before you rule it out.\n"
+    return f"===== index {tag} =====\n{note}{parts[part - 1]}===== end {tag} =====\n{more}"
 
 
 def check_briefing(text, cwd=None):
@@ -237,6 +276,14 @@ def main(argv):
             complaint = check_briefing(f.read())
         if complaint:
             die(complaint)
+        return 0
+    if cmd == "index":
+        if len(args) not in (1, 2) or not all(a.isdigit() for a in args[1:]):
+            die("index <doc> [part], the doc as a path from the repo's top")
+        try:
+            sys.stdout.write(index(args[0], *map(int, args[1:])))
+        except OSError as e:
+            die(str(e))
         return 0
     if cmd == "lane-prompt":
         task = sys.stdin.read().strip() or "open TODO work"

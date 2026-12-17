@@ -6,7 +6,9 @@ A change is an Edit, Write, NotebookEdit, Agent or SendMessage call, or a Bash
 call that runs `lc gate file` or `lc say`. A file counts as read when the
 session's transcript holds Read results that cover every line of it, or the
 SessionStart hook loaded it whole. A first read named "docs/X.md (Section)"
-needs only the lines of its "## Section". Once every read is found, a marker in
+needs only the lines of its "## Section", and one named "docs/X.md (index)" needs
+every part of `lc team index docs/X.md`: which of its parts the work touches is
+the session's call, and the gate checks it. Once every read is found, a marker in
 the repo's lc-team/ state skips the scan for the rest of the session.
 A Read that takes the whole of a doc whose first read is one section is refused
 too, at any time: such a doc can fill a session's context on its own.
@@ -24,6 +26,9 @@ import team  # noqa: E402
 CHANGE_TOOLS = {"Edit", "Write", "NotebookEdit", "Agent", "SendMessage"}
 BASH_CHANGE = re.compile(r"(^|[;&|(\s])(lc|lex-claude)\s+(gate\s+file|say)\b")
 
+# A part counts only with its end line: a cut output has none.
+INDEX_PART = re.compile(r"^===== index (\S+) (\d+)/(\d+) =====\n(?:(?!=====).*\n)*===== end \1 \2/\3 =====", re.M)
+
 
 def wanted(data):
     tool = data.get("tool_name") or ""
@@ -35,9 +40,10 @@ def wanted(data):
 
 
 def required(cwd):
-    """(label, path suffix, (first, last) line range or None for the whole file)."""
+    """(label, path suffix, (first, last) line range, None for the whole file, or "index")."""
     return [("TEAM.md", os.path.realpath(team.TEAM_MD), None)] + [
-        (entry, "/" + rel, span) for entry, rel, _, span in team.first_reads(cwd)]
+        (entry, "/" + rel, "index" if section == "index" else span)
+        for entry, rel, section, span in team.first_reads(cwd)]
 
 
 def common_dir(path):
@@ -51,7 +57,7 @@ def whole_read(cwd, tool_input):
     path = os.path.realpath(os.path.join(cwd, tool_input.get("file_path") or ""))
     for entry in team.config(cwd).get("firstReads") or []:
         m = re.match(r"^(\S+)\s+\((.+)\)$", entry.strip())
-        if not m or not path.endswith("/" + m.group(1)) or common_dir(os.path.dirname(path)) != common_dir(cwd):
+        if not m or m.group(2) == "index" or not path.endswith("/" + m.group(1)) or common_dir(os.path.dirname(path)) != common_dir(cwd):
             continue
         rel, section = m.groups()
         start, end = team.section_span(path, section)
@@ -77,7 +83,7 @@ def covered(intervals, first, last):
 
 
 def missing(transcript, reqs):
-    reads, injected = {}, ""
+    reads, injected, printed = {}, "", {}
     with open(transcript) as f:
         for line in f:
             if '"toolUseResult"' not in line and '"hook_success"' not in line:
@@ -90,6 +96,9 @@ def missing(transcript, reqs):
             if att.get("hookEvent") == "SessionStart":
                 injected += str(att.get("content") or "")
             res = rec.get("toolUseResult")
+            if isinstance(res, dict) and "===== index " in str(res.get("stdout") or ""):
+                for rel, part, total in INDEX_PART.findall(res["stdout"]):
+                    printed.setdefault(rel, {}).setdefault(int(total), set()).add(int(part))
             if isinstance(res, dict) and res.get("type") == "text" and isinstance(res.get("file"), dict):
                 fl = res["file"]
                 path = os.path.realpath(fl.get("filePath") or "")
@@ -100,8 +109,12 @@ def missing(transcript, reqs):
     out = []
     for label, suffix, span in reqs:
         rel = suffix.lstrip("/")
-        if span is None and f"===== {rel} =====\n" in injected:
+        if span in (None, "index") and f"===== {rel} =====\n" in injected:
             continue
+        if span == "index":
+            if any(len(parts) == total for total, parts in printed.get(rel, {}).items()):
+                continue
+            span = None  # a read of the whole file holds its index too
         ok = False
         for path, entry in reads.items():
             if not (path == suffix or path.endswith(suffix)):
@@ -147,9 +160,16 @@ def main():
             os.makedirs(os.path.dirname(mark), exist_ok=True)
             open(mark, "w").close()
         return
-    reason = ("First reads first (team/TEAM.md, Standard; owner 2026-12-17). This session has not read in full, "
-              "with the Read tool: " + "; ".join(gaps) + ". Read each one whole (offset and limit chunks that "
-              "cover every line count), then retry this call.")
+    whole = [g for g in gaps if not g.endswith(" (index)")]
+    by_index = [g[:-len(" (index)")] for g in gaps if g.endswith(" (index)")]
+    reason = "First reads first (team/TEAM.md, Standard; owner 2026-12-17)."
+    if whole:
+        reason += (" This session has not read in full, with the Read tool: " + "; ".join(whole) + ". Read each one "
+                   "whole (offset and limit chunks that cover every line count).")
+    if by_index:
+        reason += (" It has not read the index of: " + "; ".join(by_index) + ". Run `lc team index <doc>` for each, one "
+                   "part per call, then read in full each section, term, row or line the work touches.")
+    reason += " Then retry this call."
     deny(reason)
 
 

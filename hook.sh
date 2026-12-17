@@ -121,7 +121,7 @@ if [ -n "$skipped" ]; then
     label=$(printf '%s\n' "$team_reads" | awk -v f="$f" '$1 == f { print; exit }')
     printf -- '- %s/%s\n' "${CLAUDE_PROJECT_DIR:-$PWD}" "${label:-$f}"
   done
-  printf 'Read these now with the Read tool, each in full or only the lines named, before your first change; skip every one whose text this conversation already holds. In a team repo the first-reads guard refuses a change until TEAM.md and the first reads are read.\n'
+  printf 'Read these now with the Read tool, each in full or only the part named, before your first change; skip every one whose text this conversation already holds. In a team repo the first-reads guard refuses a change until TEAM.md and the first reads are read.\n'
 fi
 
 # The ack is an état readout the user can falsify at a glance, not ceremony.

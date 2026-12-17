@@ -107,6 +107,70 @@ class FirstReadsGuard(unittest.TestCase):
         self.read(phil, 40, 1, 41)
         self.assertIsNone(self.run_guard())
 
+    def index_repo(self):
+        with open(os.path.join(self.repo, ".claude", "team.json"), "w") as f:
+            json.dump({"firstReads": ["docs/PHILOSOPHY.md", "docs/TODO.md (index)"]}, f)
+        with open(os.path.join(self.repo, "docs", "TODO.md"), "w") as f:
+            f.write("# TODO\n\n## Open\n\n" + "".join(f"- item {i} {'x' * 300}\n  detail\n" for i in range(400))
+                    + "\n| Rule | State |\n|---|---|\n| one rule | PASS |\n\n**A term**\nits text\n")
+        self.read(TEAM_MD, 1, lines(TEAM_MD), lines(TEAM_MD))
+        self.read(os.path.join(self.repo, "docs", "PHILOSOPHY.md"), 1, 41, 41)
+
+    def bash(self, stdout):
+        with open(self.transcript, "a") as f:
+            f.write(json.dumps({"type": "user", "toolUseResult": {"stdout": stdout, "stderr": ""}}) + "\n")
+
+    def test_index_entry_needs_the_whole_index(self):
+        self.index_repo()
+        reason = self.run_guard()["permissionDecisionReason"]
+        self.assertIn("index of: docs/TODO.md.", reason)
+        self.assertNotIn("in full, with the Read tool", reason)
+
+        first = sh("python3", TEAM_PY, "index", "docs/TODO.md", cwd=self.repo)
+        second = sh("python3", TEAM_PY, "index", "docs/TODO.md", "2", cwd=self.repo)
+        for out in (first, second):
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertLess(len(out.stdout), 30000)
+        self.assertIn("\n3: ## Open\n", first.stdout)
+        self.assertIn("Next: lc team index docs/TODO.md 2", first.stdout)
+        self.assertIn(": one rule", second.stdout)
+        self.assertIn(": **A term**", second.stdout)
+        self.assertNotIn("Rule | State", second.stdout)
+        self.assertEqual((first.stdout + second.stdout).count(": - item "), 400)
+        self.assertNotEqual(sh("python3", TEAM_PY, "index", "docs/TODO.md", "3", cwd=self.repo).returncode, 0)
+
+        self.bash(first.stdout)
+        self.bash(second.stdout[:5000])
+        self.assertIsNotNone(self.run_guard())
+        self.bash(second.stdout)
+        self.assertIsNone(self.run_guard())
+
+    def test_index_counts_however_the_path_is_written(self):
+        self.index_repo()
+        todo = os.path.join(self.repo, "docs", "TODO.md")
+        for part, form in (("1", "./docs/TODO.md"), ("2", todo)):
+            out = sh("python3", TEAM_PY, "index", form, part, cwd=self.repo)
+            self.assertIn(f"===== index docs/TODO.md {part}/2 =====\nEntries are cut at 90 characters", out.stdout)
+            self.assertIsNotNone(self.run_guard())
+            self.bash(out.stdout)
+        self.assertIsNone(self.run_guard())
+        self.assertNotEqual(sh("python3", TEAM_PY, "index", "../t.jsonl", cwd=self.repo).returncode, 0)
+
+    def test_a_whole_read_serves_an_index_entry(self):
+        self.index_repo()
+        todo = os.path.join(self.repo, "docs", "TODO.md")
+        self.read(todo, 1, 10, lines(todo))
+        self.assertIsNotNone(self.run_guard())
+        self.read(todo, 1, lines(todo), lines(todo))
+        self.assertIsNone(self.run_guard())
+
+    def test_an_index_entry_is_named_and_its_whole_read_is_not_refused(self):
+        self.index_repo()
+        out = sh("python3", TEAM_PY, "first-reads", cwd=self.repo).stdout
+        self.assertIn("docs/TODO.md by its index, lc team index docs/TODO.md, then in full each part the work touches\n", out)
+        todo = os.path.join(self.repo, "docs", "TODO.md")
+        self.assertIsNone(self.run_guard(tool="Read", tool_input={"file_path": todo}))
+
     def test_a_whole_read_of_a_sectioned_doc_is_refused(self):
         ops = os.path.join(self.repo, "docs", "OPS.md")
         for whole in ({}, {"allow_large": True}, {"offset": 1, "limit": 500}, {"offset": 3}):

@@ -74,8 +74,8 @@ Steps, in order:
    - **In a team repo (`lc team on`)** the briefing's first line tells the
      successor to read TEAM.md and the repo's first reads, untruncated, as
      `lc team first-reads` prints them, before their first action, and to say
-     so in their first message. A doc listed there by its lines is read by those
-     lines: `succeed.sh` refuses a briefing that asks for more of it. The
+     so in their first message. A doc listed there by its lines or its index is
+     read that way: `succeed.sh` refuses a briefing that asks for more of it. The
      master fails an opening move that does not start with that read. The
      successor names it in the opening move and makes it once, after the resume.
    - **The briefing stays under 6,000 characters** (`succeed.sh` refuses a longer

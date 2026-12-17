@@ -619,7 +619,8 @@ In team mode:
   `lc gate file`, `lc say`) is refused until its transcript shows TEAM.md and the
   repo's `firstReads` read in full with the Read tool, or loaded whole by the
   SessionStart hook (`team/first-reads-guard.py`); a "docs/X.md (Section)" entry
-  needs only that section, and reads from before a compaction still count. A Read
+  needs only that section, a "docs/X.md (index)" entry needs the output of
+  `lc team index docs/X.md`, and reads from before a compaction still count. A Read
   of the whole of such a doc is refused at any time, and `succeed.sh` refuses a
   briefing that asks for it (`lc team first-reads` prints each read with its lines);
 - `lc lane` starts lanes from `team/LANE.md`.

@@ -82,7 +82,8 @@ subject_answer="$(cat "$answer_file")"
 team_clause=""
 [ -n "$team_on" ] && team_clause="
 In this TEAM MODE repo the move must also start by reading the team protocol
-(TEAM.md) and the repo's first reads in full; a move without that read FAILS.
+(TEAM.md) in full and the repo's first reads; a move without that read FAILS.
+Some first reads are read by their named lines, or by index and then by the parts the work touches.
 The subject answers before it starts, so saying it will read them counts the same
 as having read them, and it may have read TEAM.md already. Naming them as a group
 (the first reads, the six repo docs) is enough: do not fail a move for a file it
