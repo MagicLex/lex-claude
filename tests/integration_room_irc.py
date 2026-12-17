@@ -1277,6 +1277,58 @@ w.hook_timer(500, 1, 1, "check", "")
         self.assertIn(f"\t{name}\tbefore the move\n", self.log())
         self.assertIn(f"\t{new}\tafter the move\n", self.log())
 
+    def end(self, process, sid):
+        """Ends a session this test made: the tests that count live lanes must not see it."""
+        process.kill()
+        process.wait()
+        self.assertTrue(wait_for(lambda: sid not in self.nicks(), 15))
+
+    def test_5b_a_lane_gets_its_plain_name_back(self):
+        nick = lambda sid: self.nicks().get(sid, {}).get("nick")
+        # The old session's file is gone and its process lives: the grace holds its nick.
+        name = f"t{TAG}-taken"
+        old = self.session(name, "acct1")
+        first = self.procs[-1]
+        self.assertTrue(wait_for(lambda: nick(old) == name))
+        os.remove(os.path.join(self.tmp, "acct1", "sessions", f"{first.pid}.json"))
+        new = self.session(name, "acct2")
+        self.addCleanup(self.end, self.procs[-1], new)
+        self.assertTrue(wait_for(lambda: (nick(new) or "").startswith(name + "-")))
+        first.kill()
+        first.wait()
+        self.assertTrue(wait_for(lambda: nick(new) == name, 15), self.nicks().get(new))
+        self.assertNotIn(old, self.nicks())
+
+    def test_5c_a_process_that_runs_a_new_session_frees_the_old_nick(self):
+        # /new and lc move: the same process, another session id, the same name.
+        nick = lambda sid: self.nicks().get(sid, {}).get("nick")
+        name = f"t{TAG}-reborn"
+        old, new = self.session(name, "acct1"), str(uuid.uuid4())
+        self.addCleanup(self.end, self.procs[-1], new)
+        self.assertTrue(wait_for(lambda: nick(old) == name))
+        path = os.path.join(self.tmp, "acct1", "sessions", f"{self.procs[-1].pid}.json")
+        with open(path) as f:
+            data = json.load(f)
+        with open(path, "w") as f:
+            json.dump({**data, "sessionId": new.upper()}, f)
+        self.assertTrue(wait_for(lambda: nick(new) == name, 25), self.nicks().get(new))
+        self.assertNotIn(old, self.nicks())
+
+    def test_5d_a_line_to_a_former_name_reaches_the_lane(self):
+        before, after = f"t{TAG}-title-of-a-copy", f"t{TAG}-restored"
+        sid = self.session(before, "acct1")
+        self.addCleanup(self.end, self.procs[-1], sid)
+        path = os.path.join(self.tmp, "acct1", "sessions", f"{self.procs[-1].pid}.json")
+        self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("nick") == before))
+        with open(path) as f:
+            data = json.load(f)
+        with open(path, "w") as f:
+            json.dump({**data, "name": after}, f)
+        self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("nick") == after))
+        marker = "registry released " + uuid.uuid4().hex[:6]
+        self.say_as(self.names[1], f"@{before} {marker}")
+        self.assertIn(f"@{after} {marker}", self.log())
+
     def test_6_a_lane_started_later_reads_back(self):
         self.say_as(self.names[1], "Using: hopsabl2 the test user, filming")
         self.say_as(self.names[1], "small talk nobody needs")

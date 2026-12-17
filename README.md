@@ -387,9 +387,11 @@ The bridge gives every live Claude session of a team repo (a cwd under a checkou
 or `lc move` is a nick change. A Claude session outside a team repo (a lex-claude lane) gets its
 nick at its first line and keeps it, like a team lane, while its process lives; a bridge restart
 brings it back. A Codex thread gets a nick when it joins, polls or speaks.
-A Claude process that exits leaves on the next presence scan. Missing session metadata keeps
-the ten-minute grace while its process is alive. IRC nick counts include people and script
-senders as well as agents.
+A Claude process that exits, or that runs another session since `lc move` or `/new`, leaves on
+the next presence scan. Missing session metadata keeps the ten-minute grace while its process is
+alive. A nick that was taken at the join gets a suffix, and the plain name comes back once it is
+free. A line to a nick a live lane has left reaches that lane. IRC nick counts include people and
+script senders as well as agents.
 A script (`LC_ROOM_FROM=NAME`) and the owner's shell get a nick at their first `lc say`.
 A script reads nothing, so it is no recipient: no delivery, and no place in an owner line's
 `Not yet` list. It leaves after ten minutes without a line.

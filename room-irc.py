@@ -515,6 +515,7 @@ class Client:
     def __init__(self, bridge, key, name):
         self.bridge, self.key, self.name = bridge, key, name
         self.nick, self.chans, self.writer, self.used = "", set(), None, time.monotonic()
+        self.former = set()  # nicks it has left: a line to one still reaches it
         self.cwd, self.status, self.role = "", "", ""
         self.repo = ""  # the team repo whose channels this session reads (repo_name)
         self.away = False  # an idle Codex member out of its IRC channels; routing still uses chans
@@ -594,9 +595,11 @@ class Client:
         async with self.rename_lock:
             if want != self.nick:
                 self.rename_waiter = asyncio.get_running_loop().create_future()
+                old = self.nick
                 try:
                     self.send(f"NICK {want}")
                     await asyncio.wait_for(self.rename_waiter, 2)
+                    self.former.add(old.lower())
                 finally:
                     self.rename_waiter = None
 
@@ -825,7 +828,8 @@ class Bridge:
             suffix = [c.nick for c in live if c.nick.lower().partition("-")[2] == value]
             partial = [c.nick for c in live if len(value) >= 2 and
                        (c.nick.lower().startswith(value) or c.nick.lower().partition("-")[2].startswith(value))]
-            found = sorted(set(exact or suffix or partial))
+            former = [c.nick for c in live if value in c.former]
+            found = sorted(set(exact or former or suffix or partial))
             if len(found) > 1:
                 raise ValueError(f"ambiguous @{match[1]}: " + ", ".join("@" + n for n in found))
             return "@" + found[0] if found else match[0]
@@ -1241,6 +1245,16 @@ class Bridge:
             except (OSError, ValueError, asyncio.TimeoutError) as e:
                 print(f"session {sid}: {e}", file=sys.stderr, flush=True)
         now = time.monotonic()
+        # A nick taken at the join got a suffix: the plain name comes back once nobody holds it.
+        held = {c.nick.lower() for c in self.clients.values()}
+        for sid in live:
+            c = self.clients.get(sid)
+            if c and c.nick != sanitize(c.name) and sanitize(c.name).lower() not in held:
+                try:
+                    await c.rename(sanitize(c.name))
+                except (OSError, ValueError, asyncio.TimeoutError):
+                    pass  # the next scan tries again
+        pids = {d["pid"] for d in live.values()}
         for key, c in list(self.clients.items()):
             if self.in_lex(c) and "#lex" not in c.chans:
                 self.join(c, "#lex")
@@ -1249,7 +1263,8 @@ class Bridge:
             membership = codex_membership(key)
             joined_codex = membership and os.path.isfile(membership)
             if c.cwd and key not in live:
-                if (c.pid and not alive(c.pid)) or now - self.gone.setdefault(key, now) > GONE_S:
+                # A process that now runs another session (lc move, /new) has ended this one.
+                if c.pid and (c.pid in pids or not alive(c.pid)) or now - self.gone.setdefault(key, now) > GONE_S:
                     self.quit(c)
             elif not c.cwd and not joined_codex and now - c.used > GONE_S:
                 self.quit(c)
