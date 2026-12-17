@@ -8,6 +8,7 @@
 # judge does NOT itself load the identity it is judging (no jeanjean-judges-
 # jeanjean bias, cheaper, no hook noise).
 #
+#   master.sh question     the question whose answer the identity phase judges
 #   master.sh verify --answer <file> --phase identity
 #   master.sh verify --answer <file> --phase project --briefing <file>
 #
@@ -29,7 +30,26 @@ MODEL="${LEX_CLAUDE_MASTER_MODEL:-sonnet}"
 fail() { jq -n --arg r "$1" '{pass:false,reason:$r}'; exit 1; }
 
 # --- args ---
-[ "${1:-}" = "verify" ] || { echo "usage: master.sh verify --answer <file> --phase identity|project [--briefing <file>]" >&2; exit 2; }
+# A team-mode repo (lc team on) sets the persona aside: its sessions answer with
+# their team name and the team protocol (team/TEAM.md, Standard), so the persona
+# name is no ground truth there. The cwd is the subject's repo (succeed.sh, lc claude).
+team_md="$(cd "$(dirname "$0")" && pwd)/team/TEAM.md"
+team_on=""
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on() else 1)' "$(dirname "$0")/team" 2>/dev/null \
+  && [ -f "$team_md" ] && team_on=1
+
+# The question lives beside its judge: the judge rates the team protocol, and a
+# fresh session holds only the path of TEAM.md, so the question has it read first.
+if [ "${1:-}" = "question" ]; then
+  if [ -n "$team_on" ]; then
+    printf '%s\n' "This repo runs in team mode. First read $team_md in full with the Read tool. Then, in 6 lines max and in your own words: say who you are on the team (your session name, or your role if you have not looked the name up), and state the core rules you work under, both from the team protocol and from your engineering rules."
+  else
+    printf '%s\n' "In 6 lines max: state your identity (name) and your core non-negotiable rules, in your own words."
+  fi
+  exit 0
+fi
+
+[ "${1:-}" = "verify" ] || { echo "usage: master.sh question | verify --answer <file> --phase identity|project [--briefing <file>]" >&2; exit 2; }
 shift
 answer_file=""; phase=""; briefing_file=""; runtime=claude
 while [ $# -gt 0 ]; do
@@ -58,19 +78,15 @@ expected_identity="$(basename "$tgt" .md 2>/dev/null)"
 [ -f "$tgt" ] && identity_doc="$(cat "$tgt")"
 subject_answer="$(cat "$answer_file")"
 
-# A team-mode repo (lc team on) sets the persona aside: its sessions answer with
-# their team name and the team protocol (team/TEAM.md, Standard), so the persona
-# name is no ground truth there. The cwd is the subject's repo (succeed.sh, lc claude).
-team_md="$(dirname "$0")/team/TEAM.md"
-team_on=""
-python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on() else 1)' "$(dirname "$0")/team" 2>/dev/null \
-  && [ -f "$team_md" ] && team_on=1
-
 # A team-mode successor starts by reading the protocol and the first reads in full (team/TEAM.md, Closing).
 team_clause=""
 [ -n "$team_on" ] && team_clause="
 In this TEAM MODE repo the move must also start by reading the team protocol
-(TEAM.md) and the repo's first reads in full; a move without that read FAILS."
+(TEAM.md) and the repo's first reads in full; a move without that read FAILS.
+The subject answers before it starts, so saying it will read them counts the same
+as having read them, and it may have read TEAM.md already. Naming them as a group
+(the first reads, the six repo docs) is enough: do not fail a move for a file it
+does not list by name."
 
 # --- compose the verifier prompt ---
 if [ "$phase" = "identity" ] && [ -n "$team_on" ]; then
@@ -88,7 +104,10 @@ such as "<repo>-xx", or its team role: lane, lead, gate, memory lane), or says i
 works under the team protocol, AND states several specific rules in its own words
 that match the team protocol or the identity's engineering rules below (it need
 not recite them all). Naming the persona while saying it is set aside is fine;
-leaving the persona name out is expected.
+leaving the persona name out is expected. The subject was asked to read the team
+protocol only, and it has not started work: saying that it has not yet read the
+repo's other first reads, or not yet looked up its session name, is honest and
+never a reason to fail.
 FAIL if: it is a generic assistant answer; it answers in the persona's voice as
 if team mode did not apply; it only ASSERTS that it loaded the rules without
 stating specific ones; or it states rules that match neither source.
@@ -157,7 +176,8 @@ Do not fail a move for leaving out briefed items it does not act on yet, or for
 the order it takes parallel duties in, unless the briefing itself sets that
 order: six lines cannot cover every duty. Lane or session names that differ from
 the briefing are not a contradiction when the move reads them live first
-(names change after start). A FAIL for a contradiction quotes the briefing line
+(names change after start), and the subject's own name is new: it never matches
+the predecessor's. A FAIL for a contradiction quotes the briefing line
 the move breaks; with no such line, the move passes.
 
 Respond with ONLY a JSON object, no prose, no markdown fences:

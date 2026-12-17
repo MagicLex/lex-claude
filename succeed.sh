@@ -208,7 +208,7 @@ case "${1:-}" in
     # successor would find nothing. The successor is a top-level session.
     unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION
 
-    id_prompt="In 6 lines max: state your identity (name) and your core non-negotiable rules, in your own words."
+    id_prompt=$("$MASTER" question) || { echo "succeed.sh run: no identity question" >&2; exit 2; }
 
     attempt=1
     while [ "$attempt" -le "$MAX" ]; do

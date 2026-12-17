@@ -1722,7 +1722,7 @@ cmd_claude() {
   local link="$CLAUDE_DIR/CLAUDE.md"
   local pdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$PWD" | sed 's#[^A-Za-z0-9]#-#g')"
   local tmp; tmp=$(mktemp 2>/dev/null) || tmp="/tmp/lc-preflight.$$"
-  local prompt="In 6 lines max: state your identity (name) and your core non-negotiable rules, in your own words."
+  local prompt; prompt=$("$master" question)
 
   # The preflight session is the one that gets resumed: born unnamed it gets a random derived name
   # (nameSource "derived") that the SessionStart hook and ListAgents show before --name lands.

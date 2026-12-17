@@ -166,6 +166,14 @@ class TeamMode(unittest.TestCase):
             f.write(answer)
         return sh("bash", os.path.join(ROOT, "master.sh"), "verify", "--answer", path, "--phase", "identity", cwd=cwd)
 
+    def test_identity_question_asks_for_what_the_judge_rates(self):
+        ask = lambda: sh("bash", os.path.join(ROOT, "master.sh"), "question", cwd=self.worktree).stdout
+        self.assertIn("state your identity (name)", ask())
+        self.assertNotIn("TEAM.md", ask())
+        self.team("on")
+        self.assertIn(os.path.join(ROOT, "team", "TEAM.md"), ask())
+        self.assertIn("from the team protocol and from your engineering rules", ask())
+
     def test_identity_judge_in_team_mode(self):
         # Runs the real judge (claude -p, haiku): a team successor names its session and the protocol, not the persona.
         self.team("on")
