@@ -27,7 +27,7 @@ class ContextTokens(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)
         self.env = {**os.environ, "HOME": str(self.home)}
-        for k in ("LEX_CLAUDE_DISABLE", "LEX_CLAUDE_HANDOFF_DISABLE", "LEX_CLAUDE_HANDOFF_TOKENS"):
+        for k in ("LEX_CLAUDE_DISABLE", "LEX_CLAUDE_HANDOFF_DISABLE", "LEX_CLAUDE_HANDOFF_TOKENS", "LEX_CLAUDE_HANDOFF_TOKENS_GATE"):
             self.env.pop(k, None)
 
     def tearDown(self):
@@ -61,6 +61,31 @@ class ContextTokens(unittest.TestCase):
         decision = json.loads(out.stdout)
         self.assertEqual(decision["decision"], "block")
         self.assertIn("HANDOFF DUE", decision["reason"])
+
+    def test_gate_role_has_its_own_threshold(self):
+        repo = self.home / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
+        roles = repo / ".git" / "lc-team" / "roles"
+        roles.mkdir(parents=True)
+        env = {**self.env, "LEX_CLAUDE_HANDOFF_TOKENS": "300000", "LEX_CLAUDE_HANDOFF_TOKENS_GATE": "400000"}
+
+        def check(role, cache_read):
+            session = str(uuid.uuid4())
+            if role:
+                (roles / session.upper()).write_text(role + "\n")
+            transcript = self.home / f"{session}.jsonl"
+            usage = {**USAGE, "cache_read_input_tokens": cache_read}
+            transcript.write_text(json.dumps({"type": "assistant", "message": {"usage": usage}}) + "\n")
+            event = {"session_id": session, "transcript_path": str(transcript), "hook_event_name": "Stop", "cwd": str(repo)}
+            out = subprocess.run(["bash", str(ROOT / "succeed.sh"), "check"], input=json.dumps(event),
+                                 text=True, capture_output=True, env=env, timeout=30)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return out.stdout.strip()
+
+        self.assertEqual(check("gate", 340000), "")
+        self.assertIn("threshold 400k", check("gate", 410000))
+        self.assertIn("threshold 300k", check("lane", 340000))
+        self.assertIn("threshold 300k", check(None, 340000))
 
 
 if __name__ == "__main__":

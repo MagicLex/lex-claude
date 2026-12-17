@@ -159,6 +159,12 @@ case "${1:-}" in
     # Token trigger.
     # Below Claude Code's auto-compaction (about 368k on a 400k auto window), or compaction wins.
     threshold="${LEX_CLAUDE_HANDOFF_TOKENS:-300000}"
+    if [ -n "${LEX_CLAUDE_HANDOFF_TOKENS_GATE:-}" ]; then
+      cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
+      common=$(git -C "${cwd:-$PWD}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+      role=$(cat "$common/lc-team/roles/$(printf '%s' "$session" | tr 'a-z' 'A-Z')" 2>/dev/null)
+      [ "$role" = gate ] && threshold=$LEX_CLAUDE_HANDOFF_TOKENS_GATE
+    fi
     case "$threshold" in *[!0-9]*|"") exit 0 ;; esac
 
     mkdir -p "$LATCH_DIR" 2>/dev/null || exit 0
