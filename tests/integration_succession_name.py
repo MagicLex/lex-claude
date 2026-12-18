@@ -28,6 +28,15 @@ def pick(home, prefix):
                           env=env, capture_output=True, text=True, timeout=30)
 
 
+def workspace_title():
+    """The list row of the cmux workspace the test runs in, or "" outside cmux."""
+    ws = os.environ.get("CMUX_WORKSPACE_ID")
+    if not ws:
+        return ""
+    rows = subprocess.run(["cmux", "workspace", "list", "--id-format", "both"], capture_output=True, text=True, timeout=30).stdout
+    return next((row.replace("  [selected]", "") for row in rows.splitlines() if ws in row), "")
+
+
 class FreeLaneName(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
@@ -71,8 +80,11 @@ class NameAcrossProcesses(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="succname")
-        self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION")}
+        # Without the cmux variables the child sessions cannot rename the workspace the test runs in (cmux-name.sh).
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION") and not k.startswith("CMUX_")}
         self.made = []
+        self.title = workspace_title()
 
     def tearDown(self):
         config = self.env.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude")
@@ -81,6 +93,7 @@ class NameAcrossProcesses(unittest.TestCase):
             for path in glob.glob(os.path.join(config, "projects", slug, f"{sid}.jsonl")):
                 os.remove(path)
         shutil.rmtree(self.dir)
+        self.assertEqual(workspace_title(), self.title)
 
     def ask(self, *args):
         r = subprocess.run(["claude", "-p", "--output-format", "json", *args, ASK], cwd=self.dir, env=self.env,
