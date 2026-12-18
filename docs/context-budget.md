@@ -6,7 +6,7 @@ A session's context is finite, and accuracy drops as it fills. Text the work doe
 
 - Read whole only what every session needs: TEAM.md, the repo's philosophy and principles, the team section of its ops doc. Every other long doc is read by its index (`lc team index <doc>`), then by the entries the work touches (`lc team get <doc> <term or line>`).
 - One entry, one place. A glossary term, an invariant row or a TODO line has a cap (`docLimits` in `.claude/team.json`). Detail past the cap moves verbatim to a file of its own (`docs/context/<term>.md`, `docs/invariants/<section>.md`), and the entry keeps a summary and the path. A small file per entry lets a grep or a read land on a few KB.
-- A doc states what is true now. History, measurements and superseded decisions go to the evidence folder or log the entry points at, never edited back into the living text.
+- A doc states what is true now. What changed and when goes in the commit message, so the git log is the archive of every change; history, measurements and superseded decisions go to the evidence folder or log the entry points at, never back into the living text.
 - Caps are checked by a program, not by reading: `lc team doc-limits` exits 1 on any entry over its cap. The gate runs it on every doc change and the memory lane at every wind-down.
 - Wide reads go to one subagent, which returns conclusions with pointers, not the text.
 - Keep the head of a prompt stable. Prompt caching then makes repeated reads cheap, though cached tokens still take room in the context.
