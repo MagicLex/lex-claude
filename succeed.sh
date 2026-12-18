@@ -16,6 +16,7 @@ fi
 command -v jq >/dev/null 2>&1 || exit 0
 
 MASTER="$SELF_DIR/master.sh"
+. "$SELF_DIR/room-lib.sh"
 STATE_ROOT="$HOME/.claude/lex-claude/state"
 LATCH_DIR="$STATE_ROOT/.succession"
 LINEAGE_DIR="$STATE_ROOT/lineage"   # <session-id> = "gen<TAB>predecessor-id"; read by the statusline
@@ -221,8 +222,13 @@ case "${1:-}" in
       [ -n "$uuid" ] || { echo "succeed.sh: no uuid source" >&2; exit 2; }
       echo ">> attempt $attempt/$MAX: successor $uuid" >&2
 
+      # One fixed name from the first call on: the opening move's ListAgents, the resumed
+      # session, its room nick and its TODO brackets then agree (room-lib.sh, free_lane_name).
+      sname=$(free_lane_name "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")") \
+        || { echo "succeed.sh: no free session name left today" >&2; exit 2; }
+
       # Phase 1. identity/rules loaded? (hook fires on this fresh session)
-      command claude -p --output-format json --session-id "$uuid" "$id_prompt" 2>/dev/null \
+      command claude -p --output-format json --session-id "$uuid" --name "$sname" "$id_prompt" 2>/dev/null \
         | jq -r '.result // empty' > "$tmp/ident.txt"
       if ! "$MASTER" verify --answer "$tmp/ident.txt" --phase identity >"$tmp/v1.json" 2>/dev/null; then
         echo "   reroll (identity): $(jq -r '.reason // "?"' "$tmp/v1.json" 2>/dev/null)" >&2

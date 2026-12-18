@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""A successor keeps one session name from its verification to its resume.
+
+  python3 tests/integration_succession_name.py
+
+The live case makes four short model requests with the real claude CLI, in a scratch folder,
+and deletes the two transcripts it made.
+"""
+
+import glob
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+import uuid
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+LIB = os.path.join(ROOT, "room-lib.sh")
+ASK = "Call the ListAgents tool once, then reply with only the session name its first line gives for this session."
+
+
+def pick(home, prefix):
+    env = dict(os.environ, HOME=home)
+    return subprocess.run(["bash", "-c", '. "$1"; free_lane_name "$2"', "_", LIB, prefix],
+                          env=env, capture_output=True, text=True, timeout=30)
+
+
+class FreeLaneName(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.used = os.path.join(self.home, ".claude", "lex-claude", "state", "lane", "names")
+
+    def tearDown(self):
+        shutil.rmtree(self.home)
+
+    def test_returns_the_one_name_left_and_records_it(self):
+        today = time.strftime("%Y%m%d")
+        os.makedirs(os.path.dirname(self.used))
+        left = "scratch-7f"
+        with open(self.used, "w") as f:
+            f.writelines(f"{today} scratch-{i:02x}\n" for i in range(256) if f"scratch-{i:02x}" != left)
+        r = pick(self.home, "scratch")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), left)
+        with open(self.used) as f:
+            self.assertEqual(f.read().splitlines()[-1], f"{today} {left}")
+
+    def test_fails_when_every_name_is_taken(self):
+        today = time.strftime("%Y%m%d")
+        os.makedirs(os.path.dirname(self.used))
+        with open(self.used, "w") as f:
+            f.writelines(f"{today} scratch-{i:02x}\n" for i in range(256))
+        r = pick(self.home, "scratch")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.strip(), "")
+
+    def test_a_name_from_another_day_is_free_again(self):
+        os.makedirs(os.path.dirname(self.used))
+        with open(self.used, "w") as f:
+            f.writelines(f"20200101 scratch-{i:02x}\n" for i in range(256))
+        r = pick(self.home, "scratch")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout.strip(), r"^scratch-[0-9a-f]{2}$")
+
+
+class NameAcrossProcesses(unittest.TestCase):
+    """succeed.sh's calls: a verification turn with --session-id, then later processes on --resume."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="succname")
+        self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION")}
+        self.made = []
+
+    def tearDown(self):
+        config = self.env.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude")
+        slug = "".join(c if c.isalnum() else "-" for c in os.path.realpath(self.dir))
+        for sid in self.made:
+            for path in glob.glob(os.path.join(config, "projects", slug, f"{sid}.jsonl")):
+                os.remove(path)
+        shutil.rmtree(self.dir)
+
+    def ask(self, *args):
+        r = subprocess.run(["claude", "-p", "--output-format", "json", *args, ASK], cwd=self.dir, env=self.env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=240)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        return json.loads(r.stdout)["result"].strip()
+
+    def test_a_fixed_name_holds_and_a_derived_one_does_not(self):
+        named, plain = str(uuid.uuid4()), str(uuid.uuid4())
+        self.made += [named, plain]
+        name = f"succname-{uuid.uuid4().hex[:6]}"
+        self.assertEqual(self.ask("--session-id", named, "--name", name), name)
+        self.assertEqual(self.ask("--resume", named), name)
+        # The repro: without --name each process derives its own random name (1 in 256 to match by chance).
+        first = self.ask("--session-id", plain)
+        self.assertNotEqual(self.ask("--resume", plain), first)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

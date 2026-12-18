@@ -43,3 +43,24 @@ PY
   ); then prompt_why=""; return 0; fi
   return 1
 }
+
+# A free session name for a new lane or successor: "<prefix>-<two hex digits>", not one a live
+# session holds nor one handed out earlier today (closed lanes still sit in TODO brackets and gate
+# requests). The name is recorded as taken. An explicit --name sticks to the session: without it
+# Claude Code derives a new random name in every process, so a successor's verified candidate and
+# its resumed session would answer to different names.
+free_lane_name() {
+  local prefix=$1 used="$HOME/.claude/lex-claude/state/lane/names" today taken cand
+  today=$(date +%Y%m%d)
+  mkdir -p "${used%/*}" || return 1
+  taken=$( { cat "$HOME"/.claude*/sessions/*.json 2>/dev/null | jq -r '.name // empty' 2>/dev/null
+             awk -v d="$today" '$1 == d { print $2 }' "$used" 2>/dev/null || true; } )
+  for _ in $(seq 1 200); do
+    cand="$prefix-$(openssl rand -hex 1)"
+    printf '%s\n' "$taken" | grep -qxF "$cand" && continue
+    printf '%s %s\n' "$today" "$cand" >> "$used"
+    printf '%s\n' "$cand"
+    return 0
+  done
+  return 1
+}
