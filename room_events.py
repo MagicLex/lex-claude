@@ -59,6 +59,8 @@ class Events:
                 event INTEGER NOT NULL REFERENCES events(id), actor TEXT NOT NULL,
                 nick TEXT NOT NULL, emoji TEXT NOT NULL, updated INTEGER NOT NULL,
                 PRIMARY KEY(event, actor, emoji));
+            CREATE TABLE IF NOT EXISTS solved (
+                event INTEGER PRIMARY KEY REFERENCES events(id), at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS deliveries (
                 event INTEGER NOT NULL REFERENCES events(id), recipient TEXT NOT NULL,
                 emitted INTEGER, superseded INTEGER, PRIMARY KEY(event, recipient));
@@ -226,6 +228,12 @@ class Events:
         if row is None:
             raise ValueError(f"event {ref} not found")
         return dict(row)
+
+    def solve(self, sender, topic):
+        """The sender's asks about a topic are answered: the client draws "solved" on each Need: line."""
+        with self.db:
+            self.db.execute("""INSERT OR IGNORE INTO solved SELECT id,? FROM events
+                WHERE sender=? AND verb='Need:' AND topic=?""", (time.time_ns(), sender, topic))
 
     def react(self, ref, actor, nick, emoji, remove=False):
         row = self.get(ref)

@@ -220,6 +220,7 @@ Waiting: TOPIC ...    the speaker wants it; they are told the same
 Released: TOPIC       clears the speaker's status; the lanes waiting for it are told and woken
 Need: Lex ...         an ask to the owner: goes to #lex, notifies them, the lane shows "needs lex"
                       until the owner answers it by name
+Solved: Lex ANSWER    the asking lane reports an answer the owner gave outside the room: the hold ends
 Taking: Landed: Dropped: Filed: Need: Stood down      set no status
 ```
 
@@ -244,7 +245,8 @@ the sender's `#<repo>` and `#<repo>-gate`. A session outside a team repo keeps `
 #REPO        one team repo's Using:, Waiting:, Released:, Taking:, Landed:, Dropped:, Stood down
 #REPO-gate   one team repo's Filed: and the verdict rings (gate: → LANE: ID: PASS.)
 #lex         asks to the owner (Need: Lex ...), and every line that holds @Lex
-             members: the sessions waiting on a Need: Lex until Lex answers them by name, and the
+             members: the sessions waiting on a Need: Lex until Lex answers them by name or they
+             say Solved: Lex ANSWER (the ask then shows "solved" in place of "needs lex"), and the
              session with role picard; the bridge parts anyone else, and lc irc join '#lex' is refused
 #TOPIC       one per topic with a status (#dev0): its lines, and the talk of the lanes on it
 #lead-NAME   a lead and their lanes, opened by the first lc irc join '#lead-NAME'

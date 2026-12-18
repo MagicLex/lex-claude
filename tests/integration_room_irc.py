@@ -692,6 +692,93 @@ w.hook_timer(300, 0, 0, "check", "")
         with open(sig + "result") as f:
             self.assertEqual(json.load(f), {"ok": True}, f.name)
 
+    def test_weechat_draws_an_answered_ask_as_solved(self):
+        """A Need: Lex line shows "solved" in place of "needs lex" once the lane says Solved: Lex."""
+        asker = self.new_reader()
+        probe = os.path.join(self.tmp, "solved-probe.py")
+        sig = os.path.join(self.tmp, "solved-")
+        script = r"""import json, os, time
+import weechat as w
+w.register("solved_probe", "lc", "1", "MIT", "Solved ask integration", "", "")
+started = time.time()
+def heads(b):
+    # mark -> the header row printed just above the body that holds the mark
+    hd, found, above = w.hdata_get("line_data"), {}, []
+    line = w.hdata_pointer(w.hdata_get("lines"), w.hdata_pointer(w.hdata_get("buffer"), b, "own_lines"), "last_line")
+    while line:
+        above.append(w.string_remove_color(w.hdata_string(hd, w.hdata_pointer(w.hdata_get("line"), line, "data"), "message"), ""))
+        line = w.hdata_pointer(w.hdata_get("line"), line, "prev_line")
+    above.reverse()
+    for i, m in enumerate(above):
+        for mark in ("ASKMARK", "WAITMARK"):
+            if mark in m and i:
+                found[mark] = above[i - 1]
+    return found
+def done(result):
+    with open(SIG + "result", "w") as f: json.dump(result, f)
+    w.command("", "/quit")
+def check(data, remaining):
+    try:
+        g, lex = w.buffer_search("irc", "room.#general"), w.buffer_search("irc", "room.#lex")
+        seen = heads(lex) if lex else {}
+        if time.time() - started > 40:
+            return done({"error": "timeout", "seen": seen})
+        if not g or not lex:
+            return w.WEECHAT_RC_OK
+        if not os.path.exists(SIG + "ready"):
+            if w.nicklist_search_nick(g, "", ASKER):
+                open(SIG + "ready", "w").close()
+            return w.WEECHAT_RC_OK
+        ask, wait = seen.get("ASKMARK", ""), seen.get("WAITMARK", "")
+        if not os.path.exists(SIG + "seen"):
+            if "needs lex" in ask and "needs lex" in wait:
+                open(SIG + "seen", "w").close()
+            return w.WEECHAT_RC_OK
+        if "solved" not in ask or "needs lex" in wait:
+            return w.WEECHAT_RC_OK
+        assert "needs lex" not in ask, "the answered ask keeps its hold: " + repr(ask)
+        assert "solved" not in wait, "a line said while waiting reads solved: " + repr(wait)
+        return done({"ok": True})
+    except Exception as e:
+        return done({"error": str(e)})
+w.hook_timer(300, 0, 0, "check", "")
+"""
+        with open(probe, "w") as f:
+            f.write(f"SIG = {sig!r}\nASKER = {asker!r}\n" + script)
+        import pty, fcntl, termios, struct, select
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+        client = subprocess.Popen(["weechat", "-d", os.path.join(self.tmp, "weechat-solved"), "-a",
+            "-r", "/server add room 127.0.0.1/" + str(self.port) + " -notls -nicks=Lex -autojoin=#general,#lex",
+            "-r", "/python load " + os.path.join(ROOT, "room-client.py"),
+            "-r", "/set plugins.var.python.room_at.state " + self.state,
+            "-r", "/python load " + probe, "-r", "/connect room"],
+            stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm-256color"})
+        os.close(slave)
+        deadline, said, solved = time.time() + 50, False, False
+        try:
+            while client.poll() is None and time.time() < deadline:
+                if not said and os.path.exists(sig + "ready"):
+                    self.ask(asker, "say", "Need: Lex ASKMARK may the probe run?", "")
+                    self.say_as(asker, "WAITMARK still waiting", chan="#lex")
+                    said = True
+                if said and not solved and os.path.exists(sig + "seen"):
+                    self.say_as(asker, "Solved: Lex he said yes in my chat")
+                    solved = True
+                if select.select([master], [], [], 0.1)[0]:
+                    try: os.read(master, 65536)
+                    except OSError: break
+            self.assertEqual(client.poll(), 0)
+        finally:
+            if client.poll() is None:
+                client.kill()
+            client.wait()
+            os.close(master)
+        with open(sig + "result") as f:
+            self.assertEqual(json.load(f), {"ok": True}, f.name)
+        self.assertNotIn(asker, self.lc("who", "lex", sender="t-script").stdout)
+        self.assertNotIn("#lex", self.nicks().get(self.sids[asker], {}).get("chans", []))
+
     def test_weechat_draws_a_long_message_as_one_block(self):
         """A message cut into IRC pieces shows as one block: one body, no gap, no cut inside a sentence, also after a reload."""
         speaker = self.new_reader()
@@ -1760,6 +1847,10 @@ w.hook_timer(200, 0, 0, "tick", "")
         c.sendall(f"NICK Lex\r\nUSER lex 0 * :Lex\r\nJOIN #lex\r\nPRIVMSG #lex :{asker} yes, go\r\n".encode())
         self.assertTrue(wait_for(lambda: "needs" not in self.lc("who", "lex", sender="t-script").stdout))
         c.close()
+        import sqlite3
+        with sqlite3.connect(os.path.join(self.state, "events.sqlite3")) as db:
+            asks = db.execute("SELECT text FROM events WHERE id IN (SELECT event FROM solved) AND sender=?", (self.sids[asker],)).fetchall()
+        self.assertEqual(asks, [("Need: Lex may the cluster restart now?",)])
 
     def test_9g_a_message_keeps_its_lines_and_a_one_line_list_is_broken_up(self):
         got = self.wire(lambda: self.lc("say", "#general", "Need: someone on three items. (1) the first. (2) the **second**. (3) the third.", sender="t-list"))

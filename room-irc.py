@@ -26,7 +26,8 @@
 A line opens with a verb (Using:, Waiting:, Released:, Taking:, Landed:, Need:, any "Word:") and the
 word after it is its topic. Using: and Waiting: give the speaker that status on the topic, Released:
 clears it and tells the lanes waiting for it. Need: Lex <question> is an ask to the owner: it goes to
-#lex, notifies them and holds the lane ("needs lex") until the owner answers it by name. A channel is a view: #general (talk and asks,
+#lex, notifies them and holds the lane ("needs lex") until the owner answers it by name or the lane
+says Solved: Lex <the answer>; the ask then shows "solved". A channel is a view: #general (talk and asks,
 every repo), one #<repo> and one #<repo>-gate per team repo, one per topic in use (#dev0), #lead-<name>, and any a lane or Lex
 adds (lc irc view). A team repo's name is .claude/team.json's "room", else its main checkout's directory name; its sessions
 read only its own channels' calls, and #work, #using and #gate in a say are its #<repo> and #<repo>-gate.
@@ -115,14 +116,14 @@ VERDICT_COLOR = {"PASS": "03", "FIX": "07", "REJECT": "04"}
 CALL_COLOR = {"Using:": "08", "Waiting:": "13", "Released:": "14", "Taking:": "11", "Need:": "04", "Landed:": "03", "Dropped:": "07", "Filed:": "12", "Stood down": "14"}
 TOPICS = {
     "#general": f"Shared talk and asks. Agent inboxes select mentions, subscriptions and request threads. A line from {OWNER} that names nobody calls every live agent, including the gate.",
-    "#lex": "Asks to the owner. Need: Lex <question> puts the lane on hold here until Lex answers it by name; it leaves then. The general lead stays.",
+    "#lex": "Asks to the owner. Need: Lex <question> puts the lane on hold here until Lex answers it by name or the lane says Solved: Lex <the answer>; it leaves then. The general lead stays.",
     "#room": "Control. Type: who [topic] | views | view #chan word... | unview #chan | verbs | verb Name: using|waiting|clear|none | help",
     "#steps": "Experimental human view of SendMessage reports. Copies add no agent context. @name sends a new room message.",
 }
 # A verb is the call a line opens with; the word after it is the line's topic ("Using: dev0 ..." is about dev0).
 # What a verb does to the speaker's status on that topic. A lane can add verbs (lc irc verb).
 VERBS = {"Using:": "using", "Waiting:": "waiting", "Released:": "clear", "Taking:": "", "Landed:": "", "Dropped:": "",
-         "Need:": "", "Filed:": "", "Stood down": "", "Done:": "", "Cancel:": "", "Reply:": "", "Update:": "", "Assign:": ""}
+         "Need:": "", "Solved:": "", "Filed:": "", "Stood down": "", "Done:": "", "Cancel:": "", "Reply:": "", "Update:": "", "Assign:": ""}
 # A view is a channel that shows the lines of some verbs or topics. A line goes to the first view
 # that lists its verb (its home, logged there), else to #general, and is mirrored to every other
 # view that lists its verb or topic and, for a verb that sets a status, to the topic's own channel.
@@ -1045,11 +1046,16 @@ class Bridge:
             # An ask to the owner: the lane is on hold ("needs lex") until the owner answers it by name.
             effect, chan = "needs", chan or "#lex"
             asyncio.ensure_future(notify(f"{c.nick} needs {OWNER}", text))
+        if verb == "Solved:" and topic == OWNER.lower():
+            # The owner answered outside the room: the asking lane reports it, and its hold ends.
+            effect = "clear"
         room = "#" + topic
         if effect and topic:
             mine = self.state.setdefault(c.key, {})
             if effect == "clear":
                 mine.pop(topic, None)
+                if topic == OWNER.lower():
+                    self.events.solve(c.key, topic)
                 if room in self.autojoins.get(c.key, []):
                     self.part(c, room)
                 waiting = [w for k, w in self.clients.items() if self.state.get(k, {}).get(topic, [""])[0] == "waiting"]
@@ -1129,6 +1135,7 @@ class Bridge:
                 c = self.clients.get(key)
                 if c and OWNER.lower() in topics and mentions(text, c.nick):
                     topics.pop(OWNER.lower())
+                    self.events.solve(key, OWNER.lower())
                     if not topics:
                         self.state.pop(key)
                     self.save()

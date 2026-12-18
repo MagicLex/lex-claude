@@ -335,14 +335,27 @@ def update_reactions(data, remaining):
                     candidates = db.execute("""SELECT id,text FROM events WHERE nick=?
                         AND id BETWEEN ? AND ? ORDER BY id""",
                         (speaker, (row["stamp"] - 3) * 10**9, (row["stamp"] + 30) * 10**9))
-                    shown = w.string_remove_color(row["text"], "")
+                    said = w.string_remove_color(row["text"], "")
                     names = nick_names(row["buffer"])
-                    shown = MENTION.sub(lambda m: "@" + (mention_name(m[1], names) or m[1]), shown)
+                    said = MENTION.sub(lambda m: "@" + (mention_name(m[1], names) or m[1]), said)
                     row["event"] = next((r[0] for r in candidates if (row["buffer"], r[0]) not in used and
-                                         re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m[1] or m[2], r[1]).startswith(shown)), None)
+                                         re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m[1] or m[2], r[1]).startswith(said)), None)
                     if row["event"] is None:
                         continue
                     used.add((row["buffer"], row["event"]))
+                pills = row["pills"].split("|")
+                held = [pill for pill in pills if pill.startswith("needs ")]
+                # 1 on the ask itself, 0 on a line the lane said while it waited, None while the ask is open.
+                answered = held and db.execute("""SELECT max(s.event=:id) FROM solved s JOIN events e ON e.id=s.event
+                    WHERE e.sender=(SELECT sender FROM events WHERE id=:id) AND s.event<=:id AND s.at>=:id""",
+                    {"id": row["event"]}).fetchone()[0]
+                if answered is not None and held:
+                    row["pills"] = "|".join("solved" if pill in held else pill for pill in pills if answered or pill not in held)
+                    row["title"], row["shown"] = header(row["nick"], row["stamp"], row["pills"], row["shaded"]), None
+                    if ptr in originals:
+                        buffer, _, shade, is_header = originals[ptr]
+                        originals[ptr] = (buffer, header(row["nick"], row["stamp"], row["pills"], shade), shade, is_header)
+                        speakers[ptr] = (row["nick"], row["stamp"], row["pills"])
                 groups = {}
                 for emoji, nick in db.execute("SELECT emoji,nick FROM reactions WHERE event=? ORDER BY emoji,nick", (row["event"],)):
                     groups.setdefault(emoji, []).append(nick)
