@@ -144,6 +144,8 @@ class Drift(unittest.TestCase):
              "toolUseResult": {"answers": {"May it?": "Yes, chat-only (Recommended)"}}},
             {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "only a tool said this"}]}},
             {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "the model said this"}]}},
+            {"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\na hook said this\n</task-notification>"},
+            {"type": "queue-operation", "operation": "enqueue", "content": "feedback\n<system-reminder>\na reminder said this\n</system-reminder>"},
             {"type": "user", "isSidechain": True, "message": {"role": "user", "content": "a subagent prompt said this"}},
             {"type": "user", "message": {"role": "user", "content": KICKOFF + '\nTask: Lex 2026-12-01: "relayed in a kickoff"'}})
         self.transcript({"type": "user", "message": {"role": "user", "content": "said in a worktree's session"}},
@@ -160,7 +162,7 @@ class Drift(unittest.TestCase):
                  '- A rule (Lex 2026-12-18 07:59Z, in a chat: "we always need a state of now rule. than build archive"). "not his"\n'
                  '- Two (Lex 2026-12-01: "typed mid turn, verbatim", then "said in the room" and "never said"; owner, 2026-12-02: "only a tool said this")\n'
                  '- Asked (Lex 2026-12-03, to "the model said this": "Yes, chat-only (Recommended)"), cut (Lex 2026-12-04: "she said \\"quoted\\" ... here")\n'
-                 '- Not his own (Lex 2026-12-05: "a subagent prompt said this", "relayed in a kickoff", "a lane said this in the room")\n'
+                 '- Not his own (Lex 2026-12-05: "a subagent prompt said this", "relayed in a kickoff", "a lane said this in the room", "a hook said this", "a reminder said this")\n'
                  '- A command `set --reason "Lex 2026-12-07 rate raise"` answered "set: 60", and a card (Lex 2026-12-08, on a card\'s "Then it is told": "said in the room")\n'
                  '- Elsewhere (Lex 2026-12-06: "said in a worktree\'s session", "said in another repo")\n')
         r = self.drift("--only", "quote")
@@ -171,6 +173,8 @@ class Drift(unittest.TestCase):
             'docs/TODO.md:6: quote: Lex 2026-12-05 "a subagent prompt said this" is not in the owner\'s own chat lines',
             'docs/TODO.md:6: quote: Lex 2026-12-05 "relayed in a kickoff" is not in the owner\'s own chat lines',
             'docs/TODO.md:6: quote: Lex 2026-12-05 "a lane said this in the room" is not in the owner\'s own chat lines',
+            'docs/TODO.md:6: quote: Lex 2026-12-05 "a hook said this" is not in the owner\'s own chat lines',
+            'docs/TODO.md:6: quote: Lex 2026-12-05 "a reminder said this" is not in the owner\'s own chat lines',
             'docs/TODO.md:8: quote: Lex 2026-12-06 "said in another repo" is not in the owner\'s own chat lines'])
 
     def test_a_clean_repo_passes_and_arguments_are_checked(self):

@@ -29,7 +29,8 @@ the repository behind a short name ("ee#12"); an "org/repo#12" needs none.
 The owner's own chat lines are the typed user turns, the lines typed while a
 session was busy and the picked answers to a session's questions in the Claude
 Code transcripts of the repo and its worktrees, plus the owner's lines in the
-room. A lane kickoff is not one. No Codex transcript is read, so a quote said
+room. A lane kickoff is not one, and neither is a line a hook wrote (a task
+notification, a system reminder). No Codex transcript is read, so a quote said
 in a Codex chat is reported as not found.
 """
 
@@ -298,7 +299,8 @@ def owner_lines(top, since):
                         texts += list(answers.values()) if isinstance(answers, dict) else []
                     else:
                         continue
-                    said += [t for t in texts if isinstance(t, str) and not t.lstrip().startswith(kickoff)]
+                    said += [t for t in texts if isinstance(t, str) and not t.lstrip().startswith((kickoff, "<task-notification>"))
+                             and "<system-reminder>" not in t]
     db = os.path.join(ROOM_STATE, "events.sqlite3")
     if os.path.exists(db):
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
