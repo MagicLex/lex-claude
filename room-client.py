@@ -736,20 +736,23 @@ def lanes_render(data, remaining):
     A Claude lane is live while its session file exists (Claude Code removes it at exit); a Codex
     lane while the bridge lists its thread as present."""
     state = w.config_get_plugin("state")
+    try:
+        with open(os.path.join(state, "nicks.json")) as f:
+            nicks = json.load(f)
+    except (OSError, ValueError):
+        nicks = {}
     live = {}
     for path in glob.glob(w.config_get_plugin("sessions")):
         try:
             with open(path) as f:
                 d, _ = json.JSONDecoder().raw_decode(f.read())
             if d.get("kind", "interactive") == "interactive" and d.get("sessionId"):
-                live[d["sessionId"].lower()] = {"nick": d.get("name") or d["sessionId"][:8]}
+                sid = d["sessionId"].lower()
+                # The bridge's nick holds the launch name of a moved lane whose file shows the copy's title.
+                live[sid] = {"nick": nicks.get(sid, {}).get("nick") or d.get("name") or sid[:8]}
         except (OSError, ValueError, AttributeError):
             continue
-    try:
-        with open(os.path.join(state, "nicks.json")) as f:
-            live.update({k: v for k, v in json.load(f).items() if k.startswith("codex-") and v.get("present", True)})
-    except (OSError, ValueError):
-        pass
+    live.update({k: v for k, v in nicks.items() if k.startswith("codex-") and v.get("present", True)})
     try:
         with open(os.path.join(state, "rows.json")) as f:
             rows = json.load(f)

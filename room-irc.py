@@ -198,8 +198,26 @@ def sessions():
             continue
         if isinstance(d, dict) and d.get("sessionId") and isinstance(d.get("pid"), int):
             d["sessionId"] = d["sessionId"].lower()
+            if COPY_TITLE.search(d.get("name") or ""):
+                d["name"] = launch_name(d["pid"]) or d["name"]
             out.append(d)
     return out
+
+
+# A session lc move copied into another organization's account takes the copy's title, which ends
+# in "(Branch)" or "(Branch 2)", over --name. move.sh's waiter types /rename only once the lane is
+# idle, so a busy lane keeps that title for its whole turn: the --name it was launched with holds.
+COPY_TITLE = re.compile(r"\(Branch(?: \d+)?\)$")
+
+
+def launch_name(pid):
+    # ps joins argv with spaces and drops quoting: split plainly, since a lane name holds no space.
+    try:
+        argv = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True,
+                              text=True, timeout=5).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return argv[argv.index("--name") + 1] if "--name" in argv[:-1] else ""
 
 
 def alive(pid):

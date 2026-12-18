@@ -1416,6 +1416,31 @@ w.hook_timer(500, 1, 1, "check", "")
         self.say_as(self.names[1], f"@{before} {marker}")
         self.assertIn(f"@{after} {marker}", self.log())
 
+    def test_5e_a_busy_moved_lane_keeps_its_launch_name(self):
+        # lc move resumes with --name, and the copy's title replaces it while the lane stays busy.
+        for title in ("Branched session (Branch 2)", "This repo runs in team mode. First read (Branch)"):
+            name = f"t{TAG}-moved-{uuid.uuid4().hex[:4]}"
+            p = subprocess.Popen(["/usr/bin/python3", "-c", "import time; time.sleep(600)", "--resume", "X", "--name", name,
+                                  "Moved to the other Claude account: the lane's work goes on"],
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CMUX_")})
+            self.procs.append(p)
+            sid = str(uuid.uuid4())
+            path = os.path.join(self.tmp, "acct1", "sessions", f"{p.pid}.json")
+            with open(path, "w") as f:
+                json.dump({"sessionId": sid.upper(), "pid": p.pid, "name": title, "cwd": self.repo,
+                           "kind": "interactive", "status": "busy"}, f)
+            # Claude Code removes a session's file at exit; a file left here would stay a live lane row.
+            self.addCleanup(os.remove, path)
+            self.addCleanup(self.end, p, sid)
+            self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("nick") == name), self.nicks().get(sid))
+
+    def test_5f_a_copy_title_without_a_launch_name_stays(self):
+        title = f"t{TAG} plain title (Branch)"
+        sid = self.session(title, "acct1")
+        self.addCleanup(os.remove, os.path.join(self.tmp, "acct1", "sessions", f"{self.procs[-1].pid}.json"))
+        self.addCleanup(self.end, self.procs[-1], sid)
+        self.assertTrue(wait_for(lambda: self.nicks().get(sid, {}).get("name") == title), self.nicks().get(sid))
+
     def test_6_a_lane_started_later_reads_back(self):
         self.say_as(self.names[1], "Using: hopsabl2 the test user, filming")
         self.say_as(self.names[1], "small talk nobody needs")
