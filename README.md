@@ -623,6 +623,10 @@ In team mode:
   `lc team index docs/X.md`, and reads from before a compaction still count. A Read
   of the whole of such a doc is refused at any time, and `succeed.sh` refuses a
   briefing that asks for it (`lc team first-reads` prints each read with its lines);
+- `lc team get <doc> <term|line>` prints one entry of an indexed doc, and
+  `lc team doc-limits [doc]` lists every entry over the repo's `docLimits` caps
+  (exit 1); the gate and the wind-down run it (TEAM.md, Reading budget;
+  `docs/context-budget.md` holds the practices and their sources);
 - `lc lane` starts lanes from `team/LANE.md`.
 
 The tools: `lc claim take|release|check|status|whoami` (one holder per

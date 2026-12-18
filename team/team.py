@@ -9,6 +9,8 @@
   lc team config <key>           a value from .claude/team.json (gateDir expanded)
   lc team first-reads            the repo's first reads, a section with its line range
   lc team index <doc> [part]     a doc's headings, terms, rows and list lines with their line numbers
+  lc team get <doc> <term|line>  one entry of a doc: a bold term's block, or the entry at a line
+  lc team doc-limits [doc]       list the entries over the docLimits caps of team.json; exit 1 on any
   lc team check-briefing <file>  fail when a briefing asks for more of a doc than its first-read section
   lc team lane-prompt            the lane kickoff text, task on stdin
   lc team brief                  the subagent brief: TEAM.md's section plus the repo's lines
@@ -17,7 +19,8 @@ State lives in the repo's git common dir (lc-team/), so every worktree of a clon
 shares it and nothing is tracked: on (the switch), alert, roles/<session id>.
 The repo's specifics live in its tracked .claude/team.json:
   {"gateDir": "~/.x/gate", "firstReads": ["docs/PHILOSOPHY.md", "docs/OPS.md (Team)", "docs/TODO.md (index)"],
-   "resources": {"<name>": "<what it covers>"}, "subagentBrief": ["<line>"]}
+   "resources": {"<name>": "<what it covers>"}, "subagentBrief": ["<line>"],
+   "docLimits": {"docs/TODO.md": 500}}
 """
 
 import json
@@ -139,6 +142,61 @@ def index(rel, part=1, cwd=None):
     more = f"Next: lc team index {rel} {part + 1}\n" if part < len(parts) else ""
     note = f"Entries are cut at {INDEX_WIDTH} characters: read the line itself before you rule it out.\n"
     return f"===== index {tag} =====\n{note}{parts[part - 1]}===== end {tag} =====\n{more}"
+
+
+TERM = re.compile(r"\*\*[^*]+\*\*\s*")
+
+
+def entries(path):
+    """(first line, size in characters, text) per entry: a bold term with its lines up
+    to the next term or heading, a table row, or a top-level list line."""
+    lines = open(path, encoding="utf-8").read().split("\n")
+    out, term = [], None
+    for n, ln in enumerate(lines, 1):
+        if TERM.fullmatch(ln):
+            term = [n, ln]
+            out.append(term)
+        elif ln.startswith(("#", "| ", "- ")):
+            term = None
+            if ln.startswith("| ") and not (n < len(lines) and lines[n].startswith("|--")):
+                out.append([n, ln])
+            elif ln.startswith("- "):
+                out.append([n, ln])
+        elif term is not None:
+            term.append(ln)
+    return [(e[0], len("\n".join(e[1:]).rstrip("\n")), e[1]) for e in out]
+
+
+def get(rel, key, cwd=None):
+    """The entry of a doc named by its bold term (case-insensitive) or the line it starts on."""
+    top = git("rev-parse", "--show-toplevel", cwd=cwd)
+    path = os.path.join(top, rel)
+    found = [e for e in entries(path)
+             if (key.isdigit() and e[0] == int(key)) or TERM.fullmatch(e[2]) and e[2].strip("* ").lower() == key.lower()]
+    if not found:
+        die(f"no entry {key!r} in {rel}: lc team index {rel} lists them")
+    n = found[0][0]
+    lines = open(path, encoding="utf-8").read().split("\n")
+    body, i = [lines[n - 1]], n
+    while TERM.fullmatch(lines[n - 1]) and i < len(lines) and not (TERM.fullmatch(lines[i]) or lines[i].startswith(("#", "| ", "- "))):
+        body.append(lines[i])
+        i += 1
+    while len(body) > 1 and not body[-1].strip():
+        body.pop()
+    return "".join(f"{n + k}: {ln}\n" for k, ln in enumerate(body))
+
+
+def doc_limits(only=None, cwd=None):
+    """Lines naming each entry over its doc's cap in team.json's docLimits."""
+    top = git("rev-parse", "--show-toplevel", cwd=cwd)
+    bad = []
+    for rel, cap in sorted((config(cwd).get("docLimits") or {}).items()):
+        if only and os.path.normpath(only) != os.path.normpath(rel):
+            continue
+        for n, size, head in entries(os.path.join(top, rel)):
+            if size > cap:
+                bad.append(f"{rel}:{n}: {size} > {cap} characters: {head[:70]}")
+    return bad
 
 
 def check_briefing(text, cwd=None):
@@ -285,6 +343,24 @@ def main(argv):
         except OSError as e:
             die(str(e))
         return 0
+    if cmd == "get":
+        if len(args) != 2:
+            die("get <doc> <term|line>")
+        try:
+            sys.stdout.write(get(*args))
+        except OSError as e:
+            die(str(e))
+        return 0
+    if cmd == "doc-limits":
+        if len(args) > 1:
+            die("doc-limits [doc]")
+        try:
+            bad = doc_limits(*args)
+        except OSError as e:
+            die(str(e))
+        for line in bad:
+            print(line)
+        return 1 if bad else 0
     if cmd == "lane-prompt":
         task = sys.stdin.read().strip() or "open TODO work"
         sys.stdout.write(lane_prompt(task))
