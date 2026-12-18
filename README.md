@@ -629,6 +629,20 @@ In team mode:
   `lc team doc-limits [doc]` lists every entry over the repo's `docLimits` caps
   (exit 1); the gate and the wind-down run it (TEAM.md, Reading budget;
   `docs/context-budget.md` holds the practices and their sources);
+- `lc team drift [--only KIND,..] [doc]` lists the facts the repo's `drift.docs`
+  state that no longer hold, one line each as `<doc>:<line>: <kind>: <what>`
+  (exit 1 on any, 2 when a check could not run). The kinds: `evidence` and
+  `worktree` (a cited path is gone), `gate` (a cited request has no verdict, or
+  is cited as PASS and is not), `pr` and `jira` (GitHub reads it merged or
+  closed, Jira reads it Done, on a line of the open doc that does not say so)
+  and `quote` (an owner quote that is not verbatim in the owner's own chat
+  lines: the Claude Code transcripts of the repo and its worktrees and the
+  room; no Codex transcript is read). It is read-only. `drift` in
+  `.claude/team.json` names the docs, the open doc, the evidence roots, the
+  paths never touched, the repositories behind short names and the Jira
+  projects (`team/drift.py`). `lc winddown status` ends with the doc-limits
+  count and the `evidence`, `worktree` and `gate` counts. Test:
+  `python3 tests/integration_drift.py` (it reads GitHub and Jira for real);
 - `lc lane` starts lanes from `team/LANE.md`.
 
 The tools: `lc claim take|release|check|status|whoami` (one holder per

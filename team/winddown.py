@@ -2,7 +2,7 @@
 """Wind a team repo's lanes down before a focused session (team/TEAM.md, Closing).
 
   lc winddown [--keep NAME]... [--quote TEXT]   message every live lane to finish and file its close
-  lc winddown status                            per recorded lane: close request, verdict, live
+  lc winddown status                            per recorded lane: close request, verdict, live; then the doc checks
   lc winddown close NAME|--all [--dry-run]      close lanes whose close verdict is PASS
 
 The message goes out as one room line (lc say --to) to every live Claude and
@@ -17,6 +17,11 @@ id, pid, cmux workspace and surface. A close request is the lane's when its
 successor's, state/lineage), or when its close id holds the first 8 characters
 of one of them, any case. The verdict is the last "<close id>: PASS|FIX|REJECT"
 line in verdicts.md.
+
+status ends with the docs a wind-down brings up to date: the entries over their
+cap (lc team doc-limits) and the facts that no longer hold on this machine (lc
+team drift: evidence paths, worktrees, gate ids). It names the command for the
+checks that read GitHub, Jira and the transcripts.
 
 close sends /exit and Enter to a live lane, waits for its process to end, then
 closes its recorded workspace with --force. A lane no longer live gets
@@ -345,6 +350,7 @@ def status(argv):
     state, gdir = load(), gate_dir()
     if not state["lanes"]:
         print(f"no wind-down recorded in {state_path()}")
+        doc_checks()
         return 0
     reqs, words = requests(gdir), verdicts(gdir)
     for lane in state["lanes"]:
@@ -354,7 +360,26 @@ def status(argv):
         alive_s = "closed" if lane.get("closed") else "live" if pid else "not live"
         print(f"{name}\t{lane['session'][:8]}\t{lane.get('workspace_ref') or '-'}\t"
               f"close: {filed or 'not filed'}\tverdict: {verdict or '-'}\t{alive_s}")
+    doc_checks()
     return 0
+
+
+LOCAL_DRIFT = ["evidence", "worktree", "gate"]
+
+
+def doc_checks():
+    """The doc lines a wind-down fixes or assigns (team/TEAM.md, Reading budget)."""
+    import drift
+    over = team.doc_limits()
+    print(f"\ndocs: entries over their cap: {len(over)} (lc team doc-limits)")
+    if not (team.config().get("drift") or {}).get("docs"):
+        return
+    found, failed = drift.run(LOCAL_DRIFT)
+    counts = ", ".join(f"{sum(f': {k}: ' in line for line in found)} {k}" for k in LOCAL_DRIFT)
+    print(f"docs: drift {counts} (lc team drift --only {','.join(LOCAL_DRIFT)})")
+    for line in failed:
+        print(f"docs: drift could not run {line}")
+    print("docs: run lc team drift --only pr,jira,quote for GitHub, Jira and the owner's quotes")
 
 
 def screen_free(surface):

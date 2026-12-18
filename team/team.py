@@ -11,6 +11,7 @@
   lc team index <doc> [part]     a doc's headings, terms, rows and list lines with their line numbers
   lc team get <doc> <term|line>  one entry of a doc: a bold term's block, or the entry at a line
   lc team doc-limits [doc]       list the entries over the docLimits caps of team.json; exit 1 on any
+  lc team drift [--only KIND,..] [doc]  list doc facts that no longer hold (team/drift.py); exit 1 on any
   lc team check-briefing <file>  fail when a briefing asks for more of a doc than its first-read section
   lc team lane-prompt            the lane kickoff text, task on stdin
   lc team brief                  the subagent brief: TEAM.md's section plus the repo's lines
@@ -20,7 +21,7 @@ shares it and nothing is tracked: on (the switch), alert, roles/<session id>.
 The repo's specifics live in its tracked .claude/team.json:
   {"gateDir": "~/.x/gate", "firstReads": ["docs/PHILOSOPHY.md", "docs/OPS.md (Team)", "docs/TODO.md (index)"],
    "resources": {"<name>": "<what it covers>"}, "subagentBrief": ["<line>"],
-   "docLimits": {"docs/TODO.md": 500}}
+   "docLimits": {"docs/TODO.md": 500}, "drift": {"docs": ["docs/TODO.md"], "open": "docs/TODO.md"}}
 """
 
 import json
@@ -361,6 +362,9 @@ def main(argv):
         for line in bad:
             print(line)
         return 1 if bad else 0
+    if cmd == "drift":
+        import drift
+        return drift.main(args)
     if cmd == "lane-prompt":
         task = sys.stdin.read().strip() or "open TODO work"
         sys.stdout.write(lane_prompt(task))

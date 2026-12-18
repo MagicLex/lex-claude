@@ -143,7 +143,8 @@ class Winddown(unittest.TestCase):
         self.record(lane("a", A), lane("b", B), lane("c", C), lane("d", D), lane("e", E))
         out = self.wd("status")
         self.assertEqual(out.returncode, 0, out.stderr)
-        got = {line.split("\t")[0]: line.split("\t") for line in out.stdout.splitlines()}
+        got = {line.split("\t")[0]: line.split("\t") for line in out.stdout.splitlines() if "\t" in line}
+        self.assertIn("docs: entries over their cap: 0 (lc team doc-limits)", out.stdout)
         self.assertEqual(got["a"][3], "close: done/close-old-aaaaaaaa, done/close-renamed-aaaaaaaa-r2")
         self.assertEqual(got["a"][4], "verdict: close-renamed-aaaaaaaa-r2: PASS")
         self.assertEqual(got["b"][4], "verdict: close-b-review: REJECT")
