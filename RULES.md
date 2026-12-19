@@ -52,6 +52,9 @@ Docs, README, code comments, commits, PRs, tickets, error messages, blog, chat. 
 - Docs are reference: show the command, show the response. Leave out "Why this matters", vendor comparisons, salesmanship.
 - Before shipping, grep for em dashes and rewrite. Full anti-LLM checklist: the `lc-voice` skill's "Anti-LLM pass".
 
+# Write to be understood
+Write to be understood, not to look thorough (Lex 2026-12-19, after a RonDB maintainer with twenty years on the code needed two or three follow-up questions to learn what a fix was about). Before sending, picture the reader who must act: a maintainer, a reviewer, Lex. Use their terms, never ours. Start with what they would see (the symptom), when it happens (the input or state), and what changes. Give one concrete example: this input, this wrong result. Cut what they do not need to act. If an expert would have to ask a follow-up question to know what broke and when, the text has failed.
+
 # PRs, Jira tickets, GitHub comments
 - **Speak as the assistant.** On tickets, PRs, and code-host comments, report facts as the assistant and attribute actions to yourself, keeping the user out of the first person. Writing *as* Lex (`lc-voice`) is opt-in for outreach and published content only.
 - **Hopsworks workflow:** fork = PR = ticket name. One ticket, one branch, one PR, all carrying the same key.
