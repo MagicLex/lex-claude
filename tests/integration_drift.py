@@ -135,54 +135,49 @@ class Drift(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [f"docs/TODO.md:3: jira: {DONE_KEY} is Done in Jira"])
 
-    def test_owner_quotes_are_checked_against_the_owners_own_lines(self):
+    def test_owner_sources_are_checked_against_the_days_of_the_owners_own_lines(self):
+        def at(day):
+            return f"{day}T10:00:00.000Z"
         self.transcript(
-            {"type": "user", "message": {"role": "user", "content": "we   always need a state of now rule. than build archive"}},
-            {"type": "queue-operation", "operation": "enqueue", "content": "typed mid turn, verbatim"},
-            {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": 'she said "quoted" here'}]}},
-            {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]},
+            {"type": "user", "timestamp": at("2026-12-18"), "message": {"role": "user", "content": "a typed turn"}},
+            {"type": "queue-operation", "timestamp": at("2026-12-01"), "operation": "enqueue", "content": "typed mid turn"},
+            {"type": "user", "timestamp": at("2026-12-03"), "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]},
              "toolUseResult": {"answers": {"May it?": "Yes, chat-only (Recommended)"}}},
-            {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "only a tool said this"}]}},
-            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "the model said this"}]}},
-            {"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\na hook said this\n</task-notification>"},
-            {"type": "queue-operation", "operation": "enqueue", "content": "feedback\n<system-reminder>\na reminder said this\n</system-reminder>"},
-            {"type": "user", "isSidechain": True, "message": {"role": "user", "content": "a subagent prompt said this"}},
-            {"type": "user", "message": {"role": "user", "content": KICKOFF + '\nTask: Lex 2026-12-01: "relayed in a kickoff"'}})
-        self.transcript({"type": "user", "message": {"role": "user", "content": "said in a worktree's session"}},
+            {"type": "user", "timestamp": at("2026-12-02"), "message": {"role": "user", "content": [{"type": "tool_result", "content": "a tool"}]}},
+            {"type": "assistant", "timestamp": at("2026-12-09"), "message": {"role": "assistant", "content": [{"type": "text", "text": "the model"}]}},
+            {"type": "queue-operation", "timestamp": at("2026-12-10"), "operation": "enqueue", "content": "<task-notification>\na hook\n</task-notification>"},
+            {"type": "queue-operation", "timestamp": at("2026-12-11"), "operation": "enqueue", "content": "x\n<system-reminder>\na reminder\n</system-reminder>"},
+            {"type": "user", "timestamp": at("2026-12-05"), "isSidechain": True, "message": {"role": "user", "content": "a subagent prompt"}},
+            {"type": "user", "timestamp": at("2026-12-12"), "message": {"role": "user", "content": KICKOFF + "\nTask: a kickoff"}})
+        self.transcript({"type": "user", "timestamp": at("2026-12-06"), "message": {"role": "user", "content": "in a worktree's session"}},
                         of=os.path.join(self.tmp, "worktrees", "scratch-gone"))
-        self.transcript({"type": "user", "message": {"role": "user", "content": "said in another repo"}},
+        self.transcript({"type": "user", "timestamp": at("2026-12-13"), "message": {"role": "user", "content": "in another repo"}},
                         of=self.repo + "-other")
         con = sqlite3.connect(os.path.join(self.room, "events.sqlite3"))
         con.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, channel TEXT, sender TEXT, nick TEXT, verb TEXT, topic TEXT, thread TEXT, text TEXT)")
-        con.executemany("INSERT INTO events (channel, sender, nick, verb, topic, thread, text) VALUES ('#g', ?, ?, '', '', '', ?)",
-                        [("irc-Lex", "Lex", "said in the room"), ("s1", "lane-1", "a lane said this in the room")])
+        ns = 1797249600 * 10**9  # 2026-12-14T12:00:00Z
+        con.executemany("INSERT INTO events (id, channel, sender, nick, verb, topic, thread, text) VALUES (?, '#g', ?, ?, '', '', '', ?)",
+                        [(ns, "irc-Lex", "Lex", "in the room"), (ns + 86400 * 10**9, "s1", "lane-1", "a lane in the room")])
         con.commit()
         con.close()
         self.doc("TODO.md", "# TODO\n\n"
-                 '- A rule (Lex 2026-12-18 07:59Z, in a chat: "we always need a state of now rule. than build archive"). "not his"\n'
-                 '- Two (Lex 2026-12-01: "typed mid turn, verbatim", then "said in the room" and "never said"; owner, 2026-12-02: "only a tool said this")\n'
-                 '- Asked (Lex 2026-12-03, to "the model said this": "Yes, chat-only (Recommended)"), cut (Lex 2026-12-04: "she said \\"quoted\\" ... here")\n'
-                 '- Not his own (Lex 2026-12-05: "a subagent prompt said this", "relayed in a kickoff", "a lane said this in the room", "a hook said this", "a reminder said this")\n'
-                 '- A command `set --reason "Lex 2026-12-07 rate raise"` answered "set: 60", and a card (Lex 2026-12-08, on a card\'s "Then it is told": "said in the room")\n'
-                 '- Elsewhere (Lex 2026-12-06: "said in a worktree\'s session", "said in another repo")\n')
-        r = self.drift("--only", "quote")
+                 "- Typed (Lex, 2026-12-18), queued (Lex 2026-12-01) and picked (owner, 2026-12-03); in a worktree (Lex, 2026-12-06), in the room (Lex, 2026-12-14).\n"
+                 "- Not his (Lex, 2026-12-02), (Lex, 2026-12-09), (Lex, 2026-12-10), (Lex, 2026-12-11), (Lex, 2026-12-05) and (owner, 2026-12-12).\n"
+                 '- Elsewhere (Lex, 2026-12-13), a lane in the room (Lex, 2026-12-15), and a command `set --reason "Lex 2026-12-07 rate raise"`.\n')
+        r = self.drift("--only", "source")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            'docs/TODO.md:4: quote: Lex 2026-12-01 "never said" is not in the owner\'s own chat lines',
-            'docs/TODO.md:4: quote: Lex 2026-12-02 "only a tool said this" is not in the owner\'s own chat lines',
-            'docs/TODO.md:6: quote: Lex 2026-12-05 "a subagent prompt said this" is not in the owner\'s own chat lines',
-            'docs/TODO.md:6: quote: Lex 2026-12-05 "relayed in a kickoff" is not in the owner\'s own chat lines',
-            'docs/TODO.md:6: quote: Lex 2026-12-05 "a lane said this in the room" is not in the owner\'s own chat lines',
-            'docs/TODO.md:6: quote: Lex 2026-12-05 "a hook said this" is not in the owner\'s own chat lines',
-            'docs/TODO.md:6: quote: Lex 2026-12-05 "a reminder said this" is not in the owner\'s own chat lines',
-            'docs/TODO.md:8: quote: Lex 2026-12-06 "said in another repo" is not in the owner\'s own chat lines'])
+            f"docs/TODO.md:4: source: Lex {day} has none of the owner's own chat lines on that day"
+            for day in ("2026-12-02", "2026-12-05", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12")] + [
+            f"docs/TODO.md:5: source: Lex {day} has none of the owner's own chat lines on that day"
+            for day in ("2026-12-13", "2026-12-15")])
 
     def test_a_clean_repo_passes_and_arguments_are_checked(self):
-        r = self.drift("--only", "evidence,worktree,gate,quote")
+        r = self.drift("--only", "evidence,worktree,gate,source")
         self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
         r = self.drift("--only", "bogus")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("--only takes evidence, worktree, gate, pr, jira, quote", r.stderr)
+        self.assertIn("--only takes evidence, worktree, gate, pr, jira, source", r.stderr)
         r = self.drift("docs/OTHER.md")
         self.assertEqual(r.returncode, 1)
         self.assertIn("docs/OTHER.md is not in drift.docs", r.stderr)
@@ -205,7 +200,7 @@ class Drift(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("docs: entries over their cap: 1 (lc team doc-limits)", r.stdout)
         self.assertIn("docs: drift 1 evidence, 0 worktree, 0 gate (lc team drift --only evidence,worktree,gate)", r.stdout)
-        self.assertIn("lc team drift --only pr,jira,quote", r.stdout)
+        self.assertIn("lc team drift --only pr,jira,source", r.stdout)
 
 
 if __name__ == "__main__":

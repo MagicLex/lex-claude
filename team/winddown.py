@@ -379,7 +379,7 @@ def doc_checks():
     print(f"docs: drift {counts} (lc team drift --only {','.join(LOCAL_DRIFT)})")
     for line in failed:
         print(f"docs: drift could not run {line}")
-    print("docs: run lc team drift --only pr,jira,quote for GitHub, Jira and the owner's quotes")
+    print("docs: run lc team drift --only pr,jira,source for GitHub, Jira and the owner's source dates")
 
 
 def screen_free(surface):

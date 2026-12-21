@@ -13,7 +13,8 @@ exits 1 on any finding, 2 when a check could not run, 0 otherwise. The kinds:
   pr         a pull request GitHub reads merged or closed, on a line that does
              not say so (open doc only)
   jira       a ticket Jira reads Done, on a line that does not say so (open doc only)
-  quote      an owner quote not found verbatim in the owner's own chat lines
+  source     an owner source "(Lex, <date>)" dated a UTC day with none of the
+             owner's own chat lines
 
 The repo sets it up in .claude/team.json:
   "drift": {"docs": ["docs/TODO.md", "docs/FIXLOG.md", "docs/OPS.md"],
@@ -30,8 +31,8 @@ The owner's own chat lines are the typed user turns, the lines typed while a
 session was busy and the picked answers to a session's questions in the Claude
 Code transcripts of the repo and its worktrees, plus the owner's lines in the
 room. A lane kickoff is not one, and neither is a line a hook wrote (a task
-notification, a system reminder). No Codex transcript is read, so a quote said
-in a Codex chat is reported as not found.
+notification, a system reminder). No Codex transcript is read, so a source whose
+day the owner spoke only in a Codex chat is reported.
 """
 
 import glob
@@ -48,7 +49,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import team  # noqa: E402
 
-KINDS = ("evidence", "worktree", "gate", "pr", "jira", "quote")
+KINDS = ("evidence", "worktree", "gate", "pr", "jira", "source")
 OWNER = os.environ.get("LC_IRC_OWNER") or "Lex"  # the owner's nick in the room and name in the docs
 ROOM_STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
 CLAUDE_HOMES = os.environ.get("LC_DRIFT_CLAUDE_HOMES")  # colon-separated; default every ~/.claude*
@@ -58,15 +59,6 @@ ID = re.compile(r"[A-Za-z0-9][\w.-]*\w")
 VERDICT = re.compile(r"^(\S+?)(?: [0-9a-f]{7,40})?: (PASS|FIX|REJECT)\b")
 PR = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)?[A-Za-z][\w.-]*)#(\d+)\b")
 SAYS_ENDED = re.compile(r"\b(merged|closed)\b", re.I)
-QUOTED = re.compile(r'"((?:[^"\\]|\\.)+)"')
-# The quote that follows is another party's: "to <a question>", "on a card's <its text>".
-NOT_OWNERS = re.compile(r"(?:\b(?:to|asked|ask|question|proposal)[:,]?|\w's)\s*$")
-FIRST_QUOTE_WITHIN, NEXT_QUOTE_WITHIN = 300, 120  # characters from the attribution, then from the last quote
-GAP = re.compile(r"\s*(?:\.\.\.|…|\[[^\]]*\])\s*")
-
-
-def squash(text):
-    return re.sub(r"\s+", " ", text.replace("’", "'").replace("“", '"').replace("”", '"')).strip()
 
 
 def lines_of(top, rel):
@@ -232,28 +224,11 @@ def jira(docs, cfg, top):
     return [f"{rel}:{n}: jira: {k} is Done in Jira" for n, k in cited if k in done]
 
 
-def owner_quotes(line):
-    """(date, quote) for each quote an owner attribution on the line carries: the quotes up to
-    the end of the parenthesis the attribution sits in, the next attribution, or a long gap."""
-    attributions = list(re.finditer(rf"\b(?:{re.escape(OWNER)}|[Oo]wner),? \(?(\d{{4}}-\d{{2}}-\d{{2}})", line))
-    out = []
-    for i, m in enumerate(attributions):
-        if len(re.findall(r'(?<!\\)"', line[:m.start()])) % 2:
-            continue  # the name and date are inside a quoted text, a command's argument for one
-        end = attributions[i + 1].start() if i + 1 < len(attributions) else len(line)
-        at, depth, reach = m.end(), 0, m.end() + FIRST_QUOTE_WITHIN
-        while at < min(end, reach):
-            q = QUOTED.match(line, at)
-            if q:
-                if not NOT_OWNERS.search(line[m.end():q.start()]):
-                    out.append((m.group(1), q.group(1).replace('\\"', '"')))
-                at, reach = q.end(), q.end() + NEXT_QUOTE_WITHIN
-                continue
-            depth += {"(": 1, ")": -1}.get(line[at], 0)
-            if depth < 0:
-                break
-            at += 1
-    return out
+def owner_sources(line):
+    """The date of each owner attribution on the line, "(Lex, 2026-12-21)" or "owner, 2026-12-21",
+    except one inside a quoted text, such as a command's argument."""
+    return [m.group(1) for m in re.finditer(rf"\b(?:{re.escape(OWNER)}|[Oo]wner),? \(?(\d{{4}}-\d{{2}}-\d{{2}})", line)
+            if not len(re.findall(r'(?<!\\)"', line[:m.start()])) % 2]
 
 
 def slug(path):
@@ -269,11 +244,11 @@ def transcript_dirs(top):
             if os.path.basename(d) == slug(main) or os.path.basename(d).startswith(beside)]
 
 
-def owner_lines(top, since):
-    """The owner's own chat lines, squashed, from transcripts changed since the day and from the room."""
+def owner_days(top, since):
+    """The UTC days of the owner's own chat lines, from transcripts changed since the day and from the room."""
     with open(os.path.join(HERE, "LANE.md"), encoding="utf-8") as f:
         kickoff = f.readline().strip()
-    said = []
+    days = set()
     for d in transcript_dirs(top):
         for path in glob.glob(os.path.join(d, "*.jsonl")):
             if os.path.getmtime(path) < since:
@@ -287,7 +262,7 @@ def owner_lines(top, since):
                         d_ = json.loads(raw)
                     except ValueError:
                         continue
-                    if d_.get("isSidechain"):
+                    if d_.get("isSidechain") or not isinstance(d_.get("timestamp"), str):
                         continue
                     if d_.get("type") == "queue-operation":
                         texts = [d_.get("content")]
@@ -299,33 +274,32 @@ def owner_lines(top, since):
                         texts += list(answers.values()) if isinstance(answers, dict) else []
                     else:
                         continue
-                    said += [t for t in texts if isinstance(t, str) and not t.lstrip().startswith((kickoff, "<task-notification>"))
-                             and "<system-reminder>" not in t]
+                    if any(isinstance(t, str) and t.strip() and not t.lstrip().startswith((kickoff, "<task-notification>"))
+                           and "<system-reminder>" not in t for t in texts):
+                        days.add(d_["timestamp"][:10])
     db = os.path.join(ROOM_STATE, "events.sqlite3")
     if os.path.exists(db):
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
-            said += [r[0] for r in con.execute("SELECT text FROM events WHERE nick = ?", (OWNER,))]
+            # A room event's id is its time in nanoseconds since the epoch.
+            days |= {time.strftime("%Y-%m-%d", time.gmtime(r[0] / 1e9))
+                     for r in con.execute("SELECT id FROM events WHERE nick = ?", (OWNER,))}
         finally:
             con.close()
-    return "\n".join(squash(t) for t in said)
+    return days
 
 
-def quote(docs, cfg, top):
-    cited = [(rel, n, day, q) for rel, lines in docs.items() for n, ln in lines for day, q in owner_quotes(ln)]
+def source(docs, cfg, top):
+    cited = [(rel, n, day) for rel, lines in docs.items() for n, ln in lines for day in owner_sources(ln)]
     if not cited:
         return []
-    first = min(time.mktime(time.strptime(day, "%Y-%m-%d")) for _, _, day, _ in cited)
-    said = owner_lines(top, first)
-    out = []
-    for rel, n, day, q in cited:
-        parts = [p for p in GAP.split(squash(q)) if p]
-        if not all(p in said for p in parts):
-            out.append(f'{rel}:{n}: quote: {OWNER} {day} "{q}" is not in the owner\'s own chat lines')
-    return out
+    first = min(time.mktime(time.strptime(day, "%Y-%m-%d")) for _, _, day in cited) - 86400
+    said = owner_days(top, first)
+    return [f"{rel}:{n}: source: {OWNER} {day} has none of the owner's own chat lines on that day"
+            for rel, n, day in sorted(set(cited)) if day not in said]
 
 
-CHECKS = {"evidence": evidence, "worktree": worktree, "gate": gate, "pr": pr, "jira": jira, "quote": quote}
+CHECKS = {"evidence": evidence, "worktree": worktree, "gate": gate, "pr": pr, "jira": jira, "source": source}
 
 
 def run(only=None, doc=None, cwd=None):

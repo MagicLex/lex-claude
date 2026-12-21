@@ -8,7 +8,7 @@ A session's context is finite, and accuracy drops as it fills. Text the work doe
 - One entry, one place. A glossary term, an invariant row or a TODO line has a cap (`docLimits` in `.claude/team.json`). Detail past the cap moves verbatim to a file of its own (`docs/context/<term>.md`, `docs/invariants/<section>.md`), and the entry keeps a summary and the path. A small file per entry lets a grep or a read land on a few KB.
 - A doc states what is true now. What changed and when goes in the commit message, so the git log is the archive of every change; history, measurements and superseded decisions go to the evidence folder or log the entry points at, never back into the living text.
 - Caps are checked by a program, not by reading: `lc team doc-limits` exits 1 on any entry over its cap. The gate runs it on every doc change and the memory lane at every wind-down.
-- One fact, one place. Other docs point to it and never copy it, so a change is made once. What a doc states about the world outside it (a path, a gate verdict, a pull request, a ticket, an owner quote) is checked by a program too: `lc team drift` exits 1 on any that no longer holds.
+- One fact, one place. Other docs point to it and never copy it, so a change is made once. What a doc states about the world outside it (a path, a gate verdict, a pull request, a ticket, an owner source date) is checked by a program too: `lc team drift` exits 1 on any that no longer holds.
 - Wide reads go to one subagent, which returns conclusions with pointers, not the text.
 - Keep the head of a prompt stable. Prompt caching then makes repeated reads cheap, though cached tokens still take room in the context.
 

@@ -635,9 +635,10 @@ In team mode:
   `worktree` (a cited path is gone), `gate` (a cited request has no verdict, or
   is cited as PASS and is not), `pr` and `jira` (GitHub reads it merged or
   closed, Jira reads it Done, on a line of the open doc that does not say so)
-  and `quote` (an owner quote that is not verbatim in the owner's own chat
-  lines: the Claude Code transcripts of the repo and its worktrees and the
-  room; no Codex transcript is read). It is read-only. `drift` in
+  and `source` (an owner source such as "(Lex, 2026-12-21)" dated a UTC day
+  with none of the owner's own chat lines: the Claude Code transcripts of the
+  repo and its worktrees and the room; no Codex transcript is read). It is
+  read-only. `drift` in
   `.claude/team.json` names the docs, the open doc, the evidence roots, the
   paths never touched, the repositories behind short names and the Jira
   projects (`team/drift.py`). `lc winddown status` ends with the doc-limits
