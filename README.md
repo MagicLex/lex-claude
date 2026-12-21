@@ -118,6 +118,9 @@ target's `projects/`, so both accounts append to one file. The old process is st
 Folder trust is accepted only where the source account already trusts the
 folder. Background agents, shells and monitors do not survive the move.
 Sessions move in parallel, each waiting up to 5 minutes for its resume.
+A copy into another organization's account gives the session a new id: its
+team role file (`lc-team/roles/<id>`) is copied to the new id, so the gate
+keeps its handover threshold (test: `python3 tests/integration_move_role.py`).
 A session with no cmux surface, or a surface that is gone, is left running
 and gets a printed resume command.
 `--dry-run` lists what would move.

@@ -57,6 +57,17 @@ if [ "${1:-}" = __rename ]; then
   exit 0
 fi
 
+# A copy into another organization's account gives the session a new id. The
+# team role (gate, memory, picard) is stored by session id, so it follows the
+# session here: without it the gate hands over at the default token threshold.
+#   move.sh __carry_role OLD_ID NEW_ID CWD
+if [ "${1:-}" = __carry_role ]; then
+  roles="$(git -C "$4" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/lc-team/roles" || exit 0
+  old=$(printf %s "$2" | tr 'a-z' 'A-Z') new=$(printf %s "$3" | tr 'a-z' 'A-Z')
+  if [ -f "$roles/$old" ] && [ -n "$new" ] && [ "$old" != "$new" ]; then cp "$roles/$old" "$roles/$new"; fi
+  exit 0
+fi
+
 # Answer one choice of a dialog: move the cursor with key $3 to the line
 # matching $2, then Enter. --force: cmux refuses keys to a surface that shows a dialog.
 pick() {
@@ -232,6 +243,14 @@ move_one() {
   done
   if [ "$copied" = 1 ] && [ "$name" != "?" ] && [ -n "${p2:-}" ]; then
     nohup "$0" __rename "$surface" "$p2" "$name" "$tgt" >/dev/null 2>&1 &
+  fi
+  if [ "$copied" = 1 ] && [ -n "${p2:-}" ]; then
+    new=""
+    for _ in $(seq 1 10); do
+      new=$(jq -r '.sessionId // empty' "$tgt/sessions/$p2.json" 2>/dev/null) || new=""
+      [ -z "$new" ] || break; sleep 1
+    done
+    [ -z "$new" ] || "$0" __carry_role "$id" "$new" "$cwd"
   fi
   if [ "$ok" = 1 ]; then echo "$([ "$restart" = 1 ] && echo restarted || echo moved) $name ($sid$([ "$copied" = 1 ] && echo ", copied: new session id")) on $surface"
   else echo "FAIL $name ($sid): no live session on $surface after 5 minutes; check it"; fi
