@@ -59,7 +59,7 @@ TEAM_ON=""
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on() else 1)' "$SELF_DIR/team" 2>/dev/null && TEAM_ON=1
 TEAM_READS=""
 [ -n "$TEAM_ON" ] && TEAM_READS=$(python3 "$SELF_DIR/team/team.py" first-reads 2>/dev/null | paste -sd ';' - | sed 's/;/; /g')
-[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads, untruncated, each in full or only the part named: $TEAM_READS. Each is read once: skip every one whose text this conversation already holds. Say in your first message that all are read. In the same first minute, title your cmux workspace '<your name> <up to 4 words of the work>', put your name in the brackets your predecessor held in the TODO file, and take over their claims (TEAM.md, Talking, Lifecycle of work, Claims). Then take over the briefed work, starting with the opening move you gave."
+[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads, untruncated, each in full or only the part named: $TEAM_READS. Each is read once: skip every one whose text this conversation already holds. Say in your first message that all are read. In the same first minute, title your cmux workspace with your name and up to 4 words of the work, put your name in the brackets your predecessor held in the TODO file, and take over their claims (TEAM.md, Talking, Lifecycle of work, Claims). Then take over the briefed work, starting with the opening move you gave."
 
 # Open the verified successor in a NEW terminal window running `claude --resume`.
 # macOS only: cmux (new workspace, via its CLI), iTerm, Terminal.app. A cmux that
@@ -68,8 +68,18 @@ TEAM_READS=""
 # shell) as the session's own command: no typing text into a shell that may not
 # be ready yet. Failures are reported on stderr, not swallowed. A silent
 # "opened" that did not is worse than a printed resume line.
+# The launcher's last line. lc claude passes --resume through with the pinned model + permission flags, so
+# predecessor and successor run in the same mode (cross-session messages between different permission modes are
+# held for approval). Raw claude if lc is not on PATH. %q at each level: the kickoff may hold any character.
+launch_line() {
+  local cmd
+  printf -v cmd 'claude --resume %q' "$1"
+  [ -z "$3" ] || printf -v cmd '%s %q' "$cmd" "$3"
+  printf 'cd %q && exec /bin/zsh -lic %q\n' "$2" "if command -v lc >/dev/null 2>&1; then lc $cmd; else $cmd; fi"
+}
+
 open_successor() {
-  local id="$1" dir="$2" kick="${3:+ \"$3\"}" app="" err qdir launcher
+  local id="$1" dir="$2" kick="$3" app="" err launcher
   launcher="$LATCH_DIR/$id.launch"   # separate line: `local a=$1 b=$a` expands $a before a is set
   case "$(uname -s 2>/dev/null)" in Darwin) ;; *) echo "   open: not macOS, no auto-open" >&2; return 1 ;; esac
   # A running cmux wins: a headless or resumed session lacks CMUX_SOCKET_PATH and may carry
@@ -86,8 +96,6 @@ open_successor() {
   fi
   [ "$app" = cmux ] || command -v osascript >/dev/null 2>&1 || { echo "   open: osascript missing" >&2; return 1; }
   mkdir -p "$LATCH_DIR" 2>/dev/null || return 1
-  # Single-quote the dir for the shell ('\'' escapes an embedded quote).
-  qdir=$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")
   {
     printf '#!/bin/bash\n'
     # The terminal app may itself have been launched from a Claude session and
@@ -98,16 +106,12 @@ open_successor() {
     else
       printf 'unset CLAUDE_CONFIG_DIR\n'
     fi
-    # lc claude passes --resume through with the pinned model + permission flags,
-    # so predecessor and successor run in the same mode (cross-session messages
-    # between different permission modes are held for approval). Raw claude if
-    # lc is not on PATH.
     if [ "$runtime" = codex ]; then
       local resume_cmd
       printf -v resume_cmd '%q ' python3 "$SELF_DIR/codex.py" resume "$id"
       printf 'cd %q && exec /bin/zsh -lic %q\n' "$dir" "$resume_cmd"
     else
-      printf "cd '%s' && exec /bin/zsh -lic 'if command -v lc >/dev/null 2>&1; then lc claude --resume %s%s; else claude --resume %s%s; fi'\n" "$qdir" "$id" "$kick" "$id" "$kick"
+      launch_line "$id" "$dir" "$kick"
     fi
   } > "$launcher" && chmod +x "$launcher" || { echo "   open: cannot write launcher $launcher" >&2; return 1; }
   case "$app" in
@@ -145,6 +149,11 @@ case "${1:-}" in
     ;;
   launch-dir)
     launch_dir
+    ;;
+
+  launch-line)
+    # The launcher's last line for a session id, a folder and a kickoff (default: the one a successor gets).
+    launch_line "${2:?session id}" "${3:?folder}" "${4-$KICKOFF}"
     ;;
   check)
     input=$(cat)

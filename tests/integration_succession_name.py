@@ -37,6 +37,40 @@ def workspace_title():
     return next((row.replace("  [selected]", "") for row in rows.splitlines() if ws in row), "")
 
 
+class LaunchLine(unittest.TestCase):
+    """The kickoff reaches claude as one argument, whatever it holds: a broken line opens a tab that never runs."""
+
+    def parts(self, *kick, folder=ROOT):
+        r = subprocess.run(["bash", os.path.join(ROOT, "succeed.sh"), "launch-line", "ID-1", folder, *kick],
+                           capture_output=True, text=True, timeout=30, cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for shell in ("bash", "zsh"):
+            self.assertEqual(subprocess.run([shell, "-n", "-c", r.stdout], capture_output=True, text=True).stderr, "")
+        # The real shells split it: zsh -lic's argument, then the words claude gets.
+        inner = subprocess.run(["bash", "-c", r.stdout.replace("exec /bin/zsh -lic", "printf %s", 1)],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertEqual(subprocess.run(["zsh", "-n", "-c", inner], capture_output=True, text=True).stderr, "")
+        raw = inner.split("; else ", 1)[1].rsplit("; fi", 1)[0]
+        self.assertIn("then lc " + raw + ";", inner)
+        out = subprocess.run(["zsh", "-c", "print -rN -- " + raw], capture_output=True, text=True, check=True).stdout
+        return out.split("\0")[:-1]
+
+    def test_the_kickoff_is_one_argument(self):
+        for kick in ("Go on.", "title it '<your name> <work>', then go", 'say "hi" to $HOME `id` \\ é; fi & (x)', "two\nlines"):
+            self.assertEqual(self.parts(kick), ["claude", "--resume", "ID-1", kick])
+        self.assertEqual(self.parts(""), ["claude", "--resume", "ID-1"])
+
+    def test_the_kickoff_a_successor_gets(self):
+        words = self.parts()
+        self.assertEqual(words[:3], ["claude", "--resume", "ID-1"])
+        self.assertEqual(len(words), 4)
+        self.assertTrue(words[3].startswith("Resumed after the handover:"))
+
+    def test_a_folder_with_a_quote(self):
+        with tempfile.TemporaryDirectory(prefix="it's a ") as d:
+            self.assertEqual(self.parts("Go on.", folder=d)[3], "Go on.")
+
+
 class FreeLaneName(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
