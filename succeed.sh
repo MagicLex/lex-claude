@@ -59,7 +59,7 @@ TEAM_ON=""
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import team; sys.exit(0 if team.is_on() else 1)' "$SELF_DIR/team" 2>/dev/null && TEAM_ON=1
 TEAM_READS=""
 [ -n "$TEAM_ON" ] && TEAM_READS=$(python3 "$SELF_DIR/team/team.py" first-reads 2>/dev/null | paste -sd ';' - | sed 's/;/; /g')
-[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads, untruncated, each in full or only the part named: $TEAM_READS. Each is read once: skip every one whose text this conversation already holds. Say in your first message that all are read. Then take over the briefed work, starting with the opening move you gave."
+[ -n "$TEAM_ON" ] && KICKOFF="Resumed after the handover: first read TEAM.md and the repo first reads, untruncated, each in full or only the part named: $TEAM_READS. Each is read once: skip every one whose text this conversation already holds. Say in your first message that all are read. In the same first minute, title your cmux workspace '<your name> <up to 4 words of the work>', put your name in the brackets your predecessor held in the TODO file, and take over their claims (TEAM.md, Talking, Lifecycle of work, Claims). Then take over the briefed work, starting with the opening move you gave."
 
 # Open the verified successor in a NEW terminal window running `claude --resume`.
 # macOS only: cmux (new workspace, via its CLI), iTerm, Terminal.app. A cmux that
