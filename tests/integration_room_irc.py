@@ -357,6 +357,17 @@ class Room(unittest.TestCase):
         self.assertEqual(text.count("d5-ask"), 1)
         self.assertEqual(re.findall(r"d5-(\d\d)\.", text), [f"{i:02d}" for i in range(36)])
 
+    def test_d6_a_notice_to_all_is_whole_and_wakes_nobody(self):
+        reader, sender = self.new_reader(), self.new_reader()
+        start = len(self.bridge_out())
+        self.say_as(sender, "@all Update: d6-notice " + "detail " * 100 + "notice-end")
+        time.sleep(WAKE_S + 1)
+        self.assertNotIn(f"wake {reader}:", self.bridge_out()[start:])
+        self.assertIn("notice-end", self.lc("hook", self.sids[reader], "--force").stdout)
+        self.say_as(sender, "detail " * 100 + "@all stop the d6 builds")
+        self.assertTrue(wait_for(lambda: f"wake {reader}:" in self.bridge_out()[start:], 10))
+        self.assertIn("stop the d6 builds", self.lc("hook", self.sids[reader], "--force").stdout)
+
     def test_e_ownership_conflicts_restart_and_unread_recovery(self):
         requester, target = self.new_reader(), self.new_reader()
         name = "race-" + uuid.uuid4().hex[:8]

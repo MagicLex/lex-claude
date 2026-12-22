@@ -1175,7 +1175,7 @@ class Bridge:
         rule 2): an @ to its nick, role or a topic it holds, its nick in a Need: call, a request it is party to,
         a release it waits for, @all, or an owner line that names it (its nick or its identity's name, with or without @) or names nobody and
         answers it: the line before it is this session's, or the owner's last line here in OWNER_TALK_S went to it.
-        A lane's Heard: or Update: line without a question asks nothing and wakes nobody.
+        A lane's Heard: or Update: line without a question asks nothing and wakes nobody, @all included.
         Every other line waits for the session's next hook read. The gate is woken by the owner only; the leash
         rings them itself."""
         if c.key in self.gone or not (c.cwd or codex_membership(c.key)) or event["sender"] == c.key or event["nick"] == c.nick:
@@ -1183,10 +1183,10 @@ class Bridge:
         owner, text, topics = event["nick"] == OWNER, event["text"], self.state.get(c.key, {})
         if c.role == "gate" and not owner:
             return False
-        if re.search(r"(?<![\w@])@all(?![\w-])", text, re.I):
-            return True
         if not owner and "?" not in text and re.match(r"(?:@[\w-]+[,:]?\s+)*(?:Heard|Update):", text):
             return False
+        if re.search(r"(?<![\w@])@all(?![\w-])", text, re.I):
+            return True
         if addressed(text, c.nick, c.role, topics):
             return True
         if event["verb"] == "Need:" and mentions(text, c.nick):
@@ -1794,7 +1794,7 @@ def hook_lines(args, events):
     replaced = {old for old, _ in superseded}
     rows = [r for r in rows if r[0] not in replaced]
     def own(nick, text):
-        return nick == owner or addressed(text, mine["nick"], mine.get("role", ""), topics)
+        return nick == owner or roll_call(text) or addressed(text, mine["nick"], mine.get("role", ""), topics)
 
     def cut(nick, text):
         return text if len(text) <= (HOOK_OWN_CHARS if own(nick, text) else HOOK_CHARS) else text[:HOOK_CHARS] + "…"

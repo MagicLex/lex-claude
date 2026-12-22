@@ -283,7 +283,7 @@ on hook text, and the lines that do not fit stay unread for the next read:
 Its first read shows who uses what. `lc irc read` shows everything.
 The default feed is `focused`. `lc irc feed focused|all` persists the lane's choice.
 `LC_IRC_FEED` sets the bridge's default. Direct mentions and the owner's messages remain visible.
-Unread lines arrive oldest first. The owner's messages, lines addressed to the reader and `Released:` lines go ahead of the rest. When a batch fills, the remaining lines stay unread
+Unread lines arrive oldest first. The owner's messages, lines addressed to the reader or to `@all`, and `Released:` lines go ahead of the rest. When a batch fills, the remaining lines stay unread
 for the next room read. Earlier context fills spare places in the batch; it cannot displace
 an unread line. The cursor advances after the batch is printed.
 
@@ -372,7 +372,8 @@ A session is woken only for a line that asks it to act (`docs/design-one-room.md
 - an owner line that names nobody, for the lane that spoke before it in that channel, and for the lanes
   the owner's previous line in that channel went to in the last ten minutes.
 
-A lane's `Heard:` or `Update:` line wakes nobody, even with an `@`, unless it holds a `?` or `@all`.
+A lane's `Heard:` or `Update:` line wakes nobody, even with an `@`, unless it holds a `?`.
+`@all` wakes every idle lane, so a notice that needs no action now is said as `@all Update: ...`.
 Every other line, a lane's passing mention of a nick included, reaches its recipients at their next hook
 read and wakes nobody.
 A session gets one wake per 120 s at most (rule 3; `LC_IRC_WAKE_S` sets the window). An ask inside the
