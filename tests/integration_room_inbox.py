@@ -586,6 +586,18 @@ wire_hook"""
         self.assertIn("room-inbox", main.read_text())
         self.assertEqual(oct(main.stat().st_mode & 0o777), "0o600")
 
+    def test_the_lock_beside_an_account_is_no_account(self):
+        for name in (".claude", ".claude-alt", ".claude-alt.lock"):
+            (self.home / name).mkdir(exist_ok=True)
+            (self.home / name / ".claude.json").write_text("{}")
+        (self.home / ".claude.json").write_text("{}")
+        listed = subprocess.run(["python3", "-c", "import accounts; print(*[p[0] for p in accounts.profiles()])"],
+                                cwd=ROOT, env=self.env, capture_output=True, text=True, check=True, timeout=30)
+        self.assertEqual(listed.stdout.split(), ["main", "alt"])
+        listed = subprocess.run(["bash", "-c", extract((ROOT / "mcp.sh").read_text(), ["accounts"]) + "\naccounts || true"],
+                                env=self.env, capture_output=True, text=True, check=True, timeout=30)
+        self.assertEqual(listed.stdout.split(), ["main", "alt"])
+
     def test_doctor_reports_an_invalid_settings_file_and_goes_on(self):
         (self.home / ".claude/settings.json").write_text("{}")
         (self.home / ".claude-alt/settings.json").write_text('{"hooks": ')

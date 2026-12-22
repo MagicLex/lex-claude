@@ -43,7 +43,8 @@ accounts() {
   [ -f "$HOME/.claude.json" ] && echo main
   local d
   for d in "$HOME"/.claude-*/; do
-    d="${d%/}"; [ -f "$d/.claude.json" ] && echo "${d##*/.claude-}"
+    d="${d%/}"
+    [[ "$d" != *.lock ]] && [ -f "$d/.claude.json" ] && echo "${d##*/.claude-}"
   done
 }
 email() { jq -r '.oauthAccount.emailAddress // "?"' "$(acct_json "$1")"; }

@@ -55,7 +55,8 @@ FULL = 99.5
 
 
 def profiles():
-    dirs = [d for d in glob.glob(f"{HOME}/.claude-*") if os.path.isdir(d)]
+    # Claude Code locks a config dir by making <dir>.lock beside it.
+    dirs = [d for d in glob.glob(f"{HOME}/.claude-*") if os.path.isdir(d) and not d.endswith(".lock")]
     out = [("main", f"{HOME}/.claude", f"{HOME}/.claude.json")]
     for d in sorted(dirs, key=lambda d: (len(d), d)):
         out.append((os.path.basename(d)[len(".claude-"):], d, f"{d}/.claude.json"))
