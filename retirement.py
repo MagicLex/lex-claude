@@ -144,6 +144,8 @@ def retire(runtime, parent):
                 saved["error"] = "predecessor process unavailable; terminal left untouched"
             else:
                 saved.pop("error", None)
+            # The process is stopped or gone for good, so the successor's hook has nothing left to retry.
+            (root(runtime) / f"{saved['successor']}.parent").unlink(missing_ok=True)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             saved["error"] = str(error)
         write(path, saved)
@@ -163,23 +165,29 @@ def hook(runtime, event):
     session = sid(event["session_id"])
     directory = root(runtime)
     parent_path = directory / f"{session}.parent"
-    if parent_path.exists():
+    try:
         parent = json.loads(parent_path.read_text())["parent"]
+    except FileNotFoundError:  # no predecessor, or a parallel call has just seen the handover end
+        parent = None
+    if parent:
         path = directory / f"{parent}.json"
         saved = json.loads(path.read_text())
-        current = binding(runtime, session)
         target = saved["target"]
+        if saved["closed"] or not target["process"]:
+            parent_path.unlink(missing_ok=True)  # nothing is left to retire
+            parent = None
+    if parent:
+        current = binding(runtime, session)
         # Verification subprocesses inherit the parent's terminal. Only a live
         # resume in another process and surface acknowledges the handover.
-        if (saved["successor"] == session and current["process"] and target["process"] and
+        if (saved["successor"] == session and current["process"] and
                 current["process"]["pid"] != target["process"]["pid"] and
                 (not target["surface"] or (current["surface"] and current["surface"] != target["surface"]))):
             if not saved["ready"]:
                 saved["ready"] = True
                 saved["successor_target"] = current
                 write(path, saved)
-            if not saved["closed"]:
-                launch_retirement(runtime, parent)
+            launch_retirement(runtime, parent)
     path = directory / f"{session}.json"
     if path.exists():
         saved = json.loads(path.read_text())

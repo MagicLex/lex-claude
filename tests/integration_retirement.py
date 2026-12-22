@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,10 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import retirement
+
+# The commands the harnesses run: Claude's goes through the shell gate.
+HOOK = {"claude": ["bash", str(ROOT / "retirement.sh")],
+        "codex": [sys.executable, str(ROOT / "retirement.py"), "hook", "codex"]}
 
 
 def cmux(*args):
@@ -46,8 +51,7 @@ def worker(runtime, role, directory, parent, child):
         subprocess.run([sys.executable, str(ROOT / "retirement.py"), "register", runtime, parent, child], check=True)
     else:
         event = {"session_id": session, "hook_event_name": "SessionStart"}
-        result = subprocess.run([sys.executable, str(ROOT / "retirement.py"), "hook", runtime],
-                                input=json.dumps(event), text=True, capture_output=True, check=True)
+        result = subprocess.run(HOOK[runtime], input=json.dumps(event), text=True, capture_output=True, check=True)
         info["hook"] = json.loads(result.stdout)
     retirement.write(home / f"{role}.json", info)
     time.sleep(120)
@@ -119,8 +123,9 @@ class RetirementIntegration(unittest.TestCase):
                 env = {k: v for k, v in os.environ.items() if not k.startswith(("CMUX_", "LEX_CLAUDE_"))}
                 env["HOME"] = str(home)
                 event = {"session_id": parent, "hook_event_name": "PreToolUse"}
-                result = subprocess.run([sys.executable, str(ROOT / "retirement.py"), "hook", runtime],
-                                        input=json.dumps(event), env=env, text=True, capture_output=True, check=True)
+                self.assertFalse(state.with_name(f"{child}.parent").exists())
+                result = subprocess.run(HOOK[runtime], input=json.dumps(event), env=env, text=True,
+                                        capture_output=True, check=True)
                 self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
                 revived = launch("revived")
                 wait_for(lambda: not any(w["id"] == revived["workspace_id"]
@@ -132,6 +137,62 @@ class RetirementIntegration(unittest.TestCase):
                     self.assertNotIn(workspace.lower(), existing)
                     subprocess.run(["cmux", "workspace", "close", workspace, "--force"],
                                    capture_output=True, timeout=10)
+
+    def test_the_gate_starts_python_only_for_a_session_with_a_handoff_file(self):
+        with tempfile.TemporaryDirectory(prefix="lc-retirement-test-") as directory:
+            state = Path(directory) / ".claude/lex-claude/state/.succession/retirement/claude"
+            state.mkdir(parents=True)
+            tools = Path(directory) / "bin"  # the real tools the gate needs, and no python3
+            tools.mkdir()
+            for tool in ("bash", "cat", "tr", "dirname"):
+                (tools / tool).symlink_to(shutil.which(tool))
+            env = {"HOME": directory, "PATH": str(tools)}
+            session = str(uuid.uuid4())
+
+            def gate(sid):
+                event = {"session_id": sid, "hook_event_name": "PreToolUse",
+                         "tool_input": {"session_id": str(uuid.uuid4()), "content": "x" * 300000}}
+                return subprocess.run(HOOK["claude"], input=json.dumps(event), env=env, text=True, capture_output=True, timeout=10)
+            silent = gate(session)
+            self.assertEqual((silent.returncode, silent.stdout, silent.stderr), (0, "", ""))
+            for suffix in (".parent", ".json"):
+                record = state / (session + suffix)
+                record.write_text("{}")
+                for sid in (session, session.upper()):
+                    self.assertIn("python3", gate(sid).stderr)
+                record.unlink()
+            self.assertEqual(gate(session).returncode, 0)
+
+    def test_a_finished_handover_leaves_nothing_to_retry(self):
+        dead = subprocess.Popen(["/bin/sleep", "0"])
+        dead.wait()
+        gone = {"pid": dead.pid, "ppid": 1, "started": "Mon Jan 1 00:00:00 2026", "tty": "??", "command": "/bin/sleep"}
+        with tempfile.TemporaryDirectory(prefix="lc-retirement-test-") as directory:
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("CMUX_", "LEX_CLAUDE_"))}
+            env["HOME"] = directory
+            state = Path(directory) / ".claude/lex-claude/state/.succession/retirement/claude"
+
+            def handover(**fields):
+                parent, child = str(uuid.uuid4()), str(uuid.uuid4())
+                saved = {"parent": parent, "successor": child, "ready": True, "closed": False,
+                         "target": {"process": gone, "surface": None, "workspace": None}, **fields}
+                retirement.write(state / f"{parent}.json", saved)
+                retirement.write(state / f"{child}.parent", {"parent": parent})
+                return parent, child, state / f"{child}.parent"
+            nobody = {"process": None, "surface": None, "workspace": None}
+            for fields in ({"closed": True}, {"ready": False, "target": nobody}):
+                parent, child, marker = handover(**fields)
+                subprocess.run(HOOK["claude"], input=json.dumps({"session_id": child, "hook_event_name": "PreToolUse"}),
+                               env=env, text=True, capture_output=True, check=True)
+                self.assertFalse(marker.exists(), fields)
+                self.assertTrue((state / f"{parent}.json").exists())
+            # The predecessor exited on its own: one attempt records it, and no later call tries again.
+            parent, child, marker = handover()
+            subprocess.run([sys.executable, str(ROOT / "retirement.py"), "retire", "claude", parent], env=env, check=True)
+            self.assertFalse(marker.exists())
+            saved = json.loads((state / f"{parent}.json").read_text())
+            self.assertEqual((saved["ready"], saved["closed"]), (True, False))
+            self.assertIn("unavailable", saved["error"])
 
     def test_claude_acknowledgement_retirement_and_revive_guard(self):
         self.exercise("claude")

@@ -527,6 +527,18 @@ wire_hook"""
         self.assertEqual(self.commands(main, "Stop"), [script + " --native-wait"])
         self.assertEqual(self.commands(main, "PreToolUse"), [script])
 
+    def test_the_retirement_gate_replaces_the_python_hook(self):
+        main = self.home / ".claude/settings.json"
+        events = ("SessionStart", "PreToolUse", "UserPromptSubmit")
+        old = f"python3 {self.home}/.claude/lex-claude/retirement.py hook claude"
+        main.write_text(json.dumps({"hooks": {e: [{"hooks": [{"type": "command", "command": old}]}] for e in events}}))
+        for _ in range(2):
+            self.assertEqual(self.wire().returncode, 0)
+        data = json.loads(main.read_text())["hooks"]
+        for event in events:
+            self.assertEqual([h["command"] for g in data[event] for h in g["hooks"] if "retirement" in h["command"]],
+                             [f"bash {self.home}/.claude/lex-claude/retirement.sh"], event)
+
 
 class Doctor(Base):
     def doctor(self, command):

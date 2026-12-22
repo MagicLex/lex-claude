@@ -273,7 +273,7 @@ wire_hook_file() {
   local tcmd="bash $INSTALL_DIR/retry.sh"
   local sucmd="bash $INSTALL_DIR/succeed.sh"
   local ncmd="bash $INSTALL_DIR/cmux-name.sh"
-  local rcmd="python3 $INSTALL_DIR/retirement.py hook claude"
+  local rcmd="bash $INSTALL_DIR/retirement.sh"
   local bcmd="python3 $INSTALL_DIR/team/subagent-brief.py"
   local fcmd="python3 $INSTALL_DIR/team/first-reads-guard.py"
   local ricmd="bash $INSTALL_DIR/room-inbox.sh"
@@ -381,7 +381,7 @@ wire_hook_file() {
     ] |
     reduce ["SessionStart", "PreToolUse", "UserPromptSubmit"][] as $event (. ;
       .hooks[$event] = [(.hooks[$event] // [])[] |
-        .hooks = [.hooks[]? | select(.command != $rcmd)] | select(.hooks | length > 0)] |
+        .hooks = [.hooks[]? | select((.command // "") | test("lex-claude/retirement") | not)] | select(.hooks | length > 0)] |
       .hooks[$event] += [{"hooks":[{"type":"command","command":$rcmd,"timeout":10}]}])
   ' "$SETTINGS" > "$out" && chmod "$mode" "$out" && mv "$out" "$SETTINGS"; then
     echo "hook: wired $SETTINGS"
