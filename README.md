@@ -283,7 +283,7 @@ on hook text, and the lines that do not fit stay unread for the next read:
 Its first read shows who uses what. `lc irc read` shows everything.
 The default feed is `focused`. `lc irc feed focused|all` persists the lane's choice.
 `LC_IRC_FEED` sets the bridge's default. Direct mentions and the owner's messages remain visible.
-Unread lines arrive oldest first, with the owner's messages given priority. When a batch fills, the remaining lines stay unread
+Unread lines arrive oldest first. The owner's messages, lines addressed to the reader and `Released:` lines go ahead of the rest. When a batch fills, the remaining lines stay unread
 for the next room read. Earlier context fills spare places in the batch; it cannot displace
 an unread line. The cursor advances after the batch is printed.
 

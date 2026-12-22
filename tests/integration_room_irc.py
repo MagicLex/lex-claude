@@ -336,6 +336,25 @@ class Room(unittest.TestCase):
         self.assertIn("unread lines remain", blocks[0])
         self.assertEqual(re.findall(r"d4-(\d\d)\.", "".join(blocks)), [f"{i:02d}" for i in range(14)])
 
+    def test_d5_a_line_to_the_reader_passes_a_backlog_of_talk(self):
+        reader, sender = self.new_reader(), self.new_reader()
+        self.ask(reader, "join", "", "#room-backlog")
+        self.lc("hook", self.sids[reader], "--force")
+        for i in range(36):
+            self.say_as(sender, f"d5-{i:02d}. " + "talk " * 70, "#room-backlog")
+        self.say_as(sender, f"@{reader} d5-ask: is the build done?")
+        blocks = []
+        while len(blocks) < 6:
+            got = self.lc("hook", self.sids[reader], "--force").stdout
+            if not got:
+                break
+            blocks.append(got)
+        self.assertIn("d5-ask", blocks[0])
+        self.assertIn("unread lines remain", blocks[0])
+        text = "".join(blocks)
+        self.assertEqual(text.count("d5-ask"), 1)
+        self.assertEqual(re.findall(r"d5-(\d\d)\.", text), [f"{i:02d}" for i in range(36)])
+
     def test_e_ownership_conflicts_restart_and_unread_recovery(self):
         requester, target = self.new_reader(), self.new_reader()
         name = "race-" + uuid.uuid4().hex[:8]

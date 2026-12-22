@@ -1793,9 +1793,11 @@ def hook_lines(args, events):
             latest[key] = ts
     replaced = {old for old, _ in superseded}
     rows = [r for r in rows if r[0] not in replaced]
+    def own(nick, text):
+        return nick == owner or addressed(text, mine["nick"], mine.get("role", ""), topics)
+
     def cut(nick, text):
-        own = nick == owner or addressed(text, mine["nick"], mine.get("role", ""), topics)
-        return text if len(text) <= (HOOK_OWN_CHARS if own else HOOK_CHARS) else text[:HOOK_CHARS] + "…"
+        return text if len(text) <= (HOOK_OWN_CHARS if own(nick, text) else HOOK_CHARS) else text[:HOOK_CHARS] + "…"
 
     def fit(queue, size=0):
         """The rows from the head of the queue that one block holds; the rest stay unread."""
@@ -1807,7 +1809,8 @@ def hook_lines(args, events):
             got.append(r)
         return got, size
 
-    priority = [r for r in rows if r[2] == owner and r[0] in archive]
+    # A backlog of talk must not hold back a line for this lane, nor the release it waits for.
+    priority = [r for r in rows if r[0] in archive and (own(r[2], r[3]) or archive[r[0]]["verb"] == "Released:")]
     chosen, size = fit((priority + [r for r in rows if r not in priority])[:HOOK_LINES])
     pending = len(rows) - len(chosen)
     omitted = [r[0] for r in rows if r not in chosen]
