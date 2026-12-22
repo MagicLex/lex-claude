@@ -79,6 +79,8 @@ class Room(unittest.TestCase):
         # The interpreter lc irc up gives launchd: the bridge must run on it, whatever runs the test.
         cls.bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=cls.env, stdout=cls.out, stderr=subprocess.STDOUT)
         assert wait_for(lambda: len(cls.nicks()) >= len(cls.names)), "the bridge did not bring every session in"
+        # The bridge writes its session list before it opens its socket.
+        assert wait_for(lambda: os.path.exists(os.path.join(cls.state, "bridge.sock"))), "the bridge opened no socket"
 
     @classmethod
     def tearDownClass(cls):
