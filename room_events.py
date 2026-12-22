@@ -127,14 +127,18 @@ class Events:
 
     def want_wake(self, sid, event, window):
         """Queue one wake for an event that asks sid to act: due now, or at the end of the window that
-        sid's last wake opened. A wake already queued carries the later events too."""
+        sid's last wake opened. A wake already queued carries the later events too, and comes forward for
+        an event with a shorter window."""
         now = time.time_ns()
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO deliveries(event,recipient) VALUES (?,?)", (event["id"], sid))
             row = self.db.execute("SELECT last,due FROM wakes WHERE recipient=?", (sid,)).fetchone()
-            if row and row["due"]:
-                return None
             due = max(now, (row["last"] if row else 0) + window)
+            if row and row["due"]:
+                if due >= row["due"]:
+                    return None
+                self.db.execute("UPDATE wakes SET due=? WHERE recipient=?", (due, sid))
+                return due
             self.db.execute("""INSERT INTO wakes(recipient,due,event,channel,nick) VALUES (?,?,?,?,?)
                 ON CONFLICT(recipient) DO UPDATE SET due=excluded.due, event=excluded.event,
                 channel=excluded.channel, nick=excluded.nick""",

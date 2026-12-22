@@ -86,6 +86,7 @@ SCAN_S = 5
 GONE_S = 600
 HOOK_FLOOR_S = 60
 WAKE_S = int(os.environ.get("LC_IRC_WAKE_S") or 120)  # one wake per session per window (docs/design-one-room.md, rule 3)
+OWNER_WAKE_S = WAKE_S / 24  # 5 s: the owner's line wakes at once, and a burst of their lines rides one wake
 OWNER_TALK_S = 600  # an owner line to nobody continues the owner's last line in that channel this long
 ROLE_GROUPS = {g for role in ROLES if role != "lane" for g in (role, role + "s")}  # @picard, @leads, @memory...
 HEAD_EVERY = 3600  # seconds between full how-to headers in one session's hook output
@@ -1153,7 +1154,7 @@ class Bridge:
         asked = {c.key for c in list(self.clients.values()) if self.asks(c, event)}
         for key in asked:
             if self.clients[key].cwd:
-                due = self.events.want_wake(key, event, WAKE_S * 10**9)
+                due = self.events.want_wake(key, event, int((OWNER_WAKE_S if nick == OWNER else WAKE_S) * 10**9))
                 if due:
                     asyncio.get_running_loop().call_later(max(0, due - time.time_ns()) / 1e9, self.fire_wakes)
         self.fire_wakes()
@@ -1320,8 +1321,9 @@ class Bridge:
                 previous = self.codex_wakes.get(key, {})
                 from codex import room_idle
                 home = self.codex_env.get(key, {}).get("home") or os.path.expanduser("~/.codex")
+                window = OWNER_WAKE_S if any(r["nick"] == OWNER for r in asks) else WAKE_S
                 if (asks and previous.get("status") != "queued" and previous.get("event") != event_id(asks[0]["id"])
-                        and time.time_ns() - self.events.last_wake(key) >= WAKE_S * 10**9 and room_idle(key[6:], home)):
+                        and time.time_ns() - self.events.last_wake(key) >= window * 10**9 and room_idle(key[6:], home)):
                     self.codex_waking.add(key)
                     self.events.woke(key)
                     asyncio.ensure_future(self.wake_codex(c, asks[0]["id"]))

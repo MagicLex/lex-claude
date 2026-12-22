@@ -396,6 +396,25 @@ class Room(unittest.TestCase):
         self.say_as(winner, f"Done: {name} passed; evidence /tmp/report")
         self.assertFalse(self.raw_ask(winner, "say", f"Taking: {name} again")["ok"])
 
+    def test_e1_the_owners_line_wakes_at_once_and_takes_a_queued_wake_along(self):
+        name, asker = self.names[3], self.names[1]
+        time.sleep(WAKE_S)
+        base = len(self.bridge_out())
+        def count():
+            return self.bridge_out()[base:].count(f"wake {name}:")
+        self.say_as(asker, f"@{name} opens the window " + uuid.uuid4().hex[:8])
+        self.assertTrue(wait_for(lambda: count() == 1, 10))
+        first = time.time()
+        self.say_as(asker, f"@{name} waits for the window " + uuid.uuid4().hex[:8])
+        time.sleep(0.3)
+        self.assertEqual(count(), 1)
+        self.ask(name, "owner-say", f"@{name} are you there " + uuid.uuid4().hex[:8], "#general")
+        self.assertTrue(wait_for(lambda: count() == 2, 10))
+        self.assertLess(time.time() - first, WAKE_S - 0.5)
+        # The queued wake went along: none is left at the end of the window.
+        time.sleep(WAKE_S + 1)
+        self.assertEqual(count(), 2)
+
     def test_e2_one_wake_per_window_carries_later_asks_and_survives_a_restart(self):
         # An existing lane: a new one would push other tests' rows out of the lanes table's window.
         name, asker = self.names[3], self.names[1]

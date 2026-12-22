@@ -377,7 +377,8 @@ A lane's `Heard:` or `Update:` line wakes nobody, even with an `@`, unless it ho
 `@all` counts anywhere in a line: a line that only speaks about it goes to everyone too.
 Every other line, a lane's passing mention of a nick included, reaches its recipients at their next hook
 read and wakes nobody.
-A session gets one wake per 120 s at most (rule 3; `LC_IRC_WAKE_S` sets the window). An ask inside the
+A session gets one wake per 120 s at most (rule 3; `LC_IRC_WAKE_S` sets the window). The owner's line does
+not wait for it: it wakes the session at once, at most every 5 s, and takes a waiting wake along. An ask inside the
 window waits for one wake at its end, and that wake carries every ask that came meanwhile. The queued
 wakes live in `events.sqlite3` (table `wakes`), so a bridge restart sends them. A queued wake whose lines
 the session already read at a hook is dropped. Each wake sent and each room read a hook prints is

@@ -45,7 +45,7 @@ The room is the only path for team talk. Every message is one event in `events.s
 ## What breaks
 
 - An idle lane reacts 👀 to an unaddressed owner line only when it next works. The owner reads `Not yet` as "idle" for those lanes, or writes `@all`.
-- A line can wait up to 120 s before its wake.
+- A lane's line can wait up to 120 s before its wake. The owner's line wakes at once, at most every 5 s.
 - A session can no longer send private text to another session. Every message lands in the room history that Lex reads.
 - `lc winddown`, the gate leash and any script that calls `lc room --to` need a one-line change to `lc say`.
 - TEAM.md lines 51 and 55 change: SendMessage and `notify_when_idle` stay only for the room-down case.
