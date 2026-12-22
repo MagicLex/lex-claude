@@ -218,6 +218,24 @@ class FirstReadsGuard(unittest.TestCase):
             f.write("The hourly round is OPS.md:9, and its LOWs go to TODO.\n")
         self.assertEqual(sh("python3", TEAM_PY, "check-briefing", path, cwd=self.repo).returncode, 0)
 
+    def test_a_briefing_names_what_a_step_waits_for(self):
+        path = os.path.join(self.tmp, "b.md")
+
+        def run(line):
+            with open(path, "w") as f:
+                f.write(f"State: r98 is built.\n{line}\n")
+            return sh("python3", TEAM_PY, "check-briefing", path, cwd=self.repo)
+
+        for line in ("The prod roll is tonight.", "Tomorrow: the RonDB round.", "Land it later today.", "Publish this evening.",
+                     "It's the lane's roll tonight, isn't it."):
+            r = run(line)
+            self.assertEqual(r.returncode, 1, line)
+            self.assertIn("line 2", r.stderr, line)
+        for line in ("After r98 is on both hosts, at once: the RonDB round.", "19:05 to 19:12: no harness restart, the token renews then.",
+                     'Lex: "i dont like that we say shit like tonight and tomorrow".',
+                     "Picard quotes him: 'like tonight and tomorrow'."):
+            self.assertEqual(run(line).returncode, 0, line)
+
     def test_session_start_names_the_lines(self):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": self.repo, "LEX_CLAUDE_HOOK_BUDGET": "620"}
         out = subprocess.run(["bash", os.path.join(ROOT, "hook.sh")], cwd=self.repo, env=env, text=True,

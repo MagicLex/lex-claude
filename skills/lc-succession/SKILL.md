@@ -69,7 +69,9 @@ Steps, in order:
      this project is (one line); the task actually in flight and its true state
      (what IS, not what was tried); decisions made this session not yet obvious
      from git; any trap (server-side state, a pending choice, a gotcha). Keep it
-     to what a fresh agent needs to continue without re-deriving. Do not restate
+     to what a fresh agent needs to continue without re-deriving. A next step names
+     what it waits for ("after X, at once"), never "tonight" or "tomorrow", which a
+     successor reads as an order to wait. Do not restate
      rules/identity. The successor loads those and the master verifies them.
    - **In a team repo (`lc team on`)** the briefing's first line tells the
      successor to read TEAM.md and the repo's first reads, untruncated, as

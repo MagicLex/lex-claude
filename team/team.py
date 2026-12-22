@@ -12,7 +12,8 @@
   lc team get <doc> <term|line>  one entry of a doc: a bold term's block, or the entry at a line
   lc team doc-limits [doc]       list the entries over the docLimits caps of team.json; exit 1 on any
   lc team drift [--only KIND,..] [doc]  list doc facts that no longer hold (team/drift.py); exit 1 on any
-  lc team check-briefing <file>  fail when a briefing asks for more of a doc than its first-read section
+  lc team check-briefing <file>  fail when a briefing asks for more of a doc than its first-read section,
+                                 or times a step with "tonight", "tomorrow" and the like
   lc team lane-prompt            the lane kickoff text, task on stdin
   lc team brief                  the subagent brief: TEAM.md's section plus the repo's lines
 
@@ -200,6 +201,19 @@ def doc_limits(only=None, cwd=None):
     return bad
 
 
+RELATIVE_TIME = re.compile(r"\b(?:tonight|tomorrow|this (?:evening|afternoon)|later today)\b", re.I)
+
+
+def relative_time(text):
+    """The complaint when a briefing times a step by the day. Quoted words are someone else's and pass."""
+    for n, line in enumerate(text.split("\n"), 1):
+        m = RELATIVE_TIME.search(re.sub(r'"[^"]*"|“[^”]*”|`[^`]*`|(?<!\w)\'[^\']*\'(?!\w)', "", line))
+        if m:
+            return (f"briefing line {n} says \"{m.group(0)}\", which a successor reads as an order to wait: write what the "
+                    "step waits for, \"after X, at once\" (TEAM.md, Subagents and context)")
+    return None
+
+
 def check_briefing(text, cwd=None):
     """The complaint when the line that lists the first reads asks for more of a doc than its section.
     A line lists them when it names two others; a later mention on it is a pointer, not a first read."""
@@ -332,7 +346,8 @@ def main(argv):
         if len(args) != 1:
             die("check-briefing <file>")
         with open(args[0], encoding="utf-8") as f:
-            complaint = check_briefing(f.read())
+            text = f.read()
+        complaint = check_briefing(text) or relative_time(text)
         if complaint:
             die(complaint)
         return 0

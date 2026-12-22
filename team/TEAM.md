@@ -126,7 +126,7 @@ A finding blocks only when it names a concrete failure on a path the product run
 - A rule every subagent needs goes in the Subagent brief below, or the repo's `subagentBrief`, never into each brief: a hook prepends both to every Agent prompt.
 - Never resume an agent past about 150k context: start a fresh one with a short brief.
 - A memory file is written only when the owner asks for it. Everything else goes in docs.
-- No time estimates: report state and next action.
+- No time estimates: report state and next action. In the room, TODO lines, briefs, handovers and gate requests, a next step names what it waits for and starts as soon as that is done ("after X, at once"), never "tonight", "tomorrow" or "later today": a successor reads those as an order to wait (owner, 2026-12-22). A clock time stands only for a real limit, with its reason.
 
 ## Closing
 
