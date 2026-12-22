@@ -691,11 +691,11 @@ class Bridge:
         return next((c.repo for c in self.clients.values() if c.repo and chan in repo_views(c.repo)), "")
 
     def who(self, topic="", but=""):
-        """One line per topic: who uses it and who waits for it."""
+        """One line per topic: who uses it and who waits for it. An absent Codex member's marks come back with it."""
         by = {}
         for key, topics in self.state.items():
             c = self.clients.get(key)
-            if c is None or key == but:
+            if c is None or key == but or not self.present(c):
                 continue
             for t, (state, since, _) in topics.items():
                 by.setdefault(t, {}).setdefault(state, []).append(f"{c.nick} ({time.strftime('%H:%M', time.localtime(since))})")

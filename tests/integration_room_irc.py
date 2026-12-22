@@ -1342,6 +1342,8 @@ w.hook_timer(500, 1, 1, "check", "")
                                   capture_output=True, text=True, timeout=10)
 
         self.assertEqual(command("join", "#general").returncode, 0)
+        self.assertEqual(command("say", "Using: idle-probe a mark").returncode, 0)
+        self.assertIn("idle-probe", self.lc("who").stdout)
         self.bridge.terminate()
         self.bridge.wait(10)
         # Shorten only the clock thresholds, using the real bridge and IRC server.
@@ -1357,6 +1359,7 @@ w.hook_timer(500, 1, 1, "check", "")
             # An idle Codex member leaves the lists and IRC channels and keeps its deliveries.
             self.assertTrue(wait_for(lambda: self.nicks().get(key, {}).get("present") is False), self.nicks().get(key))
             self.assertNotIn(self.nicks()[key]["nick"] + "\t", self.lc("status").stdout)
+            self.assertNotIn("idle-probe", self.lc("who").stdout)
             self.assertEqual(self.lc("say", "Codex idle delivery probe", sender="Lex").returncode, 0)
             self.assertIn("Codex idle delivery probe", command("poll").stdout)
             self.assertEqual(command("leave").returncode, 0)
