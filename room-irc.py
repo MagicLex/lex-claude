@@ -91,6 +91,9 @@ ROLE_GROUPS = {g for role in ROLES if role != "lane" for g in (role, role + "s")
 HEAD_EVERY = 3600  # seconds between full how-to headers in one session's hook output
 HOOK_LINES = 40
 HOOK_CHARS = 300
+HOOK_OWN_CHARS = 1200  # a line addressed to the reader, or the owner's, is whole up to here
+HOOK_BLOCK_CHARS = 7500  # of lines in one block: Claude Code cuts hook text over 10,000 characters to a 2,000 preview
+READ_LINES = 20  # lc irc read without -n
 FEED = os.environ.get("LC_IRC_FEED", "focused")
 CONTEXT_LINES = 3  # the lines before a talk line that go with it, each cut at CONTEXT_CHARS
 CONTEXT_CHARS = 200
@@ -861,6 +864,11 @@ class Bridge:
         addresses = set(re.findall(r"(?<![\w@])@([A-Za-z0-9_-]+)", text.lower()))
         if repo is None:
             repo = self.repo_of(chan)  # a call in a repo's own channel reaches that repo's subscribers only
+        # A line with an @ to one live lane is theirs. Saying one line in a repo's channel makes a lane its member,
+        # so neither that membership nor the default Need: subscription passes such a line on to the others.
+        # An @ to several lanes is a broadcast ("every lane, ... @a @b") and goes to every subscriber.
+        named = {k for k, x in self.clients.items() if k != sender and k not in self.gone and
+                 addressed(text, x.nick, x.role, self.state.get(k, {}))}
         for key, c in self.clients.items():
             if key == sender or key in self.gone:
                 continue
@@ -880,8 +888,12 @@ class Bridge:
                 interested |= matches(scoped, verb, req["id"]) or matches(scoped, verb, req["topic"])
                 interested |= req["topic"] in topics
             else:
+                theirs = len(named) == 1 and key not in named and self.feeds.get(key, FEED) != "all"
+                if verb == "Need:" and (theirs or topic == OWNER.lower()):
+                    words = [w for w in words if w != "Need:"]
                 interested = (not repo or c.repo == repo) and (matches(words, verb, topic) or topic in topics)
-                interested |= not verb and (chan in c.chans and chan != "#general" or
+                interested |= verb == "Need:" and topic == OWNER.lower() and "#lex" in c.chans
+                interested |= not verb and (chan in c.chans and chan != "#general" and not (theirs and self.repo_of(chan)) or
                                              self.feeds.get(key, FEED) == "all" and chan == "#general")
             interested |= mentions(text, c.nick, c.role, topics) or "@all" in text
             interested |= owner and not req and ("all" in addresses or not addresses and (chan == "#general" or chan in c.chans))
@@ -1163,6 +1175,7 @@ class Bridge:
         rule 2): an @ to its nick, role or a topic it holds, its nick in a Need: call, a request it is party to,
         a release it waits for, @all, or an owner line that names it (its nick or its identity's name, with or without @) or names nobody and
         answers it: the line before it is this session's, or the owner's last line here in OWNER_TALK_S went to it.
+        A lane's Heard: or Update: line without a question asks nothing and wakes nobody.
         Every other line waits for the session's next hook read. The gate is woken by the owner only; the leash
         rings them itself."""
         if c.key in self.gone or not (c.cwd or codex_membership(c.key)) or event["sender"] == c.key or event["nick"] == c.nick:
@@ -1170,7 +1183,11 @@ class Bridge:
         owner, text, topics = event["nick"] == OWNER, event["text"], self.state.get(c.key, {})
         if c.role == "gate" and not owner:
             return False
-        if addressed(text, c.nick, c.role, topics) or re.search(r"(?<![\w@])@all(?![\w-])", text, re.I):
+        if re.search(r"(?<![\w@])@all(?![\w-])", text, re.I):
+            return True
+        if not owner and "?" not in text and re.match(r"(?:@[\w-]+[,:]?\s+)*(?:Heard|Update):", text):
+            return False
+        if addressed(text, c.nick, c.role, topics):
             return True
         if event["verb"] == "Need:" and mentions(text, c.nick):
             return True
@@ -1628,7 +1645,7 @@ def cmd_say(args):
 def cmd_read(args):
     chan, rest = chan_and_rest(args)
     chan = chan or "#general"
-    n = int(rest[1]) if len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() else 50
+    n = int(rest[1]) if len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() else READ_LINES
     for ts, nick, text, _ in list(lines(chan))[-n:]:
         print(f"{time.strftime('%m-%d %H:%M', time.localtime(ts / 1e9))} {nick}: " + text.replace("\n", "\n    "))
 
@@ -1776,9 +1793,23 @@ def hook_lines(args, events):
             latest[key] = ts
     replaced = {old for old, _ in superseded}
     rows = [r for r in rows if r[0] not in replaced]
-    pending = max(0, len(rows) - HOOK_LINES)
+    def cut(nick, text):
+        own = nick == owner or addressed(text, mine["nick"], mine.get("role", ""), topics)
+        return text if len(text) <= (HOOK_OWN_CHARS if own else HOOK_CHARS) else text[:HOOK_CHARS] + "…"
+
+    def fit(queue, size=0):
+        """The rows from the head of the queue that one block holds; the rest stay unread."""
+        got = []
+        for r in queue:
+            size += len(cut(r[2], r[3])) + 60  # its time, channel, nick and event id
+            if got and size > HOOK_BLOCK_CHARS:
+                break
+            got.append(r)
+        return got, size
+
     priority = [r for r in rows if r[2] == owner and r[0] in archive]
-    chosen = (priority + [r for r in rows if r not in priority])[:HOOK_LINES]
+    chosen, size = fit((priority + [r for r in rows if r not in priority])[:HOOK_LINES])
+    pending = len(rows) - len(chosen)
     omitted = [r[0] for r in rows if r not in chosen]
     next_seen = min(omitted) - 1 if omitted else cutoff
     rows = chosen
@@ -1787,7 +1818,7 @@ def hook_lines(args, events):
     for key in shown:
         context.update(extra.get(key, {}))
     spare = HOOK_LINES - len(rows)
-    rows += [row for key, row in sorted(context.items()) if key not in shown][:spare]
+    rows += [] if pending else fit([row for key, row in sorted(context.items()) if key not in shown][:spare], size)[0]
     rows.sort()
     if rows or (first and every.get("_who")):
         # The how-to text goes in full once per HEAD_EVERY per session (and after a restart of the hook state);
@@ -1820,7 +1851,7 @@ def hook_lines(args, events):
             head += "\nIn use now (lc irc who):\n" + every["_who"]
         more = f"\n({pending} unread lines remain for the next room read)" if pending else ""
         body = "\n".join(
-            f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {text[:HOOK_CHARS]}{'…' if len(text) > HOOK_CHARS else ''}" +
+            f"{time.strftime('%H:%M', time.localtime(ts / 1e9))} {chan} {nick}: {cut(nick, text)}" +
             (f" [{event_id(ts)}]" if ts in archive else "")
             for ts, chan, nick, text in rows)
         output = f"{head}\n{body}{more}"

@@ -203,7 +203,7 @@ is unavailable. `lc irc up` and `lc doctor` use the same check.
 lc say "Using: dev0 the EAR build, about 20 min"    # a call: the room files it by its verb
 lc say "does anyone hold hopsabl2?"                  # talk: goes to #general
 lc say '#lead-hopsable-70' "Landed: abc1234 sidebar" # a named channel
-lc irc read [#chan] [-n 50]                          # read a channel back
+lc irc read [#chan] [-n 20]                          # read a channel back
 ```
 
 A message can hold several lines (`lc say` keeps the line breaks), `**bold**` and `` `code` ``.
@@ -262,9 +262,14 @@ the sender's `#<repo>` and `#<repo>-gate`. A session outside a team repo keeps `
 #### What a lane gets
 
 A lane reads the room through the `room-inbox.sh` hook, at a tool call or a prompt, at most once
-a minute, as a `[room]` block of 40 lines at most, each cut at 300 characters:
+a minute, as a `[room]` block of 40 lines at most. A line addressed to it, or the owner's, is whole up to
+1200 characters; any other line is cut at 300. A block stays under Claude Code's 10,000 character limit
+on hook text, and the lines that do not fit stay unread for the next read:
 
-- talk in the channels it joined (a lead's, a topic's); general talk also arrives with `lc irc feed all`;
+- talk in the channels it joined (a lead's, a topic's); general talk also arrives with `lc irc feed all`.
+  In `#<repo>` and `#<repo>-gate`, a line with an `@` to one live lane reaches that lane only, and so
+  does a `Need:` call with one; `lc irc feed all` brings the rest;
+- `Need: Lex` asks, for the members of `#lex` only;
 - the lines whose verb or topic it is subscribed to: `Need:`, `Taking:`, `Dropped:` at first;
   `lc irc sub WORD...` adds a verb (`Landed:`), topic (`dev0`), or exact pair (`Released:@dev0`);
   `--once` ends a subscription when a matching event is queued, `--ttl SECONDS` sets its lifetime;
@@ -367,6 +372,7 @@ A session is woken only for a line that asks it to act (`docs/design-one-room.md
 - an owner line that names nobody, for the lane that spoke before it in that channel, and for the lanes
   the owner's previous line in that channel went to in the last ten minutes.
 
+A lane's `Heard:` or `Update:` line wakes nobody, even with an `@`, unless it holds a `?` or `@all`.
 Every other line, a lane's passing mention of a nick included, reaches its recipients at their next hook
 read and wakes nobody.
 A session gets one wake per 120 s at most (rule 3; `LC_IRC_WAKE_S` sets the window). An ask inside the

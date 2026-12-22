@@ -279,6 +279,63 @@ class Room(unittest.TestCase):
         self.say_as(sender, "plain room chatter after opting in")
         self.assertIn("after opting in", self.lc("hook", self.sids[reader], "--force").stdout)
 
+    def test_d2_a_line_to_one_lane_stays_out_of_the_other_inboxes(self):
+        reader, target, sender = self.new_reader(), self.new_reader(), self.new_reader()
+        # One line said in the repo's channels makes the reader a member of both.
+        self.say_as(reader, "Filed: d2-id", "")
+        self.say_as(reader, "Taking: d2-work a fix", "")
+        self.assertTrue(wait_for(lambda: {"#repo", "#repo-gate"} <= set(self.nicks()[self.sids[reader]]["chans"])))
+        self.say_as(sender, f"@{target} d2-verdict: PASS.", "#repo-gate")
+        self.say_as(sender, f"@{target} d2-aside", "#repo")
+        self.say_as(sender, f"Need: @{target} d2-need", "")
+        self.say_as(sender, "Need: Lex d2-owner-ask", "")
+        self.say_as(sender, "d2-for-everyone", "#repo")
+        self.say_as(sender, "Need: d2-open-ask from anyone", "")
+        self.say_as(sender, f"Need: every lane d2-broadcast @{target} @{self.names[1]}", "")
+        got, theirs = (self.lc("hook", self.sids[n], "--force").stdout for n in (reader, target))
+        for word in ("d2-verdict", "d2-aside", "d2-need", "d2-owner-ask"):
+            self.assertNotIn(word, got)
+        for word in ("d2-for-everyone", "d2-open-ask", "d2-broadcast"):
+            self.assertIn(word, got)
+        for word in ("d2-verdict", "d2-aside", "d2-need"):
+            self.assertIn(word, theirs)
+        self.lc("say", f"@{sender} noted", sender="Lex")  # ends the sender's hold
+
+    def test_d3_a_line_to_the_reader_is_whole_and_an_ack_wakes_nobody(self):
+        reader, sender = self.new_reader(), self.new_reader()
+        self.ask(reader, "join", "", "#d3-topic")
+        self.say_as(sender, f"@{reader} " + "detail " * 100 + "own-end")
+        self.say_as(sender, "detail " * 100 + "talk-end", "#d3-topic")
+        got = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertIn("own-end", got)
+        self.assertNotIn("talk-end", got)
+        time.sleep(WAKE_S + 1)
+        start = len(self.bridge_out())
+        self.say_as(sender, f"@{reader} Heard: d3-ack the restart")
+        self.say_as(sender, f"Update: d3-progress half done @{reader}")
+        time.sleep(WAKE_S + 1)
+        self.assertNotIn(f"wake {reader}:", self.bridge_out()[start:])
+        got = self.lc("hook", self.sids[reader], "--force").stdout
+        self.assertIn("d3-ack", got)
+        self.assertIn("d3-progress", got)
+        self.say_as(sender, f"@{reader} Heard: d3-ask the restart. Which host?")
+        self.assertTrue(wait_for(lambda: f"wake {reader}:" in self.bridge_out()[start:], 10))
+
+    def test_d4_a_block_stays_under_the_hook_limit_and_loses_no_line(self):
+        reader, sender = self.new_reader(), self.new_reader()
+        for i in range(14):
+            self.say_as(sender, f"@{reader} d4-{i:02d}. " + "detail " * 150)
+        blocks = []
+        while len(blocks) < 6:
+            got = self.lc("hook", self.sids[reader], "--force").stdout
+            if not got:
+                break
+            blocks.append(got)
+        self.assertGreater(len(blocks), 1)
+        self.assertLess(max(len(b) for b in blocks), 10000)
+        self.assertIn("unread lines remain", blocks[0])
+        self.assertEqual(re.findall(r"d4-(\d\d)\.", "".join(blocks)), [f"{i:02d}" for i in range(14)])
+
     def test_e_ownership_conflicts_restart_and_unread_recovery(self):
         requester, target = self.new_reader(), self.new_reader()
         name = "race-" + uuid.uuid4().hex[:8]
