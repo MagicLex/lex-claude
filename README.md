@@ -374,6 +374,7 @@ A session is woken only for a line that asks it to act (`docs/design-one-room.md
 
 A lane's `Heard:` or `Update:` line wakes nobody, even with an `@`, unless it holds a `?`.
 `@all` wakes every idle lane, so a notice that needs no action now is said as `@all Update: ...`.
+`@all` counts anywhere in a line: a line that only speaks about it goes to everyone too.
 Every other line, a lane's passing mention of a nick included, reaches its recipients at their next hook
 read and wakes nobody.
 A session gets one wake per 120 s at most (rule 3; `LC_IRC_WAKE_S` sets the window). An ask inside the
