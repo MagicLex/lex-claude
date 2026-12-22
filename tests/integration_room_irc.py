@@ -402,6 +402,17 @@ class Room(unittest.TestCase):
         self.say_as(asker, f"@{idle} and it has 64 GB")
         self.assertEqual(woken(idle, start), 1)
 
+    def test_d9_to_counts_before_and_after_the_text(self):
+        reader = self.new_reader()
+        for i, args in enumerate((("--to", reader, "#general", "d9-0 text"), ("#general", "d9-1 text", "--to", reader))):
+            out = self.lc("say", *args, sender="t-script")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn(f"to: {reader}", out.stdout)
+            self.assertIn(f"\t@{reader} d9-{i} text\n", self.log())
+        out = self.lc("say", "#general", "d9-2 text", "--to", sender="t-script")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("d9-2", self.log())
+
     def test_d8_a_successor_takes_over_the_open_waits_and_requests(self):
         old, worker, new = self.new_reader(), self.new_reader(), "s" + uuid.uuid4().hex[:8]
         request, topic = "heir-" + uuid.uuid4().hex[:8], "heirbox" + uuid.uuid4().hex[:6]

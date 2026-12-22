@@ -562,8 +562,9 @@ only the owner's room notifies, and the bridge logs `notify off` instead.
 ### Addressed lines and wakes
 
 `lc say --to NAME [--to NAME]... [#CHAN] TEXT` is a room line with an `@` for each named
-session that is live in the room, at the start of the line or, after a verb, at its end. Each
-named session is woken like any `@` line. The answer names the sessions reached and those not
+session that is live in the room, at the start of the line or, after a verb, at its end. `--to`
+counts before and after the text. An idle session is woken only when the line asks it something
+(the list above): an order opens with `Need:`. The answer names the sessions reached and those not
 live (`to: a, b; not live: c`); a line that reaches none is refused with exit 2. `lc room` is
 the same command: `lc room --to NAME TEXT`, `lc room TEXT`, and `lc room` alone reads `#general`.
 A text that is only `-h`, `-help` or `--help` is refused with the usage, for `lc say`, `lc room`
@@ -713,7 +714,7 @@ lc move --to <account> [--dry-run] [ID...]         # resume live sessions on ano
 lc move --restart [--message TEXT] [ID...]         # restart live sessions in place, each on its own account (fresh hooks and env)
 lc say [#CHAN] TEXT                                # a line in the lanes' room (IRC): #general, #gate (the repo's #REPO-gate), #lead-NAME
 lc irc read [#CHAN] [-n N] | join #CHAN | part #CHAN | up | down | status
-lc say --to NAME... MESSAGE                        # a room line to those live sessions, which wakes them
+lc say --to NAME... MESSAGE                        # a room line to those live sessions; open with Need: to wake an idle one
 lc lane [--account NAME] [TASK | -]                # start a lane with the kickoff (team/LANE.md in a team repo, else docs/LANE.md); - reads TASK from stdin
 lc team [on|off]                                   # team mode for this repo; alert on|off, role R, who R, config KEY
 lc claim take|release|check|status|whoami          # claims on the resources in .claude/team.json

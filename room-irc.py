@@ -1662,11 +1662,18 @@ def chan_and_rest(args):
 
 
 def cmd_say(args):
-    to = []
-    while len(args) >= 2 and args[0] == "--to":
-        to.append(args[1])
-        args = args[2:]
-    chan, rest = chan_and_rest(args)
+    # --to counts wherever it stands: behind the text it was once said as words, and reached nobody.
+    to, words = [], []
+    args = iter(args)
+    for arg in args:
+        if arg != "--to":
+            words.append(arg)
+            continue
+        name = next(args, "")
+        if not name:
+            die("--to needs a name. Nothing was sent.")
+        to.append(name)
+    chan, rest = chan_and_rest(words)
     text = " ".join(rest).strip()
     # A lone help flag is a question about the verb, never a room line.
     if not text or text in ("-h", "-help", "--help"):
