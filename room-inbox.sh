@@ -34,10 +34,11 @@ if [ "$event" = PreToolUse ]; then
 fi
 
 # Only an interactive session: a headless `claude -p --resume` reads nothing.
-# One jq per file: a half-written session file must not hide the others.
+# One grep finds the session's file, then one jq per hit: this runs on every tool call of every session, and
+# a half-written session file must not hide the others.
 interactive=""
-for f in "$HOME"/.claude/sessions/*.json "$HOME"/.claude-*/sessions/*.json; do
-  [ -f "$f" ] || continue
+for f in $(cd "$HOME" && grep -lisF -- "$sid" .claude/sessions/*.json .claude-*/sessions/*.json); do
+  f="$HOME/$f"
   jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_downcase) == $s) | .kind // ""' "$f" 2>/dev/null | grep -qx interactive && { interactive=1; native_pid=$(jq -r '.pid' "$f"); break; }
 done
 [ -n "$interactive" ] || exit 0
