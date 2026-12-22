@@ -70,7 +70,7 @@ import sys
 import time
 import uuid
 
-from room_events import ROLES, Events, PAGE_SIZE, event_id, matches, publish_role
+from room_events import ACK, ROLES, Events, PAGE_SIZE, event_id, matches, publish_role
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 STATE = os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc")
@@ -939,6 +939,7 @@ class Bridge:
         for target in mirrors:
             record(target, c.nick, text, "m", ts)
         self.said(home, speaker, text, ts)
+        note = "\n".join(x for x in (note, self.asleep(self.events.get(event_id(ts)))) if x)
         for key in recipients:
             for word, lease in list(self.leases.get(key, {}).items()):
                 if lease.get("once") and (matches([word], verb, topic) or req and matches([word], verb, req["topic"])):
@@ -1172,29 +1173,22 @@ class Bridge:
                     self.save()
 
     def asks(self, c, event):
-        """Whether a room event asks this session to act, so an idle one is woken for it (docs/design-one-room.md,
-        rule 2): an @ to its nick, role or a topic it holds, its nick in a Need: call, a request it is party to,
-        a release it waits for, @all, or an owner line that names it (its nick or its identity's name, with or without @) or names nobody and
-        answers it: the line before it is this session's, or the owner's last line here in OWNER_TALK_S went to it.
-        A lane's Heard: or Update: line without a question asks nothing and wakes nobody, @all included.
-        Every other line waits for the session's next hook read. The gate is woken by the owner only; the leash
-        rings them itself."""
+        """Whether a room event is one this session must act on, so an idle one is woken for it (docs/design-one-room.md,
+        rule 2). From the owner: a line that names it (its nick, role, topic or its identity's name, with or without @),
+        @all, or a line that names nobody and answers it: the line before it is this session's, or the owner's last line
+        here in OWNER_TALK_S went to it. From anyone else: @all, a question or a Need: to it, a script's line to it (the
+        leash's verdicts), the answer to its own question, a release it waits for, and Need:, Reply:, Done: or Dropped:
+        on its request. Every other line waits for the session's next hook read. The gate is woken by the owner only;
+        the leash rings them itself."""
         if c.key in self.gone or not (c.cwd or codex_membership(c.key)) or event["sender"] == c.key or event["nick"] == c.nick:
             return False
-        owner, text, topics = event["nick"] == OWNER, event["text"], self.state.get(c.key, {})
-        if c.role == "gate" and not owner:
-            return False
-        if not owner and "?" not in text and re.match(r"(?:@[\w-]+[,:]?\s+)*(?:Heard|Update):", text):
-            return False
-        if re.search(r"(?<![\w@])@all(?![\w-])", text, re.I):
-            return True
-        if addressed(text, c.nick, c.role, topics):
-            return True
-        if event["verb"] == "Need:" and mentions(text, c.nick):
-            return True
+        owner, text, verb, topics = event["nick"] == OWNER, event["text"], event["verb"], self.state.get(c.key, {})
+        named = addressed(text, c.nick, c.role, topics)
+        everyone = re.search(r"(?<![\w@])@all(?![\w-])", text, re.I)
         if owner:
             name = role_name(c.role)
-            if roll_call(text) or mentions(text, c.nick) or name and re.search(rf"(?<![\w@-]){name}(?![\w-])", text, re.I):
+            if (everyone or named or roll_call(text) or mentions(text, c.nick)
+                    or name and re.search(rf"(?<![\w@-]){name}(?![\w-])", text, re.I)):
                 return True
             lanes = [(x.nick, x.role, self.state.get(k, {})) for k, x in self.clients.items() if x.cwd or codex_membership(k)]
             if not names_nobody(text, lanes):
@@ -1207,10 +1201,47 @@ class Bridge:
             # The owner talks on with the session their last line here went to, even when another lane spoke between.
             last, keys = self.owner_to.get(event["channel"], (0, set()))
             return c.key in keys and event["id"] - last < OWNER_TALK_S * 10**9
+        question = "?" in text
+        if c.role == "gate" or not question and ACK.match(text):
+            return False
+        if everyone or verb == "Released:" and (named or topics.get(event["topic"], [""])[0] == "waiting"):
+            return True
         if event["thread"]:
             req = self.events.request(event["thread"])
-            return bool(req) and c.key in {req["requester"], req["owner"], *json.loads(req["targets"])}
-        return event["verb"] == "Released:" and topics.get(event["topic"], [""])[0] == "waiting"
+            if req and (c.key == req["requester"] and (question or verb in ("Reply:", "Done:", "Dropped:")) or
+                        c.key in {req["owner"], *json.loads(req["targets"])} and (question or verb in ("Need:", "Assign:", "Reply:"))):
+                return True
+        if verb == "Need:" and mentions(text, c.nick):
+            return True
+        return named and (question or verb in ("Need:", "Assign:") or event["sender"].startswith(("from-", "irc-"))
+                          or self.events.answers(event, c.key, c.nick))
+
+    def asleep(self, event):
+        """What lc say tells the sender of a plain line that names an idle session and wakes nobody."""
+        idle = [x.nick for x in self.clients.values() if x.status == "idle" and x.role != "gate"
+                and event["sender"] != x.key and addressed(event["text"], x.nick, x.role) and not self.asks(x, event)]
+        if event["verb"] or not idle:
+            return ""
+        return f"idle, not woken by this line: {', '.join(idle)}. If they must act now, say Need: or ask a question."
+
+    def inherit(self, c):
+        """The first join of a handover's successor: the resources its predecessor waits for and its open requests
+        become the successor's (succeed.sh writes the lineage file)."""
+        try:
+            with open(os.path.join(os.path.dirname(STATE), "lineage", c.key.upper())) as f:
+                old = f.read().strip().split("\t")[1].lower()
+        except (OSError, IndexError):
+            return
+        waits = {t: v for t, v in self.state.get(old, {}).items() if v[0] == "waiting"}
+        for topic, value in waits.items():
+            self.state[old].pop(topic)
+            self.state.setdefault(c.key, {}).setdefault(topic, value)
+        if waits and not self.state[old]:
+            self.state.pop(old)
+        moved = self.events.inherit(old, c.key)
+        if waits or moved:
+            print(f"handover {c.nick}: waits {sorted(waits)}, requests {moved}", flush=True)
+            self.save()
 
     def fire_wakes(self):
         """Send the queued wakes that are due. The queue lives in events.sqlite3, so a restart keeps it."""
@@ -1278,7 +1309,10 @@ class Bridge:
         for sid, d in live.items():
             self.gone.pop(sid, None)
             try:
+                joined = sid not in self.clients
                 c = await self.client(sid, d.get("name") or "lane-" + sid[:4])
+                if joined:
+                    self.inherit(c)
                 c.cwd, c.status, c.pid = d["cwd"], d.get("status", ""), d["pid"]
                 self.set_repo(c, await asyncio.to_thread(repo_name, c.cwd))
                 role = await asyncio.to_thread(role_of, sid, c.cwd)
@@ -1901,7 +1935,8 @@ def cmd_sendmessage(hook):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": f"Sent to the room instead, as {out['event']} in {out['chan']} (@{to}): the room "
-                                    "reaches every session on every account and keeps the history. Do not resend it."}}))
+                                    "reaches every session on every account and keeps the history. Do not resend it."
+                                    + "".join("\n" + x for x in out.get("info", "").split("\n") if x.startswith("idle, "))}}))
 
 
 def bridge_healthy():

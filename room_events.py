@@ -10,6 +10,8 @@ import unicodedata
 PAGE_SIZE = 1000
 # The roles lc team role accepts. Each one is a room mention group: @picard, @leads.
 ROLES = ("gate", "memory", "picard", "lead", "lane")
+# An acknowledgement or a progress line, after any @names it opens with.
+ACK = re.compile(r"(?:@[\w-]+[,:]?\s+)*(?:Heard|Update):")
 
 
 def publish_role(directory, sid, source, role):
@@ -80,6 +82,31 @@ class Events:
 
     def close(self):
         self.db.close()
+
+    def inherit(self, old, new):
+        """A handover: the open requests of session old, asked, owned or addressed to it, become session new's."""
+        moved = []
+        with self.db:
+            for r in self.db.execute("SELECT * FROM requests WHERE state IN ('open','accepted')").fetchall():
+                targets = json.loads(r["targets"])
+                if old in (r["requester"], r["owner"], *targets):
+                    swap = lambda key: new if key == old else key
+                    self.db.execute("UPDATE requests SET requester=?, owner=?, targets=? WHERE id=?",
+                                    (swap(r["requester"]), swap(r["owner"]), json.dumps([swap(t) for t in targets]), r["id"]))
+                    moved.append(r["id"])
+        return moved
+
+    def answers(self, event, sid, nick):
+        """Whether an event answers sid: its sender has said nothing to sid but Heard: or Update: since sid's
+        last question or Need: to them, asked in the last day."""
+        name = lambda text, who: re.search(rf"(?<![A-Za-z0-9_-]){re.escape(who)}(?![A-Za-z0-9_-])", text, re.I)
+        asked = next((r["id"] for r in self.db.execute(
+            "SELECT id,verb,text FROM events WHERE sender=? AND id<? AND id>? ORDER BY id DESC",
+            (sid, event["id"], event["id"] - 86400 * 10**9))
+            if ("?" in r["text"] or r["verb"] == "Need:") and name(r["text"], event["nick"])), None)
+        return asked is not None and not any(
+            name(r["text"], nick) and not ACK.match(r["text"]) for r in self.db.execute(
+                "SELECT text FROM events WHERE sender=? AND id>? AND id<?", (event["sender"], asked, event["id"])))
 
     def previous_speaker(self, channel, before, owner):
         row = self.db.execute("""SELECT * FROM events WHERE channel=? AND id<?

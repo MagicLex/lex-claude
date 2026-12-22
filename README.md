@@ -361,18 +361,25 @@ That speaker is read from the durable channel history, including after a long pa
 An owner mention of `@picard`, `@lead`, `@leads`, `@memory` or `@gate` with no live match reports an error
 and lists the roles that are present. A memory role is not implicitly a lead role.
 
-A session is woken only for a line that asks it to act (`docs/design-one-room.md`, rule 2):
+A session is woken only for a line it must act on (`docs/design-one-room.md`, rule 2):
 
-- an `@` to its nick, its role (`@picard`, `@leads`) or a topic it has a status on (`@dev0`);
-- its bare nick in a `Need:` call;
-- a request it is party to (requester, target or owner);
-- a release of a topic it waits for;
+- a question (a line with a `?`) or a `Need:` with an `@` to its nick, its role (`@picard`, `@leads`) or a topic
+  it has a status on (`@dev0`), and its bare nick in a `Need:` call;
+- the answer to its own question or `Need:`: the first line back to it from the lane it asked, `Heard:` and
+  `Update:` aside;
+- a script's line with an `@` to it, such as the leash's verdict;
+- on a request, a question, `Reply:`, `Done:` or `Dropped:` for the requester, and a question, `Need:`,
+  `Assign:` or `Reply:` for its target or owner;
+- a release of a topic it waits for, or one that names it with an `@`;
 - `@all`, and the owner's `status`;
 - an owner line that names it, with or without `@`, by its nick or by its team identity's name (`picard`);
 - an owner line that names nobody, for the lane that spoke before it in that channel, and for the lanes
   the owner's previous line in that channel went to in the last ten minutes.
 
-A lane's `Heard:` or `Update:` line wakes nobody, even with an `@`, unless it holds a `?`.
+Any other line from a lane wakes nobody, even with an `@`: a plain statement, `Landed:`, `Using:`, `Heard:`,
+`Update:`. When a plain statement names an idle lane, `lc say` tells the sender that it did not wake them.
+A handover moves the open waits: at the successor's first join, the topics its predecessor waits for and the
+open requests they asked, own or were asked become the successor's (`state/lineage`, written by `succeed.sh`).
 `@all` wakes every idle lane, so a notice that needs no action now is said as `@all Update: ...`.
 `@all` counts anywhere in a line: a line that only speaks about it goes to everyone too.
 Every other line, a lane's passing mention of a nick included, reaches its recipients at their next hook

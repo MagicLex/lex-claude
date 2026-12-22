@@ -368,6 +368,69 @@ class Room(unittest.TestCase):
         self.assertTrue(wait_for(lambda: f"wake {reader}:" in self.bridge_out()[start:], 10))
         self.assertIn("stop the d6 builds", self.lc("hook", self.sids[reader], "--force").stdout)
 
+    def test_d7_only_an_ask_or_an_answer_wakes_a_lane_and_the_sender_is_told(self):
+        asker, idle = self.new_reader(), "i" + uuid.uuid4().hex[:8]
+        self.sids[idle] = self.session(idle, "acct2", status="idle")
+        self.assertTrue(wait_for(lambda: self.sids[idle] in self.nicks()))
+        def woken(name, start):
+            time.sleep(WAKE_S + 1)
+            return self.bridge_out()[start:].count(f"wake {name}:")
+        start = len(self.bridge_out())
+        out = self.ask(asker, "say", f"@{idle} please build d7 first")
+        self.assertIn(f"idle, not woken by this line: {idle}", out["info"])
+        out = self.ask(asker, "say", f"Landed: d7-sha the fix @{idle}")
+        self.assertNotIn("not woken", out["info"])
+        self.assertEqual(woken(idle, start), 0)
+        self.assertIn("please build d7 first", self.lc("hook", self.sids[idle], "--force").stdout)
+        # A Need: wakes, and so does a script's line, since a script reads no answer.
+        out = self.ask(asker, "say", f"Need: @{idle} build d7 first")
+        self.assertNotIn("not woken", out["info"])
+        self.assertEqual(woken(idle, start), 1)
+        self.lc("hook", self.sids[idle], "--force")
+        self.lc("say", "#general", f"@{idle} d7-id: PASS.", sender="t-leash")
+        self.assertEqual(woken(idle, start), 2)
+        self.lc("hook", self.sids[idle], "--force")
+        # The first line back to a lane that asked is its answer; an acknowledgement is none, and later lines are talk.
+        self.say_as(idle, f"@{asker} is the d7 host free?")
+        self.lc("hook", self.sids[asker], "--force")
+        start = len(self.bridge_out())
+        self.say_as(asker, f"@{idle} Heard: the d7 host")
+        self.assertEqual(woken(idle, start), 0)
+        self.say_as(asker, f"@{idle} it is free")
+        self.assertEqual(woken(idle, start), 1)
+        self.lc("hook", self.sids[idle], "--force")
+        self.say_as(asker, f"@{idle} and it has 64 GB")
+        self.assertEqual(woken(idle, start), 1)
+
+    def test_d8_a_successor_takes_over_the_open_waits_and_requests(self):
+        old, worker, new = self.new_reader(), self.new_reader(), "s" + uuid.uuid4().hex[:8]
+        request, topic = "heir-" + uuid.uuid4().hex[:8], "heirbox" + uuid.uuid4().hex[:6]
+        self.ask(old, "cmd", f"request {request} @{worker} {topic} report the result")
+        self.ask(old, "say", f"Waiting: {topic} for my build", "")
+        sid = str(uuid.uuid4())
+        lineage = os.path.join(os.path.dirname(self.state), "lineage")
+        os.makedirs(lineage, exist_ok=True)
+        with open(os.path.join(lineage, sid.upper()), "w") as f:
+            f.write(f"2\t{self.sids[old].upper()}\n")
+        self.sids[new] = self.session(new, "acct2", sid=sid)
+        self.assertTrue(wait_for(lambda: f"handover {new}: waits ['{topic}'], requests ['{request}']" in self.bridge_out()), self.bridge_out()[-600:])
+        who = self.lc("who", topic, sender="t-script").stdout
+        self.assertIn(f"waiting {new} (", who)
+        self.assertNotIn(old, who)
+        start = len(self.bridge_out())
+        self.ask(worker, "say", f"Released: {topic} done", "")
+        self.assertTrue(wait_for(lambda: f"wake {new}:" in self.bridge_out()[start:], 10))
+        self.lc("hook", self.sids[new], "--force")
+        time.sleep(WAKE_S + 1)
+        self.say_as(worker, f"Taking: {request} started")
+        self.say_as(worker, f"Done: {request} checked /tmp/evidence")
+        self.assertTrue(wait_for(lambda: self.bridge_out()[start:].count(f"wake {new}:") == 2, 10))
+        self.assertNotIn(f"wake {old}:", self.bridge_out()[start:])
+        # The successor can close what its predecessor asked.
+        second = "heir-" + uuid.uuid4().hex[:8]
+        self.ask(new, "cmd", f"request {second} @{worker} {topic} one more")
+        self.assertTrue(self.raw_ask(new, "say", f"Cancel: {second}")["ok"])
+
     def test_e_ownership_conflicts_restart_and_unread_recovery(self):
         requester, target = self.new_reader(), self.new_reader()
         name = "race-" + uuid.uuid4().hex[:8]
@@ -402,10 +465,10 @@ class Room(unittest.TestCase):
         base = len(self.bridge_out())
         def count():
             return self.bridge_out()[base:].count(f"wake {name}:")
-        self.say_as(asker, f"@{name} opens the window " + uuid.uuid4().hex[:8])
+        self.say_as(asker, f"@{name} does this open the window? " + uuid.uuid4().hex[:8])
         self.assertTrue(wait_for(lambda: count() == 1, 10))
         first = time.time()
-        self.say_as(asker, f"@{name} waits for the window " + uuid.uuid4().hex[:8])
+        self.say_as(asker, f"@{name} does this wait for the window? " + uuid.uuid4().hex[:8])
         time.sleep(0.3)
         self.assertEqual(count(), 1)
         self.ask(name, "owner-say", f"@{name} are you there " + uuid.uuid4().hex[:8], "#general")
@@ -423,7 +486,7 @@ class Room(unittest.TestCase):
         def count():
             return self.bridge_out()[base:].count(f"wake {name}:")
         def ask(n):
-            self.say_as(asker, f"@{name} ask {n} " + uuid.uuid4().hex[:8])
+            self.say_as(asker, f"@{name} ask {n} " + uuid.uuid4().hex[:8] + "?")
         # Asks inside the window ride one wake at its end.
         ask(1)
         self.assertTrue(wait_for(lambda: count() == 1, 10))
@@ -1674,7 +1737,7 @@ w.hook_timer(500, 1, 1, "check", "")
         self.say_as(name, "hello from outside a team repo")
         time.sleep(6)  # the next presence scan ties the nick to its process
         start = len(self.bridge_out())
-        self.say_as(self.names[1], f"@{name} are you there")
+        self.say_as(self.names[1], f"@{name} are you there?")
         self.assertTrue(wait_for(lambda: f"wake {name}:" in self.bridge_out()[start:]), self.bridge_out()[start:])
         # It stays while its process lives, and leaves at the scan after the process ends.
         time.sleep(6)
@@ -2001,6 +2064,7 @@ w.hook_timer(200, 0, 0, "tick", "")
     def test_9h_talk_comes_with_the_lines_before_it_and_the_owner_is_read_at_once(self):
         a, b, reader = self.names[0] if self.names[0] in self.sids else self.names[1], self.names[3], self.names[5]
         self.lc("hook", self.sids[reader])
+        self.lc("hook", self.sids[b])
         os.utime(os.path.join(self.state, "seen", self.sids[reader]), (time.time() - 61, time.time() - 61))
         self.lc("hook", self.sids[reader])
         self.say_as(b, "Using: dev6 a build that yields to the 32 GB one; say so and I hold")
@@ -2183,8 +2247,8 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.ask(requester, "cmd", f"request {request} @{worker} busy-reply report progress")
         start = len(self.bridge_out())
         self.say_as(worker, f"Taking: {request} started")
-        self.assertTrue(wait_for(lambda: f"wake {requester}:" in self.bridge_out()[start:], 10))
-        start = len(self.bridge_out())
+        time.sleep(WAKE_S + 1)
+        self.assertNotIn(f"wake {requester}:", self.bridge_out()[start:])
         self.say_as(worker, f"Done: {request} checked /tmp/evidence")
         self.assertTrue(wait_for(lambda: f"wake {requester}:" in self.bridge_out()[start:], 10))
 
@@ -2268,12 +2332,12 @@ w.hook_timer(200, 0, 0, "tick", "")
         self.assertTrue(wait_for(lambda: len(wakes(start)) >= 3, 10), self.bridge_out()[start:])
         time.sleep(1)
         self.assertCountEqual(wakes(start), [member, member, speaker])
-        # A lane that names another lane in passing wakes nobody; an @ or a Need: call wakes the lane named.
+        # A lane that names another lane in passing wakes nobody; a question to it wakes the lane named.
         start = len(self.bridge_out())
         self.say_as(speaker, f"{member} landed the fix " + uuid.uuid4().hex[:8])
         time.sleep(2)
         self.assertEqual(wakes(start), [])
-        self.say_as(speaker, f"@{member} please read the fix")
+        self.say_as(speaker, f"@{member} did you read the fix?")
         self.assertTrue(wait_for(lambda: wakes(start) == [member], 10), self.bridge_out()[start:])
         # A lane's @all wakes every other live lane but the gate; a plain talk line wakes nobody.
         start = len(self.bridge_out())
