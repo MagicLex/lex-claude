@@ -44,7 +44,7 @@ After installation, review and trust the new handlers in Codex's `/hooks`, then 
 
 `lc tokens --json` reads the exact session selected by `CODEX_THREAD_ID`; outside a session, use `lc tokens --session <id>`. Context usage comes from the latest `token_count.info.last_token_usage.total_tokens`. Cached input is already included. Lifetime usage is reported separately. Missing usage is reported as unknown, with exit status 1. The reader does not infer usage from file size, choose a session by cwd, or reuse a count from before compaction.
 
-For richer, project-aware context (docs bundle, `lc` reference), `lc codex` still acts as a wrapper: it renders the same context bundle as `hook.sh` and passes it as Codex's initial prompt.
+For richer, project-aware context (docs bundle, `lc` reference), `lc codex` still acts as a wrapper: it renders the same context bundle as `hook.sh` and passes it as Codex's initial prompt. With `lc skip on`, it starts Codex without approval prompts and without its sandbox, as a plain `codex` in the shell does.
 
 Modes:
 

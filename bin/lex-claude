@@ -1250,6 +1250,7 @@ Behavior:
   --full loads: active identity, project CLAUDE.md, docs/*, lc command reference, and lang.
   --lite loads: active identity, project CLAUDE.md, lc command reference, and lang.
   Then launches `codex` with that bundle as the initial prompt.
+  With `lc skip on`, Codex starts without approval prompts and without its sandbox.
 EOF
       return
       ;;
@@ -1278,6 +1279,9 @@ $*"
   fi
 
   command -v codex >/dev/null 2>&1 || die "codex not found on PATH"
+  if [ -f "$SKIP_FILE" ]; then
+    exec codex --dangerously-bypass-approvals-and-sandbox "$prompt"
+  fi
   exec codex "$prompt"
 }
 
