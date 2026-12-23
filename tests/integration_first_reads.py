@@ -245,6 +245,32 @@ class FirstReadsGuard(unittest.TestCase):
         # A resumed session holds what it read before: neither list asks for it again.
         self.assertEqual(out.count("skip every one whose text this conversation already holds"), 2)
 
+    def test_codex_prompt_fits_one_argument(self):
+        # Linux takes 128 KiB in one argument, macOS 1 MiB for all of them.
+        with open(os.path.join(self.repo, "docs", "OPS.md"), "a") as f:
+            f.write("x" * 79 + "\n" + ("y" * 79 + "\n") * 15000)
+        env = {k: v for k, v in os.environ.items() if k != "LEX_CLAUDE_HOOK_BUDGET"}
+        env["CLAUDE_PROJECT_DIR"] = self.repo
+        r = subprocess.run(["bash", os.path.join(ROOT, "bin", "lex-claude"), "codex", "--print", "do it"],
+                           cwd=self.repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(subprocess.run(["/usr/bin/true", r.stdout]).returncode, 0)
+        self.assertLess(len(r.stdout.encode()), 128 * 1024)
+        self.assertIn("===== docs/PHILOSOPHY.md =====\nline 1\n", r.stdout)
+        self.assertIn(f"- {self.repo}/docs/OPS.md lines 7 to 11 only, its section Team\n", r.stdout)
+        self.assertTrue(r.stdout.endswith("===== user prompt =====\ndo it\n"), r.stdout[-200:])
+
+    def test_codex_prompt_does_not_wait_on_an_open_stdin(self):
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": self.repo}
+        r, w = os.pipe()
+        try:
+            out = subprocess.run(["bash", os.path.join(ROOT, "bin", "lex-claude"), "codex", "--print", "--lite"],
+                                 cwd=self.repo, env=env, stdin=r, capture_output=True, text=True, timeout=20)
+        finally:
+            os.close(r)
+            os.close(w)
+        self.assertIn("===== team mode =====", out.stdout)
+
     def test_session_start_injection_counts_as_whole(self):
         self.read(TEAM_MD, 1, lines(TEAM_MD), lines(TEAM_MD))
         self.read(os.path.join(self.repo, "docs", "OPS.md"), 1, 15, 15)

@@ -1248,6 +1248,7 @@ Usage:
 Behavior:
   Builds the same context as the Claude SessionStart hook.
   --full loads: active identity, project CLAUDE.md, docs/*, lc command reference, and lang.
+    A doc that would take the bundle past 100,000 characters is listed by path to read.
   --lite loads: active identity, project CLAUDE.md, lc command reference, and lang.
   Then launches `codex` with that bundle as the initial prompt.
   With `lc skip on`, Codex starts without approval prompts and without its sandbox.
@@ -1264,7 +1265,7 @@ EOF
   [ -f "$hook_script" ] || die "hook.sh not found"
 
   local prompt=""
-  prompt="$(LEX_CLAUDE_RUNTIME=codex LEX_CLAUDE_CONTEXT_MODE="$context_mode" CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}" bash "$hook_script")" || die "failed to build Codex prompt"
+  prompt="$(LEX_CLAUDE_RUNTIME=codex LEX_CLAUDE_CONTEXT_MODE="$context_mode" CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}" bash "$hook_script" </dev/null)" || die "failed to build Codex prompt"
 
   if [ $# -gt 0 ]; then
     prompt="${prompt}

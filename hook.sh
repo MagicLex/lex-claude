@@ -70,8 +70,8 @@ fi
 # preview plus a file path, so an oversized bundle silently drops every doc.
 # Each file goes in whole while it fits the budget; the rest are listed by path
 # for the session to read when its work touches them.
-# Codex takes the bundle as its first prompt, with no such cut.
-if [ "${LEX_CLAUDE_RUNTIME:-claude}" = codex ]; then BUDGET="${LEX_CLAUDE_HOOK_BUDGET:-10000000}"; else BUDGET="${LEX_CLAUDE_HOOK_BUDGET:-9000}"; fi
+# Codex takes the bundle as one command argument, which Linux caps at 128 KiB.
+if [ "${LEX_CLAUDE_RUNTIME:-claude}" = codex ]; then BUDGET="${LEX_CLAUDE_HOOK_BUDGET:-100000}"; else BUDGET="${LEX_CLAUDE_HOOK_BUDGET:-9000}"; fi
 case "$BUDGET" in *[!0-9]*|"") BUDGET=9000 ;; esac
 used=600  # état, language and the closing lines
 skipped=""
