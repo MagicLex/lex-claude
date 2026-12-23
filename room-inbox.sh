@@ -18,6 +18,7 @@ SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SELF_DIR/room-lib.sh"
 
 STATE_ROOT="$HOME/.claude/lex-claude/state"
+WAKE_LINE="[room wake] Messages arrived while this session was idle. This is not a stop, a pause or the owner: act on what is meant for you, else end the turn with no text and no word about this wake."
 
 in=$(cat)
 IFS=$'\t' read -r event orig agent < <(printf '%s' "$in" | jq -r '[.hook_event_name // "-", .session_id // "-", .agent_id // "-"] | @tsv' 2>/dev/null) || exit 0
@@ -54,7 +55,8 @@ if [ "${1:-}" = --native-wait ]; then
     [ "$status" = 2 ] || { [ -z "$native" ] || printf '%s\n' "$native" >&2; exit "$status"; }
     filtered=$(python3 "$SELF_DIR/room-irc.py" native-context "$sid" <<< "$native" 2>/dev/null) || filtered="$native"
     # A stale room nudge leaves the native waiter armed without waking the model.
-    [ -z "$filtered" ] || { printf '%s\n' "$filtered" >&2; exit 2; }
+    # Claude Code labels this exit 2 a "Stop hook blocking error"; the first line says what it is, so a lane does not narrate a stop.
+    [ -z "$filtered" ] || { printf '%s\n%s\n' "$WAKE_LINE" "$filtered" >&2; exit 2; }
   done
 fi
 case "$event" in PostToolUse|UserPromptSubmit) ;; *) exit 0 ;; esac

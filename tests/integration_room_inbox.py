@@ -429,6 +429,8 @@ class NativeBus(Base):
             text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn(message, result.stderr)
+        self.assertTrue(result.stderr.startswith("[room wake] "), result.stderr)
+        self.assertIn("This is not a stop", result.stderr)
         self.assertEqual(sink.text(), "")
         self.assertIn("unfinished draft", sink.read())
         self.assertNotIn(message, self.context(self.hook("PostToolUse", SID, env=env)))
