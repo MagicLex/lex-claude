@@ -130,7 +130,8 @@ class Drift(unittest.TestCase):
 
     def test_a_done_ticket_on_an_open_line(self):
         self.doc("TODO.md", f"# TODO\n\n- [{DONE_KEY}](https://x/browse/{DONE_KEY}) waits for a train, and OTHER-1 too.\n"
-                 f"- {DONE_KEY} is Done; what is left: the upstream draft.\n- Theme ({DONE_KEY} Done): the rest.\n")
+                 f"- {DONE_KEY} is Done; what is left: the upstream draft.\n- Theme ({DONE_KEY} Done): the rest.\n"
+                 f"- Worktrees `api-{DONE_KEY}-up` and `{DONE_KEY}-up` go with their branches.\n")
         r = self.drift("--only", "jira")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [f"docs/TODO.md:3: jira: {DONE_KEY} is Done in Jira"])

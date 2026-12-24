@@ -205,7 +205,8 @@ def jira(docs, cfg, top):
     rel, projects = cfg.get("open"), cfg.get("jira") or []
     if not projects:
         return []
-    key = re.compile(r"\b(?:" + "|".join(map(re.escape, projects)) + r")-\d+\b")
+    # A key inside a longer name (`HABLE-1-up`, `ee-HABLE-1`) names a branch or a worktree and cites no ticket.
+    key = re.compile(r"(?<![\w/-])(?:" + "|".join(map(re.escape, projects)) + r")-\d+(?![\w-])")
     cited = []
     for n, ln in docs.get(rel, []):
         for k in dict.fromkeys(key.findall(ln)):
