@@ -34,13 +34,14 @@ if [ "$event" = PreToolUse ]; then
   exec python3 "$SELF_DIR/room-irc.py" sendmessage <<< "$in"
 fi
 
-# Only an interactive session: a headless `claude -p --resume` reads nothing.
+# Only an interactive session: a headless `claude -p --resume` reads nothing. Claude Code 2.1.358 writes its kind as
+# "interactive" too, with the entrypoint "sdk-cli" in place of "cli".
 # One grep finds the session's file, then one jq per hit: this runs on every tool call of every session, and
 # a half-written session file must not hide the others.
 interactive=""
 for f in $(cd "$HOME" && grep -lisF -- "$sid" .claude/sessions/*.json .claude-*/sessions/*.json); do
   f="$HOME/$f"
-  jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_downcase) == $s) | .kind // ""' "$f" 2>/dev/null | grep -qx interactive && { interactive=1; native_pid=$(jq -r '.pid' "$f"); break; }
+  jq -r --arg s "$sid" 'select((.sessionId // "" | ascii_downcase) == $s and (.entrypoint // "cli") == "cli") | .kind // ""' "$f" 2>/dev/null | grep -qx interactive && { interactive=1; native_pid=$(jq -r '.pid' "$f"); break; }
 done
 [ -n "$interactive" ] || exit 0
 

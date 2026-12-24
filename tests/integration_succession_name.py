@@ -109,6 +109,46 @@ class FreeLaneName(unittest.TestCase):
         self.assertRegex(r.stdout.strip(), r"^scratch-[0-9a-f]{2}$")
 
 
+class WorkspaceTitle(unittest.TestCase):
+    """cmux-name.sh on a real cmux workspace. The registry records are test inputs, in Claude Code 2.1.358's shape."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.home, ".claude", "sessions"))
+        self.ws = json.loads(subprocess.run(
+            ["cmux", "--json", "--id-format", "uuids", "workspace", "create", "--name", "scratch-aa lane",
+             "--command", "/bin/sleep 60", "--focus", "false"],
+            capture_output=True, text=True, check=True, timeout=10).stdout)["workspace_id"]
+
+    def tearDown(self):
+        subprocess.run(["cmux", "workspace", "close", self.ws, "--force"], capture_output=True, timeout=10)
+        shutil.rmtree(self.home)
+
+    def title(self):
+        rows = json.loads(subprocess.run(["cmux", "--json", "--id-format", "uuids", "workspace", "list"],
+                                         capture_output=True, text=True, check=True, timeout=10).stdout)["workspaces"]
+        return next(row["custom_title"] for row in rows if row["id"].lower() == self.ws.lower())
+
+    def start(self, name, entrypoint):
+        sid = str(uuid.uuid4())
+        with open(os.path.join(self.home, ".claude", "sessions", f"{name}.json"), "w") as f:
+            json.dump({"sessionId": sid, "name": name, "nameSource": "user", "kind": "interactive", "entrypoint": entrypoint}, f)
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "LEX_CLAUDE_DISABLE")}
+        subprocess.run(["bash", os.path.join(ROOT, "cmux-name.sh")], input=json.dumps({"session_id": sid, "cwd": ROOT}),
+                       env={**env, "HOME": self.home, "CMUX_WORKSPACE_ID": self.ws.upper()},
+                       capture_output=True, text=True, check=True, timeout=10)
+
+    def test_only_an_interactive_session_names_the_workspace(self):
+        self.start("scratch-bb", "sdk-cli")  # a successor under verification, in its predecessor's terminal
+        time.sleep(5)  # the hook looks for a name for 3 s, detached
+        self.assertEqual(self.title(), "scratch-aa lane")
+        self.start("scratch-cc", "cli")
+        deadline = time.monotonic() + 10
+        while self.title() != "scratch-cc lane" and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.assertEqual(self.title(), "scratch-cc lane")
+
+
 class NameAcrossProcesses(unittest.TestCase):
     """succeed.sh's calls: a verification turn with --session-id, then later processes on --resume."""
 

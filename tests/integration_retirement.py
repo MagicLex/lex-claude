@@ -76,7 +76,7 @@ class RetirementIntegration(unittest.TestCase):
             cwd=ROOT, env=env, capture_output=True, text=True, check=True, timeout=10)
         self.assertIsNone(json.loads(result.stdout)["process"])
 
-    def exercise(self, runtime, sibling=False):
+    def exercise(self, runtime, sibling=False, pinned=False):
         with tempfile.TemporaryDirectory(prefix="lc-retirement-test-") as directory:
             home = Path(directory)
             parent, child = str(uuid.uuid4()), str(uuid.uuid4())
@@ -111,8 +111,13 @@ class RetirementIntegration(unittest.TestCase):
                     self.assertTrue(retirement.same_process(target["process"]))
                 stale = dict(target, process=dict(target["process"], started="not this process"))
                 self.assertFalse(retirement.close_target(stale))
-                launch("child")
+                if pinned:  # cmux refuses to close a pinned workspace
+                    cmux("workspace-action", "--workspace", launched["workspace_id"], "--action", "pin")
+                heir = launch("child")
                 wait_for(lambda: json.loads(state.read_text())["closed"])
+                here = {w["id"]: w["pinned"] for win in cmux("tree", "--all")["windows"] for w in win["workspaces"]}
+                self.assertEqual(launched["workspace_id"] in here, sibling)
+                self.assertEqual(here[heir["workspace_id"]], pinned)
                 self.assertFalse(retirement.same_process(target["process"]))
                 wait_for(lambda: (home / "child.json").exists())
                 successor = json.loads((home / "child.json").read_text())
@@ -135,6 +140,8 @@ class RetirementIntegration(unittest.TestCase):
             finally:
                 for workspace in workspaces:
                     self.assertNotIn(workspace.lower(), existing)
+                    subprocess.run(["cmux", "workspace-action", "--workspace", workspace, "--action", "unpin"],
+                                   capture_output=True, timeout=10)
                     subprocess.run(["cmux", "workspace", "close", workspace, "--force"],
                                    capture_output=True, timeout=10)
 
@@ -196,6 +203,9 @@ class RetirementIntegration(unittest.TestCase):
 
     def test_claude_acknowledgement_retirement_and_revive_guard(self):
         self.exercise("claude")
+
+    def test_a_pinned_predecessor_closes_and_its_pin_goes_to_the_successor(self):
+        self.exercise("claude", pinned=True)
 
     def test_codex_retirement_preserves_sibling_surface(self):
         self.exercise("codex", sibling=True)

@@ -211,9 +211,10 @@ class Base(unittest.TestCase):
         self.sleepers.append(proc)
         return proc.pid
 
-    def session(self, sid, pid=None, status="busy", kind="interactive", account=".claude", cwd=None, name="lane-a"):
+    def session(self, sid, pid=None, status="busy", kind="interactive", account=".claude", cwd=None, name="lane-a",
+                entrypoint="cli"):
         pid = pid or self.sleeper()
-        data = {"pid": pid, "sessionId": sid, "cwd": str(cwd or self.home), "name": name, "kind": kind}
+        data = {"pid": pid, "sessionId": sid, "cwd": str(cwd or self.home), "name": name, "kind": kind, "entrypoint": entrypoint}
         if status is not None:
             data["status"] = status
         path = self.home / account / "sessions" / f"{pid}.json"
@@ -436,6 +437,9 @@ class NativeBus(Base):
         self.assertNotIn(message, self.context(self.hook("PostToolUse", SID, env=env)))
         next_message = "[room] busy native transport probe"
         cmux("agent", "message", sink.surface, "--from", "room-test", "--", next_message)
+        # A successor under verification runs in this terminal as `claude -p`: it must leave the line to the lane.
+        self.session(SUCC, entrypoint="sdk-cli")
+        self.assertEqual(self.hook("PostToolUse", SUCC, env=env).stdout, "")
         self.assertIn(next_message, self.context(self.hook("PostToolUse", SID, env=env)))
         self.assertEqual(self.context(self.hook("PostToolUse", SID, env=env)), "")
 

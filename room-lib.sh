@@ -55,12 +55,8 @@ free_lane_name() {
   mkdir -p "${used%/*}" || return 1
   taken=$( { cat "$HOME"/.claude*/sessions/*.json 2>/dev/null | jq -r '.name // empty' 2>/dev/null
              awk -v d="$today" '$1 == d { print $2 }' "$used" 2>/dev/null || true; } )
-  for _ in $(seq 1 200); do
-    cand="$prefix-$(openssl rand -hex 1)"
-    printf '%s\n' "$taken" | grep -qxF "$cand" && continue
-    printf '%s %s\n' "$today" "$cand" >> "$used"
-    printf '%s\n' "$cand"
-    return 0
-  done
-  return 1
+  cand=$(printf "$prefix-%02x\n" $(seq 0 255) | grep -vxF -f <(printf '%s\n' "$taken") | sort -R | head -n 1)
+  [ -n "$cand" ] || return 1
+  printf '%s %s\n' "$today" "$cand" >> "$used"
+  printf '%s\n' "$cand"
 }

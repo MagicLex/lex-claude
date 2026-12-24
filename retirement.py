@@ -93,13 +93,27 @@ def register(runtime, parent, successor):
     write(root(runtime) / f"{successor}.parent", {"parent": parent})
 
 
+def cmux(*args):
+    return subprocess.run(["cmux", *args], check=True, capture_output=True, text=True, timeout=5).stdout
+
+
+def terminal_workspace(target):
+    tree = json.loads(cmux("--json", "--id-format", "uuids", "tree", "--workspace", target["workspace"]))
+    return next((workspace for window in tree.get("windows", []) for workspace in window.get("workspaces", [])
+                 if workspace["id"].lower() == target["workspace"]), {})
+
+
 def terminal_surfaces(target):
-    result = subprocess.run(["cmux", "--json", "--id-format", "uuids", "tree",
-                             "--workspace", target["workspace"]], capture_output=True, text=True,
-                            check=True, timeout=5)
-    return [surface for window in json.loads(result.stdout).get("windows", [])
-            for workspace in window.get("workspaces", []) if workspace["id"].lower() == target["workspace"]
-            for pane in workspace.get("panes", []) for surface in pane.get("surfaces", [])]
+    return [surface for pane in terminal_workspace(target).get("panes", []) for surface in pane.get("surfaces", [])]
+
+
+def move_pin(target):
+    """cmux refuses to close a pinned workspace. The pin marks the lane, so it goes on to the successor."""
+    if not terminal_workspace(target).get("pinned"):
+        return
+    if target.get("successor_workspace"):
+        cmux("workspace-action", "--workspace", target["successor_workspace"], "--action", "pin")
+    cmux("workspace-action", "--workspace", target["workspace"], "--action", "unpin")
 
 
 def close_target(target):
@@ -112,10 +126,11 @@ def close_target(target):
                    surface.get("tty") == process["tty"] and process["tty"] != "??"
                    for surface in surfaces):
             raise RuntimeError("predecessor process no longer belongs to its recorded cmux surface")
-        command = (["workspace", "close", target["workspace"]] if len(surfaces) == 1 else
-                   ["close-surface", "--surface", target["surface"], "--workspace", target["workspace"]])
-        subprocess.run(["cmux", *command, "--force"], check=True, capture_output=True,
-                       text=True, timeout=5)
+        if len(surfaces) == 1:
+            move_pin(target)
+            cmux("workspace", "close", target["workspace"], "--force")
+        else:
+            cmux("close-surface", "--surface", target["surface"], "--workspace", target["workspace"], "--force")
     # A closed terminal may leave a process that ignores SIGHUP.
     for sig in (signal.SIGTERM, signal.SIGKILL):
         if not same_process(process):
@@ -139,7 +154,8 @@ def retire(runtime, parent):
         if not saved.get("ready") or saved.get("closed"):
             return
         try:
-            saved["closed"] = close_target(saved["target"])
+            successor = saved.get("successor_target", {}).get("workspace")
+            saved["closed"] = close_target({**saved["target"], "successor_workspace": successor})
             if not saved["closed"]:
                 saved["error"] = "predecessor process unavailable; terminal left untouched"
             else:
@@ -197,7 +213,7 @@ def hook(runtime, event):
             successor = saved.get("successor_target", {})
             if (current["process"] and current["surface"] != successor.get("surface") and
                     current["process"]["pid"] != successor.get("process", {}).get("pid")):
-                launch_retirement(runtime, session, current)
+                launch_retirement(runtime, session, {**current, "successor_workspace": successor.get("workspace")})
             if event.get("hook_event_name") == "PreToolUse":
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                         "permissionDecision": "deny", "permissionDecisionReason": reason}}

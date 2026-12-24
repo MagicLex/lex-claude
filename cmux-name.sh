@@ -8,6 +8,8 @@
 #     swap that prefix for the new name, keep the rest.
 #   - default title (Claude Code, ~, a path, the dir name, successor <id>): name.
 #   - any other hand-written title: prefix it with the name.
+# Only an interactive session names its workspace: a background `claude -p` (the check of a successor) inherits
+# the workspace of the session that started it.
 # No-op outside cmux. Kill switch: LEX_CLAUDE_DISABLE=1. Needs jq.
 
 [ "${LEX_CLAUDE_DISABLE:-}" = "1" ] && exit 0
@@ -29,7 +31,7 @@ name_for() {
   local f
   for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json; do
     [ -f "$f" ] || continue
-    jq -r --arg s "$sid" --arg d "$1" 'select((.sessionId // "" | ascii_upcase) == $s and ($d == "any" or .nameSource != "derived")) | .name // empty' "$f" 2>/dev/null
+    jq -r --arg s "$sid" --arg d "$1" 'select((.sessionId // "" | ascii_upcase) == $s and (.entrypoint // "cli") == "cli" and ($d == "any" or .nameSource != "derived")) | .name // empty' "$f" 2>/dev/null
   done | head -n 1
 }
 
