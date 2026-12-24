@@ -92,7 +92,7 @@ The gate reviews every change. The mode only decides whether the review comes be
 
 - Work in a worktree from origin/main, never in the shared checkout. Once its branch is on main or dropped, the lane removes the worktree (no `--force`) and the branch. A parked branch keeps its worktree and a TODO line naming it.
 - No `git stash`: every worktree of a repo shares the stash list. Copy files aside instead.
-- The Bash tool runs zsh: brace a variable before a colon (`"${var}:refs/heads/x"`).
+- The Bash tool runs zsh: brace a variable before a colon (`"${var}:refs/heads/x"`). `set -e` does nothing in a call of the tool, since it runs the call inside `eval ... && ...`: checks and the push they guard go in a script file run with `bash`.
 - Gate first: the lane reads their verdict entry in full (a land condition can sit in any bullet), rebases onto origin/main, checks that the patch equals the PASSed diff, and pushes. A pure rebase whose sorted added and removed lines equal the PASSed diff's needs no new round; a regenerated migration does.
 - A FIX with only LOW findings: the lane fixes them and lands, no new round. After two rounds on one branch the lane decides the fix design; an open HIGH or MED still blocks.
 - "Is it on main?" is a patch-id compare (`git cherry origin/main <branch>`), never ancestry.
