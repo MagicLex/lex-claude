@@ -353,6 +353,9 @@ through the native queue API and preserves unrelated queued prompts. Queue failu
 `lc irc status` and the bridge log. A queued nudge is not a read receipt or an ACK.
 The Codex runtime dispatches it when the loaded thread is idle. A closed thread
 keeps it for its next resume; the bridge does not launch another copy of the chat.
+`lc say --to` a thread that has not run for ten minutes is kept the same way, and the sender is told that it is asleep.
+A thread that never joined reads no room line. In a team repo, SessionStart shows every Codex session the lines of the
+open doc (`drift.open` in `.claude/team.json`, read from `origin/main`) that open with `- For Codex:`.
 Untrusted hooks require manual polling.
 
 The owner's line is shown at each lane's next step, without the minute's wait. One that names

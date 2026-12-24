@@ -803,11 +803,11 @@ class Bridge:
         return "\nNot yet: " + ", ".join(waiting) if waiting else "\nEvery live recipient has reacted."
 
     def address(self, text, names):
-        """lc say --to NAME: the line opens with an @ for each named session that is live in the room. Refused
-        when none is; the answer names the ones that were not."""
+        """lc say --to NAME: the line opens with an @ for each named session that is a member of the room. Refused
+        when none is; the answer names the ones that were not, and a Codex thread that reads it when it next runs."""
         if not names:
             return text, ""
-        live = [x for k, x in self.clients.items() if k not in self.gone and (x.cwd or codex_membership(k)) and self.present(x)]
+        live = [x for k, x in self.clients.items() if k not in self.gone and (x.cwd or codex_membership(k))]
         found, missing = [], []
         for name in names:
             hit = next((x.nick for x in live if name.lower() in (x.nick.lower(), x.name.lower())), "")
@@ -821,7 +821,8 @@ class Bridge:
         if heads:
             # A line that opens with a verb keeps it first: the @s go at its end.
             text = text + " " + heads if parse(text, self.verbs)[0] else heads + " " + text
-        reached = [n for n in names if n not in missing]
+        asleep = {n.lower() for x in live if not self.present(x) for n in (x.nick, x.name)}
+        reached = [n + (" (asleep, reads it when it next runs)" if n.lower() in asleep else "") for n in names if n not in missing]
         return text, "to: " + ", ".join(reached) + ("; not live: " + ", ".join(missing) if missing else "")
 
     def resolve(self, target):

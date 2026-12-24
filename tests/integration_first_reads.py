@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 GUARD = os.path.join(ROOT, "team", "first-reads-guard.py")
@@ -259,6 +260,33 @@ class FirstReadsGuard(unittest.TestCase):
         self.assertIn("===== docs/PHILOSOPHY.md =====\nline 1\n", r.stdout)
         self.assertIn(f"- {self.repo}/docs/OPS.md lines 7 to 11 only, its section Team\n", r.stdout)
         self.assertTrue(r.stdout.endswith("===== user prompt =====\ndo it\n"), r.stdout[-200:])
+
+    def test_codex_start_shows_the_open_lines_that_wait_for_it(self):
+        def start(cwd):
+            event = {"hook_event_name": "SessionStart", "session_id": str(uuid.uuid4()), "cwd": cwd}
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("LEX_CLAUDE_", "LEX_CODEX_"))}
+            r = subprocess.run(["python3", os.path.join(ROOT, "codex.py"), "hook"], cwd=self.tmp, input=json.dumps(event),
+                               env={**env, "HOME": self.tmp}, capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+
+        self.assertNotIn("wait for a Codex session", start(self.repo))  # no open doc named
+        with open(os.path.join(self.repo, ".claude", "team.json"), "w") as f:
+            json.dump({"drift": {"open": "docs/TODO.md"}}, f)
+        with open(os.path.join(self.repo, "docs", "TODO.md"), "w") as f:
+            f.write("# TODO\n\n- For Codex: is your part live?\n- For Claude: another line\n")
+        text = start(self.repo)
+        self.assertIn("docs/TODO.md wait for a Codex session", text)
+        self.assertIn("\n- For Codex: is your part live?", text)
+        self.assertNotIn("another line", text)
+        # Main's text holds, not that of a checkout behind it.
+        for cmd in (["git", "add", "-A"], ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "todo"],
+                    ["git", "update-ref", "refs/remotes/origin/main", "HEAD"]):
+            self.assertEqual(sh(*cmd, cwd=self.repo).returncode, 0)
+        with open(os.path.join(self.repo, "docs", "TODO.md"), "w") as f:
+            f.write("# TODO\n")
+        self.assertIn("- For Codex: is your part live?", start(self.repo))
+        self.assertNotIn("wait for a Codex session", start(self.tmp))  # outside a repo
 
     def test_codex_prompt_does_not_wait_on_an_open_stdin(self):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": self.repo}

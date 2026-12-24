@@ -248,6 +248,25 @@ def hook(event):
     return result
 
 
+def waits(cwd):
+    """The lines of a team repo's open doc that wait for Codex. A thread outside the room meets them only here."""
+    def git(*args):
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=3)
+
+    try:
+        root = git("rev-parse", "--show-toplevel").stdout.strip()
+        if not root:
+            return ""
+        doc = json.loads((Path(root) / ".claude/team.json").read_text())["drift"]["open"]
+        # A worktree can stand behind main, so main's text comes first.
+        main = git("show", f"origin/main:{doc}")
+        text = main.stdout if main.returncode == 0 else (Path(root) / doc).read_text()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return ""
+    lines = [line for line in text.splitlines() if line.startswith("- For Codex:")]
+    return "\n".join([f"These lines of {doc} wait for a Codex session. Answer them in the room (lc say) or to the user:", *lines]) if lines else ""
+
+
 def succession_hook(event):
     if disabled():
         return {}
@@ -263,6 +282,7 @@ def succession_hook(event):
         if lineage.exists():
             saved = json.loads(lineage.read_text())
             text += f" Successor generation {saved['generation']}, predecessor {saved['parent']}."
+        text = "\n".join(filter(None, [text, waits(event.get("cwd") or os.getcwd())]))
         return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
     if name not in ("PostToolUse", "Stop") or event.get("stop_hook_active"):
         return {}

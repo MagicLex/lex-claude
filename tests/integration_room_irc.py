@@ -1455,6 +1455,13 @@ w.hook_timer(500, 1, 1, "check", "")
             self.assertNotIn("idle-probe", self.lc("who").stdout)
             self.assertEqual(self.lc("say", "Codex idle delivery probe", sender="Lex").returncode, 0)
             self.assertIn("Codex idle delivery probe", command("poll").stdout)
+            # A line addressed to it is kept too, and the sender hears that it sleeps.
+            self.assertTrue(wait_for(lambda: self.nicks().get(key, {}).get("present") is False), self.nicks().get(key))
+            nick = self.nicks()[key]["nick"]
+            said = self.lc("say", "--to", nick, "Need: a word from the sleeping thread", sender="Lex")
+            self.assertEqual(said.returncode, 0, said.stderr)
+            self.assertIn(f"to: {nick} (asleep", said.stdout)
+            self.assertIn("a word from the sleeping thread", command("poll").stdout)
             self.assertEqual(command("leave").returncode, 0)
             self.assertNotIn(key, self.nicks())
             self.assertFalse(os.path.exists(os.path.join(self.state, "codex", sid + ".json")))
