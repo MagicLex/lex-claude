@@ -1688,7 +1688,16 @@ w.hook_timer(500, 1, 1, "check", "")
         os.makedirs(os.path.join(gate, "done"))
         open(os.path.join(gate, "rung.txt"), "w").close()
         with open(os.path.join(gate, "verdicts.md"), "w") as f:
-            f.write(f"leash-{TAG}: PASS\n\nleash-gone-{TAG}: FIX\n\nleash-sent-{TAG}: PASS\n")
+            f.write(f"leash-{TAG}: PASS\n\nleash-gone-{TAG}: FIX\n\nleash-sent-{TAG}: PASS\n\nleash-heir-{TAG}: FIX\n")
+        # The lane of leash-heir handed over twice since it filed: its verdict goes to the session that lives now.
+        heir, filed, between = self.new_reader(), str(uuid.uuid4()).upper(), str(uuid.uuid4()).upper()
+        lineage = os.path.join(self.tmp, "leash-lineage")
+        os.makedirs(lineage)
+        for child, parent in ((between, filed), (self.sids[heir].upper(), between)):
+            with open(os.path.join(lineage, child), "w") as f:
+                f.write(f"2\t{parent}")
+        with open(os.path.join(gate, "done", f"leash-heir-{TAG}.md"), "w") as f:
+            f.write(f"Lane: t{TAG}-before {filed}\n")
         for rid in (f"leash-{TAG}", f"leash-sent-{TAG}"):
             with open(os.path.join(gate, "done", f"{rid}.md"), "w") as f:
                 f.write(f"Lane: {lane}\n")
@@ -1708,6 +1717,7 @@ w.hook_timer(500, 1, 1, "check", "")
                 f.write(f"#!/bin/bash\nexec {shlex.quote(os.path.join(ROOT, 'bin', 'lex-claude'))} \"$@\"\n")
             os.chmod(os.path.join(bin_dir, "lc"), 0o755)
         env = {**self.env, "GATE_DIR": gate, "GATE_LEASH_INTERVAL": "1", "GATE_LEASH_MEMORY": f"t{TAG}-nobody",
+               "CLAIM_DIR": os.path.join(self.tmp, "leash-claims"), "CLAIM_SESSIONS": self.env["LC_IRC_SESSIONS"], "LEX_CLAUDE_LINEAGE_DIR": lineage,
                "LEX_CLAUDE_NO_AUTO_UPDATE": "1", "PATH": bin_dir + ":" + self.env["PATH"]}
         # A copy of team/, so the test can change the script under a running leash.
         team = os.path.join(self.tmp, "leash-team")
@@ -1721,6 +1731,7 @@ w.hook_timer(500, 1, 1, "check", "")
                 with open(os.path.join(self.tmp, "leash.out")) as f:
                     return f.read()
             self.assertTrue(wait_for(lambda: f"rang {lane}: leash-{TAG} PASS" in out(), 30), out())
+            self.assertTrue(wait_for(lambda: f"rang {heir}: leash-heir-{TAG} FIX" in out(), 30), out())
             self.assertTrue(wait_for(lambda: f"ring 1/3 for leash-gone-{TAG}" in out(), 30), out())
             self.assertTrue(wait_for(lambda: f"gave up ringing {lane} for leash-sent-{TAG} after 3 tries: PASS sent before as {other}" in out(), 30), out())
             self.assertEqual(self.log("repo-gate").count(f"leash-{TAG}: PASS"), 1)

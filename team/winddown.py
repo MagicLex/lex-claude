@@ -48,7 +48,6 @@ sys.path.insert(0, HERE)
 import claim  # noqa: E402
 import team  # noqa: E402
 
-LINEAGE_DIR = os.environ.get("LEX_CLAUDE_LINEAGE_DIR", os.path.expanduser("~/.claude/lex-claude/state/lineage"))
 EXIT_WAIT_S = 20
 VERDICT = re.compile(r"^(close-[^ :]+)(?: [0-9a-f]+)?: (PASS|FIX|REJECT)")
 # The leash finds the memory lane by its workspace title too: a stale role file must not let one through.
@@ -243,28 +242,8 @@ def start(argv):
 
 
 def sessions_of(lane):
-    """The lane's recorded session id and every successor's (lineage/<id> = gen<TAB>predecessor)."""
-    ids = {lane["session"].upper()}
-    try:
-        names = os.listdir(LINEAGE_DIR)
-    except OSError:
-        return ids
-    parent = {}
-    for n in names:
-        try:
-            with open(os.path.join(LINEAGE_DIR, n)) as f:
-                p = f.read().split("\t")
-            parent[n.upper()] = p[1].strip().upper() if len(p) > 1 else ""
-        except OSError:
-            continue
-    grew = True
-    while grew:
-        grew = False
-        for child, p in parent.items():
-            if p in ids and child not in ids:
-                ids.add(child)
-                grew = True
-    return ids
+    """The lane's recorded session id and every successor's."""
+    return claim.successors(lane["session"])
 
 
 def requests(gdir):

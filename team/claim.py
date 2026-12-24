@@ -6,7 +6,8 @@
   lc claim check <resource> [--held]
   lc claim status
   lc claim whoami                  this session's name and id, for a gate request's Lane: line
-  lc claim name <session-id>       the name a live Claude session with that id has now
+  lc claim name <session-id> [--heir]   the name a live Claude session with that id has now; with --heir the
+                                   name and id of that session or, once it is gone, of its live successor
 
 Resources: the keys of "resources" in the repo's .claude/team.json, read from the
 current directory's checkout.
@@ -37,6 +38,7 @@ POLL_SECONDS = 30
 LOCK_SECONDS = 10
 DEFAULT_WAIT_MINUTES = 60
 CALL_SECONDS = 10
+LINEAGE_DIR = os.environ.get("LEX_CLAUDE_LINEAGE_DIR", os.path.expanduser("~/.claude/lex-claude/state/lineage"))
 
 
 def die(msg, code=1):
@@ -110,6 +112,41 @@ def live_name(session, test):
         if d["sessionId"].upper() == session.upper() and d.get("name") and isinstance(pid, int) and started(pid):
             return d["name"]
     return ""
+
+
+def successors(session):
+    """The session's id and every successor's, upper case (state/lineage/<id> = gen<TAB>predecessor)."""
+    ids = {session.upper()}
+    try:
+        names = os.listdir(LINEAGE_DIR)
+    except OSError:
+        return ids
+    parent = {}
+    for n in names:
+        try:
+            with open(os.path.join(LINEAGE_DIR, n)) as f:
+                p = f.read().split("\t")
+            parent[n.upper()] = p[1].strip().upper() if len(p) > 1 else ""
+        except OSError:
+            continue
+    grew = True
+    while grew:
+        grew = False
+        for child, p in parent.items():
+            if p in ids and child not in ids:
+                ids.add(child)
+                grew = True
+    return ids
+
+
+def heir(session, test):
+    """(name, id) of the live session that holds this one's work: itself, else a successor. ("", "") when none lives."""
+    own = session.upper()
+    for sid in [own, *sorted(successors(own) - {own})]:
+        name = live_name(sid, test)
+        if name:
+            return name, sid
+    return "", ""
 
 
 def holder(test):
@@ -307,9 +344,12 @@ def main(argv):
         print(f"{(live_name(me['session'], test) if me['kind'] == 'claude' else '') or me['session']} {me['session']}")
         return 0
     if cmd == "name":
-        if len(args) != 1:
-            die("name <session-id>")
-        name = live_name(args[0], test)
+        if len(args) == 2 and args[1] == "--heir":
+            name = " ".join(heir(args[0], test)).strip()
+        elif len(args) == 1:
+            name = live_name(args[0], test)
+        else:
+            die("name <session-id> [--heir]")
         if not name:
             print(f"no live Claude session with id {args[0]}", file=sys.stderr)
             return 3

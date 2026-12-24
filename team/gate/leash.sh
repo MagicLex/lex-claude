@@ -17,7 +17,8 @@
 #
 # Each round it also rings the lane of every request newly in done/ with its
 # verdict word, so a lane whose wait died still learns it. The lane is the name
-# on the request's "Lane: <name> <session id>" line, or the live name of that id.
+# on the request's "Lane: <name> <session id>" line, or the live name of that id
+# or, after a handover, of its successor.
 # Rung ids go to <gate dir>/rung.txt (seeded with done/ on first run, so a
 # restart rings nothing old); a ring is sent once, its receipts are read RING_TRIES rounds, then
 # handed to the memory lane to relay.
@@ -65,12 +66,14 @@ touch "$TRIES" "$ALERTED" "$ALERT_TRIES" "$SENT"
 
 # The lane of a request file: its "Lane:" line, else its first line.
 lane_of() {
-  local f=$1 lane sid now_name
+  local f=$1 lane sid now_name now
   lane=$(sed -n 's/^[-* ]*Lane: *\([^ ]*\).*/\1/p' "$f" | head -1)
-  # A session moved to another account or terminal keeps its id and gets a new name.
+  # A session moved to another account or terminal keeps its id and gets a new name. One that handed over is gone, and
+  # its successor holds the request: name and id are the successor's then.
   sid=$(sed -n 's/^[-* ]*Lane:.*\([0-9A-Fa-f]\{8\}-[0-9A-Fa-f-]\{27\}\).*/\1/p' "$f" | head -1)
-  if [ -n "$sid" ] && now_name=$(cd "$REPO" && python3 "$TEAM/claim.py" name "$sid" 2>/dev/null) && [ "$now_name" != "$lane" ]; then
-    log "${f#"$GATE_DIR"/}: Lane $lane is $now_name now (session $sid)" >&2
+  if [ -n "$sid" ] && now=$(cd "$REPO" && python3 "$TEAM/claim.py" name "$sid" --heir 2>/dev/null); then
+    now_name=${now% *} sid=${now##* }
+    [ "$now_name" = "$lane" ] || log "${f#"$GATE_DIR"/}: Lane $lane is $now_name now (session $sid)" >&2
     lane=$now_name
   fi
   # The room may give a session a nick other than its name (a suffix after a name clash); a ring
