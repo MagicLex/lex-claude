@@ -45,18 +45,24 @@ def same_process(saved):
     return current is not None and all(current[k] == saved[k] for k in ("pid", "started", "command", "tty"))
 
 
+def registered(session):
+    pids = set()
+    directory = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
+    for path in (directory / "sessions").glob("*.json"):
+        try:
+            info = json.loads(path.read_text())
+            if str(info.get("sessionId", "")).lower() == session:
+                pids.add(int(path.stem))
+        except (OSError, ValueError):
+            continue
+    return pids
+
+
 def binding(runtime, session):
     candidates = set()
     codex_session = os.environ.get("CODEX_THREAD_ID")
     if runtime == "claude":
-        directory = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
-        for path in (directory / "sessions").glob("*.json"):
-            try:
-                info = json.loads(path.read_text())
-                if str(info.get("sessionId", "")).lower() == session:
-                    candidates.add(int(path.stem))
-            except (OSError, ValueError):
-                continue
+        candidates = registered(session)
     elif codex_session and codex_session.lower() != session:
         return {"process": None, "surface": None, "workspace": None}
     elif os.environ.get("CMUX_CODEX_PID", "").isdigit():
@@ -88,7 +94,13 @@ def register(runtime, parent, successor):
         saved = json.loads(path.read_text())
         if saved.get("ready"):
             raise ValueError("this predecessor has already handed off")
-    write(path, {"parent": parent, "successor": successor, "target": binding(runtime, parent),
+    target = binding(runtime, parent)
+    if runtime == "claude" and target["surface"] and not target["process"]:
+        # A succession that the shell put in the background has no way up to its session, so the registry names it.
+        # close_target still compares the process with the recorded surface before it closes anything.
+        live = [item for item in map(ps, registered(parent)) if item]
+        target["process"] = live[0] if len(live) == 1 else None
+    write(path, {"parent": parent, "successor": successor, "target": target,
                  "ready": False, "closed": False})
     write(root(runtime) / f"{successor}.parent", {"parent": parent})
 

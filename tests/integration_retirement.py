@@ -32,7 +32,7 @@ def cmux(*args):
     return json.loads(result.stdout)
 
 
-def worker(runtime, role, directory, parent, child):
+def worker(runtime, role, directory, parent, child, detached=""):
     home = Path(directory)
     os.environ["HOME"] = str(home)
     os.environ["CLAUDE_CONFIG_DIR"] = str(home / ".claude")
@@ -48,7 +48,9 @@ def worker(runtime, role, directory, parent, child):
             "surface": os.environ["CMUX_SURFACE_ID"].lower(),
             "workspace": os.environ["CMUX_WORKSPACE_ID"].lower()}
     if role == "parent":
-        subprocess.run([sys.executable, str(ROOT / "retirement.py"), "register", runtime, parent, child], check=True)
+        command = shlex.join([sys.executable, str(ROOT / "retirement.py"), "register", runtime, parent, child])
+        # Detached: the shell that started it is gone when it looks for its session.
+        subprocess.run(["bash", "-c", f"(sleep 0.5; {command}) &" if detached else command], check=True)
     else:
         event = {"session_id": session, "hook_event_name": "SessionStart"}
         result = subprocess.run(HOOK[runtime], input=json.dumps(event), text=True, capture_output=True, check=True)
@@ -76,7 +78,7 @@ class RetirementIntegration(unittest.TestCase):
             cwd=ROOT, env=env, capture_output=True, text=True, check=True, timeout=10)
         self.assertIsNone(json.loads(result.stdout)["process"])
 
-    def exercise(self, runtime, sibling=False, pinned=False):
+    def exercise(self, runtime, sibling=False, pinned=False, detached=False):
         with tempfile.TemporaryDirectory(prefix="lc-retirement-test-") as directory:
             home = Path(directory)
             parent, child = str(uuid.uuid4()), str(uuid.uuid4())
@@ -86,7 +88,7 @@ class RetirementIntegration(unittest.TestCase):
 
             def launch(role):
                 command = shlex.join([sys.executable, str(Path(__file__).resolve()), "--worker",
-                                      runtime, role, directory, parent, child])
+                                      runtime, role, directory, parent, child, *(["detached"] if detached else [])])
                 result = cmux("workspace", "create", "--name", f"lc-test-{runtime}-{role}",
                               "--command", command, "--focus", "false")
                 self.assertNotIn(result["workspace_id"].lower(), existing)
@@ -99,6 +101,7 @@ class RetirementIntegration(unittest.TestCase):
                 wait_for(lambda: (home / "parent.json").exists())
                 target = json.loads((home / "parent.json").read_text())
                 self.assertEqual(target["workspace"], launched["workspace_id"].lower())
+                wait_for(state.exists)
                 self.assertEqual(json.loads(state.read_text())["target"], target)
                 self.assertTrue(retirement.same_process(target["process"]))
                 self.assertFalse(json.loads(state.read_text())["ready"])
@@ -203,6 +206,9 @@ class RetirementIntegration(unittest.TestCase):
 
     def test_claude_acknowledgement_retirement_and_revive_guard(self):
         self.exercise("claude")
+
+    def test_a_succession_in_the_background_of_a_shell_still_closes_its_session(self):
+        self.exercise("claude", detached=True)
 
     def test_a_pinned_predecessor_closes_and_its_pin_goes_to_the_successor(self):
         self.exercise("claude", pinned=True)
