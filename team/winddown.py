@@ -238,8 +238,6 @@ def start(argv):
         print(f"{r['name']}\t{r['session']}\t{w[1] or 'no workspace'}\t{via}")
     state["lanes"] = list(by_session.values())
     save(state)
-    if same:
-        print(f"\nRing by SendMessage, same text:\n{text}")
     print(f"\nrecorded in {state_path()}. Next: lc winddown status")
     return 0
 

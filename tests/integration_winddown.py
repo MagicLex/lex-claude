@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """lc winddown on a scratch team repo and a scratch gate dir: arguments, who is
 left out, close verdicts matched by session id across renamed close ids and
-successors, and close refusing lanes without a PASS. Sends no room message and
-closes no workspace: the close cases that reach cmux only read its tree.
+successors, and close refusing lanes without a PASS. Closes no workspace: the
+close cases that reach cmux only read its tree. The one room message goes to a
+real ngircd on a free port, whose only session is the test's own process.
+Needs ngircd (brew install ngircd) and cmux.
 
   python3 tests/integration_winddown.py
 """
@@ -14,12 +16,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 TEAM_DIR = os.path.join(ROOT, "team")
 WINDDOWN = os.path.join(TEAM_DIR, "winddown.py")
-sys.path.insert(0, TEAM_DIR)
+sys.path[:0] = [TEAM_DIR, os.path.join(ROOT, "tests")]
 import winddown  # noqa: E402
+from integration_room_irc import IRC, free_port, wait_for  # noqa: E402
 
 A = "AAAAAAAA-1111-4111-8111-111111111111"
 B = "BBBBBBBB-2222-4222-8222-222222222222"
@@ -185,6 +189,45 @@ class Winddown(unittest.TestCase):
             "skip a: recorded workspace workspace:0 is gone"])
         out = self.wd("close", "a", "--dry-run")
         self.assertEqual(out.stdout.splitlines(), ["skip a: recorded workspace workspace:0 is gone"])
+
+    def test_start_tells_the_lane_records_it_and_ends(self):
+        home, state = os.path.join(self.tmp, "home"), os.path.join(self.tmp, "irc")
+        sessions = os.path.join(home, ".claude", "sessions")
+        os.makedirs(sessions)
+        name, sid = f"w{uuid.uuid4().hex[:8]}", str(uuid.uuid4()).upper()
+        env = {k: v for k, v in os.environ.items() if k != "LC_ROOM_FROM"}
+        env.update(HOME=home, GATE_DIR=self.gate, LEX_CLAUDE_LINEAGE_DIR=self.lineage, LC_IRC_STATE=state, LC_IRC_PORT=str(free_port()),
+                   LC_IRC_SESSIONS=os.path.join(sessions, "*.json"), PATH="/opt/homebrew/sbin:" + os.environ["PATH"])
+        # The lane's process has no cmux variables and no parent here, so cmux places it in no workspace: not in the one that
+        # runs the tests, whose title may name a role, and no wake reaches that one.
+        pid = int(subprocess.run(["/bin/sh", "-c", "sleep 120 >/dev/null 2>&1 & echo $!"], start_new_session=True, capture_output=True, text=True,
+                                 env={k: v for k, v in env.items() if not k.startswith("CMUX_")}).stdout)
+        self.addCleanup(os.kill, pid, 9)
+        with open(os.path.join(sessions, f"{pid}.json"), "w") as f:
+            json.dump({"sessionId": sid, "pid": pid, "name": name, "cwd": os.path.realpath(self.repo), "kind": "interactive", "status": "busy"}, f)
+        with open(os.path.join(self.state, "on"), "w") as f:
+            f.write("")
+        bridge = subprocess.Popen(["/usr/bin/python3", IRC, "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (bridge.terminate(), bridge.wait(10)))
+
+        def in_room():
+            try:
+                with open(os.path.join(state, "nicks.json")) as f:
+                    return os.path.exists(os.path.join(state, "bridge.sock")) and sid in f.read().upper()
+            except OSError:
+                return False
+
+        self.assertTrue(wait_for(in_room), "the lane is not in the room")
+        out = subprocess.run([sys.executable, WINDDOWN, "--quote", "stop now"], cwd=self.repo, env=env, capture_output=True, text=True,
+                             timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual((out.returncode, out.stderr), (0, ""), out.stdout)
+        self.assertIn(f"{name}\t{sid}\tno workspace\troom", out.stdout)
+        self.assertIn("Next: lc winddown status", out.stdout.splitlines()[-1])
+        with open(os.path.join(self.state, "winddown.json")) as f:
+            self.assertEqual([(e["name"], e["session"], e["via"], e["closed"]) for e in json.load(f)["lanes"]], [(name, sid, "room", False)])
+        said = subprocess.run([sys.executable, IRC, "read", "#general", "-n", "5"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=30)
+        self.assertIn("Start no new work", said.stdout + said.stderr)
+        self.assertIn('"stop now"', said.stdout)
 
 
 if __name__ == "__main__":
