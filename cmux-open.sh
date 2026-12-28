@@ -25,8 +25,10 @@ if [ -z "$window" ]; then
   window=$(cmux new-window --name "$name" | awk '{print $NF}')  # prints "OK <window id>"
   fresh=1
 fi
+# DISABLE_AUTO_UPDATE: oh-my-zsh otherwise asks "Would you like to update? [Y/n]" in a new shell, and the session
+# behind it never starts.
 made=$(cmux --json workspace create --window "$window" --name "$name" --description "$desc" \
-  --cwd "$dir" --command "$command" --focus true)
+  --cwd "$dir" --env DISABLE_AUTO_UPDATE=true --command "$command" --focus true)
 if [ -n "$fresh" ]; then
   # A new window opens with a blank workspace, which may not be listed right after new-window returns. Once the real
   # one exists, close every other workspace of that window (being new, it holds nothing else); its shell may still be
