@@ -340,6 +340,8 @@ class Events:
         rows = self.db.execute(query + " ORDER BY updated", args)
         result = []
         for r in rows:
+            if names.keys().isdisjoint([r["requester"], r["owner"], *json.loads(r["targets"])]):
+                continue  # Everyone it concerns is gone: succession moves a live lane's requests to its successor.
             owner = names.get(r["owner"], r["owner"] + " (offline)") if r["owner"] else "unclaimed"
             result.append(f"{r['id']} [{r['topic']}]: {r['state']}, {owner}; latest {event_id(r['last_event'])}")
         return "\n".join(result)

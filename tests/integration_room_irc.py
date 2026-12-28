@@ -241,6 +241,27 @@ class Room(unittest.TestCase):
         self.assertNotIn(topic + " [", self.ask(requester, "cmd", "board")["info"])
         self.assertIn("Done: " + topic, self.ask(requester, "cmd", "thread " + topic)["info"])
 
+    def sid_of(self, proc):
+        try:
+            with open(os.path.join(self.tmp, "acct2", "sessions", f"{proc.pid}.json")) as f:
+                return json.load(f)["sessionId"]
+        except OSError:
+            return None
+
+    def test_b2_the_board_drops_a_request_once_everyone_in_it_is_gone(self):
+        requester, target, reader = self.new_reader(), self.new_reader(), self.new_reader()
+        topic = "gone-" + uuid.uuid4().hex[:8]
+        self.ask(requester, "cmd", shlex.join(["request", topic, "@" + target, "gone-resource", "look at it"]))
+        on_board = lambda: topic + " [" in self.ask(reader, "cmd", "board")["info"]
+        for name in (requester, target):
+            self.assertTrue(on_board())
+            proc = next(p for p in self.procs if self.sid_of(p) == self.sids[name].upper())
+            os.remove(os.path.join(self.tmp, "acct2", "sessions", f"{proc.pid}.json"))
+            proc.kill()
+            proc.wait()
+            self.assertTrue(wait_for(lambda: self.sids[name] not in self.nicks(), 40))
+        self.assertFalse(on_board())
+
     def test_c_only_updates_coalesce_and_full_events_survive_log_rotation(self):
         reader, sender = self.new_reader(), self.names[1]
         self.ask(reader, "cmd", "sub Update:@progress")
