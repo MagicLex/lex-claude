@@ -395,6 +395,9 @@ the session already read at a hook is dropped. Each wake sent and each room read
 counted per session in `events.sqlite3` (table `costs`, one day kept). The full how-to header, once an
 hour, shows the session its own cost of the last hour: wakes, room reads and their characters. A Codex thread follows the same window. A Claude lane gets the wake as a native inbox nudge. Native delivery does not depend
 on the session's busy flag, which can remain set after a turn ends. It does not type into the prompt box.
+A Claude chat that went on in the background is not woken: its session file has the kind `bg`, the room takes
+only `interactive` ones, and the wakes go to the session it left, which only shows it. Reach it with SendMessage to
+`<name> [ref]` from ListAgents. In that chat, a Monitor on the channel logs in `state/irc/` stands in for the wake.
 The hook asks each lane to react 👀 at once and ✅ when done to an owner line; an idle lane that was not
 woken reacts at its next turn, so the owner reads `Not yet` as idle, or writes `@all`.
 A question (a line ending in `?`) that names nobody has one answerer: the live lane that spoke
