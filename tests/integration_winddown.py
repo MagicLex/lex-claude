@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """lc winddown on a scratch team repo and a scratch gate dir: arguments, who is
 left out, close verdicts matched by session id across renamed close ids and
-successors, and close refusing lanes without a PASS. Closes no workspace: the
+successors, close refusing lanes without a PASS, and which lanes idle names. Closes no workspace: the
 close cases that reach cmux only read its tree. The one room message goes to a
 real ngircd on a free port, whose only session is the test's own process.
 Needs ngircd (brew install ngircd) and cmux.
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -189,6 +190,51 @@ class Winddown(unittest.TestCase):
             "skip a: recorded workspace workspace:0 is gone"])
         out = self.wd("close", "a", "--dry-run")
         self.assertEqual(out.stdout.splitlines(), ["skip a: recorded workspace workspace:0 is gone"])
+
+    def test_idle_names_only_lanes_with_nothing_open(self):
+        claims, sessions = os.path.join(self.tmp, "claims"), os.path.join(self.tmp, "sessions")
+        os.makedirs(claims)
+        os.makedirs(sessions)
+        now = time.time()
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        # The test's own pid stands for each live session: only the files differ.
+        rows = {"done": (A, {}), "claims": (B, {}), "filed": (C, {}), "heir": (E2, {}), "mem": (M, {}), "lead": (D, {}),
+                "runs": ("11111111-AAAA-4AAA-8AAA-111111111111", {"status": "shell"}),
+                "fresh": ("22222222-AAAA-4AAA-8AAA-222222222222", {"statusUpdatedAt": (now - 19 * 60) * 1000}),
+                "elsewhere": ("33333333-AAAA-4AAA-8AAA-333333333333", {"cwd": self.tmp}),
+                "gone": ("44444444-AAAA-4AAA-8AAA-444444444444", {"pid": ended.pid}),
+                "new": ("55555555-AAAA-4AAA-8AAA-555555555555", {})}
+        for name, (sid, extra) in rows.items():
+            with open(os.path.join(sessions, name + ".json"), "w") as f:
+                json.dump({"sessionId": sid, "pid": os.getpid(), "name": name, "cwd": self.repo, "kind": "interactive", "status": "idle",
+                           "statusUpdatedAt": (now - 21 * 60 - 5) * 1000, "startedAt": (now - 3600) * 1000, **extra}, f)
+        self.role(M, "memory")
+        self.role(D, "picard")
+        with open(os.path.join(claims, "train"), "w") as f:
+            json.dump({"session": B, "kind": "claude", "pid": 0, "start": "", "since": "", "intent": "x"}, f)
+        self.request("queue", "c-1", C)
+        self.request("queue", "e-1", E)  # E handed over: its open request is E2's
+        with open(os.path.join(self.lineage, E2), "w") as f:
+            f.write(f"2\t{E}")
+        for i, rid in enumerate(("a-old", "a-new")):
+            self.request("done", rid, A)
+            os.utime(os.path.join(self.gate, "done", rid + ".md"), (now - 600 + i, now - 600 + i))
+
+        def idle(*args):
+            r = sh(sys.executable, WINDDOWN, "idle", *args, cwd=self.repo, env={
+                "GATE_DIR": self.gate, "LEX_CLAUDE_LINEAGE_DIR": self.lineage, "CLAIM_DIR": claims,
+                "CLAIM_SESSIONS": os.path.join(sessions, "*.json")})
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return r.stdout.splitlines()
+
+        self.assertEqual(idle(), [f"done\t{A}\t21\ta-new", f"new\t{rows['new'][0]}\t21\t-"])
+        self.assertEqual([line.split("\t")[0] for line in idle("19")], ["done", "fresh", "new"])
+        # The claim and the request end: their lanes have nothing open any more.
+        os.remove(os.path.join(claims, "train"))
+        os.rename(os.path.join(self.gate, "queue", "e-1.md"), os.path.join(self.gate, "done", "e-1.md"))
+        self.assertEqual([line.split("\t")[0] for line in idle()], ["claims", "done", "heir", "new"])
+        self.assertIn("idle [MINUTES]", self.wd("idle", "x").stderr)
 
     def test_start_tells_the_lane_records_it_and_ends(self):
         home, state = os.path.join(self.tmp, "home"), os.path.join(self.tmp, "irc")

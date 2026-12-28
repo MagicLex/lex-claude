@@ -1719,6 +1719,14 @@ w.hook_timer(500, 1, 1, "check", "")
                 f.write(f"2\t{parent}")
         with open(os.path.join(gate, "done", f"leash-heir-{TAG}.md"), "w") as f:
             f.write(f"Lane: t{TAG}-before {filed}\n")
+        # A lane idle for 25 minutes with nothing open is asked for its close, once in all rounds.
+        finished = self.new_reader()
+        for path in glob.glob(self.env["LC_IRC_SESSIONS"]):
+            with open(path) as f:
+                d = json.load(f)
+            if d["name"] == finished:
+                with open(path, "w") as f:
+                    json.dump({**d, "status": "idle", "statusUpdatedAt": (time.time() - 25 * 60 - 5) * 1000}, f)
         for rid in (f"leash-{TAG}", f"leash-sent-{TAG}"):
             with open(os.path.join(gate, "done", f"{rid}.md"), "w") as f:
                 f.write(f"Lane: {lane}\n")
@@ -1737,12 +1745,14 @@ w.hook_timer(500, 1, 1, "check", "")
             with open(os.path.join(bin_dir, "lc"), "w") as f:
                 f.write(f"#!/bin/bash\nexec {shlex.quote(os.path.join(ROOT, 'bin', 'lex-claude'))} \"$@\"\n")
             os.chmod(os.path.join(bin_dir, "lc"), 0o755)
-        env = {**self.env, "GATE_DIR": gate, "GATE_LEASH_INTERVAL": "1", "GATE_LEASH_MEMORY": f"t{TAG}-nobody",
+        env = {**self.env, "GATE_DIR": gate, "GATE_LEASH_INTERVAL": "1", "GATE_LEASH_IDLE_EVERY": "2", "GATE_LEASH_MEMORY": f"t{TAG}-nobody",
                "CLAIM_DIR": os.path.join(self.tmp, "leash-claims"), "CLAIM_SESSIONS": self.env["LC_IRC_SESSIONS"], "LEX_CLAUDE_LINEAGE_DIR": lineage,
                "LEX_CLAUDE_NO_AUTO_UPDATE": "1", "PATH": bin_dir + ":" + self.env["PATH"]}
         # A copy of team/, so the test can change the script under a running leash.
         team = os.path.join(self.tmp, "leash-team")
         shutil.copytree(os.path.join(ROOT, "team"), team, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("room.sh", "room-lib.sh", "room_events.py"):
+            shutil.copy(os.path.join(ROOT, name), self.tmp)
         script = os.path.join(team, "gate", "leash.sh")
         log = open(os.path.join(self.tmp, "leash.out"), "w")
         leash = subprocess.Popen(["bash", script], cwd=self.repo, env=env,
@@ -1756,6 +1766,12 @@ w.hook_timer(500, 1, 1, "check", "")
             self.assertTrue(wait_for(lambda: f"ring 1/3 for leash-gone-{TAG}" in out(), 30), out())
             self.assertTrue(wait_for(lambda: f"gave up ringing {lane} for leash-sent-{TAG} after 3 tries: PASS sent before as {other}" in out(), 30), out())
             self.assertEqual(self.log("repo-gate").count(f"leash-{TAG}: PASS"), 1)
+            self.assertTrue(wait_for(lambda: f"alerted {finished}: idle-" in out(), 30), out())
+            with open(os.path.join(gate, "idle.txt")) as f:
+                self.assertEqual(f.read(), f"{finished}: idle 25 min, no open request, claim or run\n")
+            os.remove(os.path.join(gate, "idle.txt"))
+            self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(gate, "idle.txt")), 15), "no second round")
+            self.assertEqual(self.log().count("Need: idle-close"), 1)
             self.assertNotIn(f"leash-sent-{TAG}", self.log("repo-gate"))
             event = re.search(r"\((e[0-9a-f]+)\)", self.lc("say", "--to", lane, "#gate", "probe", sender="t-leash").stdout).group(1)
             self.assertIn(f"{lane}: ", self.lc("receipts", event).stdout)

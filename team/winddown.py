@@ -4,6 +4,7 @@
   lc winddown [--keep NAME]... [--quote TEXT]   message every live lane to finish and file its close
   lc winddown status                            per recorded lane: close request, verdict, live; then the doc checks
   lc winddown close NAME|--all [--dry-run]      close lanes whose close verdict is PASS
+  lc winddown idle [MINUTES]                    the lanes that look finished: idle for MINUTES (default 20)
 
 The message goes out as one room line (lc say --to) to every live Claude and
 Codex session of the repo except the gate, the memory lane, the caller and each
@@ -28,6 +29,13 @@ closes its recorded workspace with --force. A lane no longer live gets
 close-workspace without --force. Skipped, with the reason: no PASS, a gate or
 memory role, the caller, a workspace that holds another live session, a prompt
 with text in it, a lane that moved to another workspace.
+
+idle reads only. It prints name, session id, minutes idle and the newest gate
+request (or -) of each Claude lane that has no open gate request, no claim and
+no run of its own: Claude Code calls a session with a command or subagent in
+the background shell or busy, never idle. The gate, the memory lane and the
+leads are left out. A Codex session keeps no idle state that can be read, so
+its line has - for the minutes. The leash runs it (gate/leash.sh).
 """
 
 import contextlib
@@ -49,6 +57,7 @@ import claim  # noqa: E402
 import team  # noqa: E402
 
 EXIT_WAIT_S = 20
+IDLE_MIN = 20
 VERDICT = re.compile(r"^(close-[^ :]+)(?: [0-9a-f]+)?: (PASS|FIX|REJECT)")
 # The leash finds the memory lane by its workspace title too: a stale role file must not let one through.
 ROLE_TITLE = re.compile(r"\b(gate|memory)\b", re.I)
@@ -103,13 +112,13 @@ def gate_dir():
     return os.environ.get("GATE_DIR") or team.gate_dir()
 
 
-def protected():
-    """Session ids (upper case) with the gate or memory role in this repo."""
+def protected(roles=("gate", "memory")):
+    """Session ids (upper case) with one of the roles in this repo, by default the gate's and the memory lane's."""
     d = os.path.join(team.state_dir(), "roles")
     out = set()
     for sid in os.listdir(d) if os.path.isdir(d) else []:
         with open(os.path.join(d, sid)) as f:
-            if f.read().strip() in ("gate", "memory"):
+            if f.read().strip() in roles:
                 out.add(sid.upper())
     return out
 
@@ -439,6 +448,51 @@ def close(argv):
     return 0
 
 
+def filed(gdir, where, since=0.0):
+    """{Lane session id upper: its newest request id} of the requests in queue/ or done/ filed after `since`."""
+    out = {}
+    d = os.path.join(gdir, where)
+    files = [e for e in os.scandir(d) if e.name.endswith(".md")] if os.path.isdir(d) else []
+    for mtime, name, path in sorted((e.stat().st_mtime, e.name, e.path) for e in files):
+        if mtime < since:
+            continue
+        with open(path) as f:
+            m = next(filter(None, map(LANE_LINE.match, f)), None)
+        if m:
+            out[m.group(1).upper()] = name[:-3]
+    return out
+
+
+def idle(argv):
+    if len(argv) > 1 or argv and not argv[0].isdigit():
+        die("idle [MINUTES]")
+    bound = int(argv[0]) if argv else IDLE_MIN
+    gdir = gate_dir()
+    directory, test = claim.claims_dir()
+    out = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    roots = [os.path.realpath(line[9:]) for line in out.splitlines() if line.startswith("worktree ")]
+    # A request or a claim of a session that handed over is its successor's.
+    names = [f for f in os.listdir(directory) if not f.startswith(".")] if os.path.isdir(directory) else []
+    holders = {r["session"].upper() for r in (claim.read(directory, n) for n in names) if r} | set(filed(gdir, "queue"))
+    skip = protected(("gate", "memory", "picard", "lead")).union(*(claim.successors(s) for s in holders))
+    found = []
+    for d in claim.sessions(test):
+        cwd, since, sid = os.path.realpath(d.get("cwd") or "/"), d.get("statusUpdatedAt"), d["sessionId"].upper()
+        if (d.get("kind", "interactive") != "interactive" or d.get("status") != "idle" or not since or sid in skip
+                or not any(cwd == r or cwd.startswith(r + "/") for r in roots) or not alive(d.get("pid"))):
+            continue
+        minutes = int((time.time() - since / 1000) // 60)
+        if minutes >= bound:
+            found.append((d.get("name") or sid[:8], sid, minutes, d.get("startedAt", 0) / 1000))
+    last = filed(gdir, "done", min(f[3] for f in found)) if found else {}
+    for name, sid, minutes, _ in sorted(found):
+        print(f"{name}\t{sid}\t{minutes}\t{last.get(sid, '-')}")
+    for r in rows("__lanes"):
+        if r["session"].startswith("CODEX-"):
+            print(f"{r['name']}\t{r['session']}\t-\t-")
+    return 0
+
+
 def main(argv):
     if argv and argv[0] in ("-h", "--help", "help"):
         print(__doc__.split("\n\n")[1])
@@ -447,6 +501,8 @@ def main(argv):
         return status(argv[1:])
     if argv and argv[0] == "close":
         return close(argv[1:])
+    if argv and argv[0] == "idle":
+        return idle(argv[1:])
     return start(argv)
 
 

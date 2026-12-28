@@ -692,6 +692,10 @@ is PASS: `/exit` and Enter, a wait for the process to end, then
 `cmux close-workspace --force` on the recorded workspace. It skips the gate, the
 memory lane, the caller, a lane without PASS, a busy prompt and a workspace that
 holds another live session, and says why. Test: `python3 tests/integration_winddown.py`.
+`lc winddown idle [MINUTES]` prints the lanes that look finished: idle for 20
+minutes with no open gate request, no claim and no run of their own. The leash
+runs it every five minutes, writes `idle.txt` in the gate dir and rings each such
+lane once, and again only after it has filed a newer request.
 
 Transcript lookup and successor launches honor `CLAUDE_CONFIG_DIR`. The `lc`
 installer and identity commands manage the shared configuration in `~/.claude`.
@@ -722,7 +726,7 @@ lc lane [--account NAME] [TASK | -]                # start a lane with the kicko
 lc team [on|off]                                   # team mode for this repo; alert on|off, role R, who R, config KEY
 lc claim take|release|check|status|whoami          # claims on the resources in .claude/team.json
 lc gate file ID|wait ID|leash                      # the team gate queue
-lc winddown [--keep NAME]... [--quote TEXT]        # wind lanes down; status; close NAME|--all (close PASS only)
+lc winddown [--keep NAME]... [--quote TEXT]        # wind lanes down; status; close NAME|--all (close PASS only); idle [MINUTES]
 lc mcp [fix [ACCOUNT]]                             # MCP connectors and local servers per account, from mcp.json
 lc usage                                           # report which commands + skills get used; never-used = debloat candidates
 lc doctor                                          # check symlinks, hook, skills, PATH (auto-fixes ~/.zshrc / ~/.bashrc)

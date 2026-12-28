@@ -23,6 +23,9 @@
 # restart rings nothing old); a ring is sent once, its receipts are read RING_TRIES rounds, then
 # handed to the memory lane to relay.
 #
+# Every IDLE_EVERY it lists the lanes that look finished (lc winddown idle) in <gate dir>/idle.txt and
+# rings each one line that asks for its close: once, and again only after it has filed a newer request.
+#
 #   lc gate leash        (from the repo's main checkout; GATE_DIR defaults to its gateDir)
 set -uo pipefail
 
@@ -34,6 +37,8 @@ NUDGE_EVERY=${GATE_LEASH_NUDGE_EVERY:-600}
 OVERDUE=${GATE_LEASH_OVERDUE:-1800}
 RING_TRIES=${GATE_LEASH_RING_TRIES:-3}
 STUCK=${GATE_LEASH_STUCK:-900}
+IDLE_EVERY=${GATE_LEASH_IDLE_EVERY:-300}
+IDLE_MIN=${GATE_LEASH_IDLE_MIN:-20}
 C=$(command -v cmux || echo /Applications/cmux.app/Contents/Resources/bin/cmux)
 LC=$(command -v lc || echo "$HOME/.local/bin/lc")
 # lc keys its room by the current directory: only the main checkout reaches the
@@ -64,6 +69,15 @@ SENT="$GATE_DIR/ring-sent.txt"
 [ -e "$RUNG" ] || ls "$GATE_DIR/done" | sed -n 's/\.md$//p' > "$RUNG"
 touch "$TRIES" "$ALERTED" "$ALERT_TRIES" "$SENT"
 
+# nick_of <session id>: the room may give a session a nick other than its name (a suffix after a name
+# clash); a ring and its receipts go by the nick, which nicks.json keeps under the lowercase session id.
+nick_of() {
+  python3 -c 'import json, os, sys
+d = json.load(open(os.path.join(os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc"), "nicks.json")))
+v = d.get(sys.argv[1].lower())
+print(v.get("nick", "") if isinstance(v, dict) else "")' "$1" 2>/dev/null
+}
+
 # The lane of a request file: its "Lane:" line, else its first line.
 lane_of() {
   local f=$1 lane sid now_name now
@@ -76,12 +90,7 @@ lane_of() {
     [ "$now_name" = "$lane" ] || log "${f#"$GATE_DIR"/}: Lane $lane is $now_name now (session $sid)" >&2
     lane=$now_name
   fi
-  # The room may give a session a nick other than its name (a suffix after a name clash); a ring
-  # and its receipts go by the nick, which nicks.json keeps under the lowercase session id.
-  if [ -n "$sid" ] && now_name=$(python3 -c 'import json, os, sys
-d = json.load(open(os.path.join(os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc"), "nicks.json")))
-v = d.get(sys.argv[1].lower())
-print(v.get("nick", "") if isinstance(v, dict) else "")' "$sid" 2>/dev/null) && [ -n "$now_name" ] && [ "$now_name" != "$lane" ]; then
+  if [ -n "$sid" ] && now_name=$(nick_of "$sid") && [ -n "$now_name" ] && [ "$now_name" != "$lane" ]; then
     log "${f#"$GATE_DIR"/}: Lane $lane is room nick $now_name (session $sid)" >&2
     lane=$now_name
   fi
@@ -172,12 +181,32 @@ ring_verdicts() {
   done < <(comm -23 <(ls "$GATE_DIR/done" | sed -n 's/\.md$//p' | sort) <(sort -u "$RUNG"))
 }
 
+# The general lead reads idle.txt, so a check that fails says so there and leaves no old list.
+idle_lanes() {
+  local out name sid mins last nick list=""
+  if ! out=$(cd "$REPO" && timeout 60 python3 "$TEAM/winddown.py" idle "$IDLE_MIN" 2>&1 9>&-); then
+    log "idle check failed: $out"
+    echo "not read at $(date +%H:%M): ${out##*$'\n'}" > "$GATE_DIR/idle.txt"
+    return
+  fi
+  while IFS=$'\t' read -r name sid mins last; do
+    [ -n "$sid" ] || continue
+    case "$sid" in CODEX-*) list+="$name: a Codex session, its idle time is not known"$'\n'; continue ;; esac
+    case "$last" in close-*) list+="$name: idle $mins min, filed $last"$'\n'; continue ;; esac
+    list+="$name: idle $mins min, no open request, claim or run"$'\n'
+    nick=$(nick_of "$sid")
+    alert "idle-$sid-$last" "${nick:-$name}" "Need: idle-close you are idle for $mins min with no open gate request, no claim and no run of your own. File your close (team/TEAM.md, Closing), or say here what you wait for. If that is another lane's work, put yours on an open TODO line with no bracket and file your close."
+  done <<< "$out"
+  printf '%s' "$list" > "$GATE_DIR/idle.txt"
+}
+
 # bash keeps the functions it read at start: a leash that outlives lc update would ring with
 # old code. It runs its new script in place (same pid, so the lock file still names it).
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 SELF_MTIME=$(stat -f %m "$SELF")
 last_id=""
 last_nudge=0
+last_idle=0
 last_overdue=""
 last_err=""
 # The first failed send of the current outage; 0 while sends succeed.
@@ -189,6 +218,10 @@ while :; do
   fi
   ring_verdicts
   now=$(date +%s)
+  if [ $((now - last_idle)) -ge "$IDLE_EVERY" ]; then
+    idle_lanes
+    last_idle=$now
+  fi
   open=()
   while IFS= read -r f; do open+=("$f"); done < <(ls -tr "$GATE_DIR"/queue/*.md 2>/dev/null)
   if [ "${#open[@]}" -gt 0 ]; then
