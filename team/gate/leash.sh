@@ -24,7 +24,8 @@
 # handed to the memory lane to relay.
 #
 # Every IDLE_EVERY it lists the lanes that look finished (lc winddown idle) in <gate dir>/idle.txt and
-# rings each one line that asks for its close: once, and again only after it has filed a newer request.
+# rings each one line that asks for its close: once, and again only after it has filed a newer request. A lane
+# whose Waiting: or Need: Lex stands in the room is listed with it and not rung.
 #
 #   lc gate leash        (from the repo's main checkout; GATE_DIR defaults to its gateDir)
 set -uo pipefail
@@ -183,19 +184,20 @@ ring_verdicts() {
 
 # The general lead reads idle.txt, so a check that fails says so there and leaves no old list.
 idle_lanes() {
-  local out name sid mins last nick list=""
+  local out name sid mins last waits nick list=""
   if ! out=$(cd "$REPO" && timeout 60 python3 "$TEAM/winddown.py" idle "$IDLE_MIN" 2>&1 9>&-); then
     log "idle check failed: $out"
     echo "not read at $(date +%H:%M): ${out##*$'\n'}" > "$GATE_DIR/idle.txt"
     return
   fi
-  while IFS=$'\t' read -r name sid mins last; do
+  while IFS=$'\t' read -r name sid mins last waits; do
     [ -n "$sid" ] || continue
     case "$sid" in CODEX-*) list+="$name: a Codex session, its idle time is not known"$'\n'; continue ;; esac
     case "$last" in close-*) list+="$name: idle $mins min, filed $last"$'\n'; continue ;; esac
+    [ "$waits" = - ] || { list+="$name: idle $mins min, waits for $waits"$'\n'; continue; }
     list+="$name: idle $mins min, no open request, claim or run"$'\n'
     nick=$(nick_of "$sid")
-    alert "idle-$sid-$last" "${nick:-$name}" "Need: idle-close you are idle for $mins min with no open gate request, no claim and no run of your own. File your close (team/TEAM.md, Closing), or say here what you wait for. If that is another lane's work, put yours on an open TODO line with no bracket and file your close."
+    alert "idle-$sid-$last" "${nick:-$name}" "Need: idle-close you are idle for $mins min with no open gate request, no claim and no run of your own. File your close (team/TEAM.md, Closing), or say here what you wait for."
   done <<< "$out"
   printf '%s' "$list" > "$GATE_DIR/idle.txt"
 }

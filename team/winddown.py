@@ -31,7 +31,8 @@ memory role, the caller, a workspace that holds another live session, a prompt
 with text in it, a lane that moved to another workspace.
 
 idle reads only. It prints name, session id, minutes idle and the newest gate
-request (or -) of each Claude lane that has no open gate request, no claim and
+request (or -) and what it waits for by its marks in the room (or -), of each
+Claude lane that has no open gate request, no claim and
 no run of its own: Claude Code calls a session with a command or subagent in
 the background shell or busy, never idle. The gate, the memory lane and the
 leads are left out. A Codex session keeps no idle state that can be read, so
@@ -463,6 +464,17 @@ def filed(gdir, where, since=0.0):
     return out
 
 
+def waits():
+    """{session id upper: the topics its Waiting: or Need: Lex stands on} from the room's state (room-irc.py, save)."""
+    path = os.path.join(os.environ.get("LC_IRC_STATE") or os.path.expanduser("~/.claude/lex-claude/state/irc"), "room.json")
+    try:
+        with open(path) as f:
+            marks = json.load(f)["status"]
+    except FileNotFoundError:
+        return {}
+    return {sid.upper(): sorted(t for t, v in topics.items() if v[0] != "using") for sid, topics in marks.items()}
+
+
 def idle(argv):
     if len(argv) > 1 or argv and not argv[0].isdigit():
         die("idle [MINUTES]")
@@ -485,11 +497,17 @@ def idle(argv):
         if minutes >= bound:
             found.append((d.get("name") or sid[:8], sid, minutes, d.get("startedAt", 0) / 1000))
     last = filed(gdir, "done", min(f[3] for f in found)) if found else {}
+    lanes, marks = rows("__lanes"), waits()
+    titles = {}
+    if found:
+        ws = workspaces()
+        titles = {r["session"]: ws.get(r["surface"], ("", "", ""))[2] for r in lanes}
     for name, sid, minutes, _ in sorted(found):
-        print(f"{name}\t{sid}\t{minutes}\t{last.get(sid, '-')}")
-    for r in rows("__lanes"):
+        if not ROLE_TITLE.search(titles.get(sid, "")):
+            print(f"{name}\t{sid}\t{minutes}\t{last.get(sid, '-')}\t{', '.join(marks.get(sid, [])) or '-'}")
+    for r in lanes:
         if r["session"].startswith("CODEX-"):
-            print(f"{r['name']}\t{r['session']}\t-\t-")
+            print(f"{r['name']}\t{r['session']}\t-\t-\t-")
     return 0
 
 

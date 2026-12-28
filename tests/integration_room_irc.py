@@ -1719,12 +1719,14 @@ w.hook_timer(500, 1, 1, "check", "")
                 f.write(f"2\t{parent}")
         with open(os.path.join(gate, "done", f"leash-heir-{TAG}.md"), "w") as f:
             f.write(f"Lane: t{TAG}-before {filed}\n")
-        # A lane idle for 25 minutes with nothing open is asked for its close, once in all rounds.
-        finished = self.new_reader()
+        # A lane idle for 25 minutes with nothing open is asked for its close, once in all rounds. One that said
+        # what it waits for is listed with it and not asked.
+        finished, waiting = self.new_reader(), self.new_reader()
+        self.say_as(waiting, "Waiting: leash-train the build")
         for path in glob.glob(self.env["LC_IRC_SESSIONS"]):
             with open(path) as f:
                 d = json.load(f)
-            if d["name"] == finished:
+            if d["name"] in (finished, waiting):
                 with open(path, "w") as f:
                     json.dump({**d, "status": "idle", "statusUpdatedAt": (time.time() - 25 * 60 - 5) * 1000}, f)
         for rid in (f"leash-{TAG}", f"leash-sent-{TAG}"):
@@ -1768,7 +1770,8 @@ w.hook_timer(500, 1, 1, "check", "")
             self.assertEqual(self.log("repo-gate").count(f"leash-{TAG}: PASS"), 1)
             self.assertTrue(wait_for(lambda: f"alerted {finished}: idle-" in out(), 30), out())
             with open(os.path.join(gate, "idle.txt")) as f:
-                self.assertEqual(f.read(), f"{finished}: idle 25 min, no open request, claim or run\n")
+                self.assertCountEqual(f.read().splitlines(), [f"{finished}: idle 25 min, no open request, claim or run",
+                                                              f"{waiting}: idle 25 min, waits for leash-train"])
             os.remove(os.path.join(gate, "idle.txt"))
             self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(gate, "idle.txt")), 15), "no second round")
             self.assertEqual(self.log().count("Need: idle-close"), 1)

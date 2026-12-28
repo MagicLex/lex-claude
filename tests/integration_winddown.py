@@ -221,14 +221,19 @@ class Winddown(unittest.TestCase):
             self.request("done", rid, A)
             os.utime(os.path.join(self.gate, "done", rid + ".md"), (now - 600 + i, now - 600 + i))
 
+        irc = os.path.join(self.tmp, "irc")
+        os.makedirs(irc)
+        with open(os.path.join(irc, "room.json"), "w") as f:
+            json.dump({"status": {A.lower(): {"dev0": ["waiting", 1, "x"], "lex": ["needs", 1, "x"], "train": ["using", 1, "x"]}}}, f)
+
         def idle(*args):
             r = sh(sys.executable, WINDDOWN, "idle", *args, cwd=self.repo, env={
-                "GATE_DIR": self.gate, "LEX_CLAUDE_LINEAGE_DIR": self.lineage, "CLAIM_DIR": claims,
+                "GATE_DIR": self.gate, "LEX_CLAUDE_LINEAGE_DIR": self.lineage, "CLAIM_DIR": claims, "LC_IRC_STATE": irc,
                 "CLAIM_SESSIONS": os.path.join(sessions, "*.json")})
             self.assertEqual((r.returncode, r.stderr), (0, ""))
             return r.stdout.splitlines()
 
-        self.assertEqual(idle(), [f"done\t{A}\t21\ta-new", f"new\t{rows['new'][0]}\t21\t-"])
+        self.assertEqual(idle(), [f"done\t{A}\t21\ta-new\tdev0, lex", f"new\t{rows['new'][0]}\t21\t-\t-"])
         self.assertEqual([line.split("\t")[0] for line in idle("19")], ["done", "fresh", "new"])
         # The claim and the request end: their lanes have nothing open any more.
         os.remove(os.path.join(claims, "train"))

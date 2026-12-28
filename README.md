@@ -695,7 +695,8 @@ holds another live session, and says why. Test: `python3 tests/integration_windd
 `lc winddown idle [MINUTES]` prints the lanes that look finished: idle for 20
 minutes with no open gate request, no claim and no run of their own. The leash
 runs it every five minutes, writes `idle.txt` in the gate dir and rings each such
-lane once, and again only after it has filed a newer request.
+lane once, and again only after it has filed a newer request. A lane whose
+`Waiting:` or `Need: Lex` stands in the room is listed with it and not rung.
 
 Transcript lookup and successor launches honor `CLAUDE_CONFIG_DIR`. The `lc`
 installer and identity commands manage the shared configuration in `~/.claude`.
