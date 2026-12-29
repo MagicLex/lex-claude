@@ -12,7 +12,8 @@ the session's call, and the gate checks it. Once every read is found, a marker i
 the repo's lc-team/ state skips the scan for the rest of the session.
 A Read that takes the whole of a doc whose first read is one section is refused
 too, at any time: such a doc can fill a session's context on its own.
-Subagents and other repos pass. Fail-open: any error leaves the call unchanged.
+Subagents and other repos pass. A helper that Claude Code runs as a process of its
+own (`claude --agent-id`) is a subagent too, though its hook data names no agent. Fail-open: any error leaves the call unchanged.
 """
 import json
 import os
@@ -129,6 +130,21 @@ def missing(transcript, reqs):
     return out
 
 
+def is_helper():
+    """Whether the Claude process above this hook was started by another session as its helper (--agent-id)."""
+    pid = os.getppid()
+    while pid > 1:
+        r = subprocess.run(["ps", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True)
+        ppid, _, command = r.stdout.strip().partition(" ")
+        argv = command.split()
+        if argv and os.path.basename(argv[0]) == "claude":
+            return "--agent-id" in argv
+        if not ppid:
+            break
+        pid = int(ppid)
+    return False
+
+
 def deny(reason):
     json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                       "permissionDecisionReason": reason}}, sys.stdout)
@@ -155,7 +171,7 @@ def main():
     if not os.path.isfile(transcript):
         return
     gaps = missing(transcript, required(cwd))
-    if not gaps:
+    if not gaps or is_helper():
         if mark:
             os.makedirs(os.path.dirname(mark), exist_ok=True)
             open(mark, "w").close()

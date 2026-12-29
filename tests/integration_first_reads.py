@@ -314,6 +314,15 @@ class FirstReadsGuard(unittest.TestCase):
         self.assertEqual(self.run_guard(tool="Agent", tool_input={"prompt": "p"})["permissionDecision"], "deny")
         self.assertIsNone(self.run_guard(agent_id="a1"))
 
+    def test_a_helper_with_a_process_of_its_own_passes(self):
+        # A process named claude above the hook, as Claude Code starts it: exec -a sets the name, sh -c stands between.
+        for flags, held in (("--agent-id reader@s --agent-name reader", False), ("--name lane-1", True)):
+            data = json.dumps({"session_id": f"held-{held}", "transcript_path": self.transcript, "cwd": self.repo,
+                               "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "x"}})
+            r = sh("bash", "-c", f"exec -a /x/bin/claude bash -c 'python3 {GUARD}; true' {flags}", cwd=self.repo, stdin=data)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            self.assertEqual("deny" in r.stdout, held, flags)
+
     def test_off_outside_team_mode(self):
         common = sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.repo).stdout.strip()
         os.remove(os.path.join(common, "lc-team", "on"))
