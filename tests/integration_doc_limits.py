@@ -80,6 +80,50 @@ class DocLimits(unittest.TestCase):
         r = run("doc-limits", cwd=self.repo)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
+    def test_a_push_to_main_that_brings_an_entry_over_its_cap_is_refused(self):
+        def git(*args, ok=True):
+            r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.repo, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode == 0, ok, r.stderr)
+            return r
+
+        def todo(text):
+            with open(os.path.join(self.repo, "docs", "TODO.md"), "w") as f:
+                f.write(text)
+            git("commit", "-qam", "todo")
+
+        remote = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, remote)
+        git("init", "-q", "--bare", remote)
+        git("remote", "add", "origin", remote)
+        git("add", ".")
+        git("commit", "-qm", "docs with entries over their caps")
+        git("push", "-q", "origin", "HEAD:main")
+        on = run("on", cwd=self.repo)
+        self.assertEqual(on.returncode, 0, on.stderr)
+        head = lambda: git("ls-remote", "origin", "main").stdout.split()[0]
+        todo(TODO + "- short\n")
+        git("push", "-q", "origin", "HEAD:main")  # What stands on main already stops nobody.
+        before = head()
+        todo(TODO + "- " + "w" * 80 + "\n")
+        r = git("push", "-q", "origin", "HEAD:main", ok=False)
+        self.assertIn("docs/TODO.md:7: 82 > 60 characters: - www", r.stderr)
+        self.assertNotIn("yyy", r.stderr)
+        self.assertEqual(head(), before)
+        git("push", "-q", "origin", "HEAD:side")  # A branch is work in hand.
+        with open(os.path.join(self.repo, "docs", "TODO.md"), "w") as f:
+            f.write(TODO)
+        git("push", "-q", "origin", "HEAD:main", ok=False)  # The commit counts, not the working tree.
+        self.assertEqual(head(), before)
+
+    def test_on_leaves_a_pre_push_hook_that_somebody_else_wrote(self):
+        path = os.path.join(self.repo, ".git", "hooks", "pre-push")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        self.assertIn("is not ours and stays", run("on", cwd=self.repo).stdout)
+        with open(path) as f:
+            self.assertEqual(f.read(), "#!/bin/sh\nexit 0\n")
+
     def test_get_prints_a_term_with_its_lines_and_a_line_by_number(self):
         r = run("get", "docs/CONTEXT.md", "short", cwd=self.repo)
         self.assertEqual(r.returncode, 0, r.stderr)

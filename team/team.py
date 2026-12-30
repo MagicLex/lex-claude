@@ -150,9 +150,13 @@ TERM = re.compile(r"\*\*[^*]+\*\*\s*")
 
 
 def entries(path):
+    return entries_of(open(path, encoding="utf-8").read())
+
+
+def entries_of(text):
     """(first line, size in characters, text) per entry: a bold term with its lines up
     to the next term or heading, a table row, or a top-level list line."""
-    lines = open(path, encoding="utf-8").read().split("\n")
+    lines = text.split("\n")
     out, term = [], None
     for n, ln in enumerate(lines, 1):
         if TERM.fullmatch(ln):
@@ -188,6 +192,30 @@ def get(rel, key, cwd=None):
     return "".join(f"{n + k}: {ln}\n" for k, ln in enumerate(body))
 
 
+def over_cap(text, cap):
+    return [e for e in entries_of(text) if e[1] > cap]
+
+
+def git_text(rev, rel):
+    """A file as a commit has it, "" where it is not there."""
+    r = subprocess.run(["git", "show", f"{rev}:{rel}", "--"], capture_output=True, text=True, timeout=10)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def pre_push(common):
+    """Writes the pre-push hook of the repo, and leaves one that somebody else wrote."""
+    path, body = os.path.join(common, "hooks", "pre-push"), f'#!/bin/sh\nexec python3 "{HERE}/pre-push.py" "$@"\n'
+    if os.path.exists(path):
+        with open(path) as f:
+            if f.read() != body:
+                return f"{path} is not ours and stays: call {HERE}/pre-push.py from it"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(body)
+    os.chmod(path, 0o755)
+    return f"pre-push hook: {path}"
+
+
 def doc_limits(only=None, cwd=None):
     """Lines naming each entry over its doc's cap in team.json's docLimits."""
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
@@ -195,9 +223,8 @@ def doc_limits(only=None, cwd=None):
     for rel, cap in sorted((config(cwd).get("docLimits") or {}).items()):
         if only and os.path.normpath(only) != os.path.normpath(rel):
             continue
-        for n, size, head in entries(os.path.join(top, rel)):
-            if size > cap:
-                bad.append(f"{rel}:{n}: {size} > {cap} characters: {head[:70]}")
+        for n, size, head in over_cap(open(os.path.join(top, rel), encoding="utf-8").read(), cap):
+            bad.append(f"{rel}:{n}: {size} > {cap} characters: {head[:70]}")
     return bad
 
 
@@ -295,6 +322,7 @@ def main(argv):
             if not os.path.exists(os.path.join(top, ".claude", "team.json")):
                 die(f"no {top}/.claude/team.json: write and commit it first (gateDir, firstReads, resources, subagentBrief)")
             open(path, "w").close()
+            print(pre_push(os.path.dirname(d)))
         elif os.path.exists(path):
             os.remove(path)
         print(f"team: {cmd} for {os.path.dirname(d)}. Sessions started from now on follow it.")

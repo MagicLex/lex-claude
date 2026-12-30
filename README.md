@@ -661,7 +661,9 @@ In team mode:
 - `lc team get <doc> <term|line>` prints one entry of an indexed doc, and
   `lc team doc-limits [doc]` lists every entry over the repo's `docLimits` caps
   (exit 1); the gate and the wind-down run it (TEAM.md, Reading budget;
-  `docs/context-budget.md` holds the practices and their sources);
+  `docs/context-budget.md` holds the practices and their sources). `lc team on`
+  writes a git pre-push hook that refuses a push to main when it brings an entry
+  over its cap (`team/pre-push.py`; a hook that stands there already stays);
 - `lc team drift [--only KIND,..] [doc]` lists the facts the repo's `drift.docs`
   state that no longer hold, one line each as `<doc>:<line>: <kind>: <what>`
   (exit 1 on any, 2 when a check could not run). The kinds: `evidence` and
