@@ -20,8 +20,8 @@ def main():
             bad += [f"{rel}:{n}: {size} > {cap} characters: {head[:70]}"
                     for n, size, head in over_cap(git_text(sha, rel), cap) if (size, head) not in before]
     if bad:
-        print("\n".join(["pre-push: nothing was pushed. Shorten each entry (lc team doc-limits), amend and push again:", *bad]), file=sys.stderr)
-        return 1
+        print("\n".join(["pre-push: nothing was pushed. Shorten each entry (lc team doc-limits), amend and push again. git push --no-verify passes one push:", *bad]), file=sys.stderr)
+        return 3
     return 0
 
 

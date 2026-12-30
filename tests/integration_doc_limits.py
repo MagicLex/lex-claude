@@ -115,6 +115,26 @@ class DocLimits(unittest.TestCase):
         git("push", "-q", "origin", "HEAD:main", ok=False)  # The commit counts, not the working tree.
         self.assertEqual(head(), before)
 
+        # A check that breaks says so and stops nobody.
+        hook = os.path.join(self.repo, ".git", "hooks", "pre-push")
+        with open(hook) as f:
+            body = f.read()
+        broken = os.path.join(self.repo, "broken.py")
+        with open(broken, "w") as f:
+            f.write("def (\n")
+        with open(hook, "w") as f:
+            f.write(body.replace(os.path.join(ROOT, "team", "pre-push.py"), broken))
+        r = git("push", "-q", "origin", "HEAD:main")
+        self.assertIn("the check of doc caps did not run, the push goes on", r.stderr)
+        self.assertNotEqual(head(), before)
+
+    def test_off_takes_away_the_hook_that_on_wrote(self):
+        path = os.path.join(self.repo, ".git", "hooks", "pre-push")
+        run("on", cwd=self.repo)
+        self.assertTrue(os.access(path, os.X_OK))
+        self.assertEqual(run("off", cwd=self.repo).returncode, 0)
+        self.assertFalse(os.path.exists(path))
+
     def test_on_leaves_a_pre_push_hook_that_somebody_else_wrote(self):
         path = os.path.join(self.repo, ".git", "hooks", "pre-push")
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -123,6 +143,8 @@ class DocLimits(unittest.TestCase):
         self.assertIn("is not ours and stays", run("on", cwd=self.repo).stdout)
         with open(path) as f:
             self.assertEqual(f.read(), "#!/bin/sh\nexit 0\n")
+        run("off", cwd=self.repo)
+        self.assertTrue(os.path.exists(path))
 
     def test_get_prints_a_term_with_its_lines_and_a_line_by_number(self):
         r = run("get", "docs/CONTEXT.md", "short", cwd=self.repo)

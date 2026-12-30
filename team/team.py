@@ -202,16 +202,31 @@ def git_text(rev, rel):
     return r.stdout if r.returncode == 0 else ""
 
 
-def pre_push(common):
-    """Writes the pre-push hook of the repo, and leaves one that somebody else wrote."""
-    path, body = os.path.join(common, "hooks", "pre-push"), f'#!/bin/sh\nexec python3 "{HERE}/pre-push.py" "$@"\n'
+# Only the check's own refusal (3) stops a push: a fault in this code must not hold up a mend for prod.
+PRE_PUSH = f"""#!/bin/sh
+python3 "{HERE}/pre-push.py"
+rc=$?
+[ $rc = 3 ] && exit 1
+[ $rc = 0 ] || echo "pre-push: the check of doc caps did not run, the push goes on" >&2
+exit 0
+"""
+
+
+def pre_push(common, on):
+    """Writes the pre-push hook of the repo or takes it away, and leaves one that somebody else wrote."""
+    path = os.path.join(common, "hooks", "pre-push")
     if os.path.exists(path):
         with open(path) as f:
-            if f.read() != body:
-                return f"{path} is not ours and stays: call {HERE}/pre-push.py from it"
+            if f.read() != PRE_PUSH:
+                return f"{path} is not ours and stays" + (f": call {HERE}/pre-push.py from it" if on else "")
+        if not on:
+            os.remove(path)
+            return f"pre-push hook removed: {path}"
+    if not on:
+        return ""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        f.write(body)
+        f.write(PRE_PUSH)
     os.chmod(path, 0o755)
     return f"pre-push hook: {path}"
 
@@ -322,9 +337,9 @@ def main(argv):
             if not os.path.exists(os.path.join(top, ".claude", "team.json")):
                 die(f"no {top}/.claude/team.json: write and commit it first (gateDir, firstReads, resources, subagentBrief)")
             open(path, "w").close()
-            print(pre_push(os.path.dirname(d)))
         elif os.path.exists(path):
             os.remove(path)
+        print(pre_push(os.path.dirname(d), cmd == "on") or "no pre-push hook")
         print(f"team: {cmd} for {os.path.dirname(d)}. Sessions started from now on follow it.")
         return 0
     if cmd == "alert":

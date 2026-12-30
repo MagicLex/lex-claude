@@ -663,7 +663,8 @@ In team mode:
   (exit 1); the gate and the wind-down run it (TEAM.md, Reading budget;
   `docs/context-budget.md` holds the practices and their sources). `lc team on`
   writes a git pre-push hook that refuses a push to main when it brings an entry
-  over its cap (`team/pre-push.py`; a hook that stands there already stays);
+  over its cap (`team/pre-push.py`), and `off` takes it away. A hook that somebody
+  else wrote stays, and a check that fails by itself lets the push go on;
 - `lc team drift [--only KIND,..] [doc]` lists the facts the repo's `drift.docs`
   state that no longer hold, one line each as `<doc>:<line>: <kind>: <what>`
   (exit 1 on any, 2 when a check could not run). The kinds: `evidence` and
