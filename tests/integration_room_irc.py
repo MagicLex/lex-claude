@@ -1464,6 +1464,9 @@ w.hook_timer(500, 1, 1, "check", "")
         asked = command("request", "idle-request", "@" + self.nicks()["codex-" + other["CODEX_THREAD_ID"]]["nick"], "idle-topic", "one word")
         self.assertEqual(asked.returncode, 0, asked.stderr)
         self.assertIn("idle-request [", self.lc("board").stdout)
+        nick = self.nicks()[key]["nick"]
+        self.ask(self.names[0], "cmd", f"request held-request @{nick} held-topic 'one more word'")
+        self.assertEqual(command("say", "Taking: held-request").returncode, 0)
         self.bridge.terminate()
         self.bridge.wait(10)
         # Shorten only the clock thresholds, using the real bridge and IRC server.
@@ -1483,6 +1486,8 @@ w.hook_timer(500, 1, 1, "check", "")
             # A request between members that sleep leaves the board, and nothing of it is lost.
             self.assertTrue(wait_for(lambda: "idle-request [" not in self.lc("board").stdout), self.lc("board").stdout)
             self.assertIn("one word", self.lc("thread", "idle-request").stdout)
+            # One that a present lane asked stays, and names its sleeping owner.
+            self.assertIn(f"held-request [held-topic]: accepted, {nick} (offline);", self.lc("board").stdout)
             self.assertEqual(self.lc("say", "Codex idle delivery probe", sender="Lex").returncode, 0)
             self.assertIn("Codex idle delivery probe", command("poll").stdout)
             # A line addressed to it is kept too, and the sender hears that it sleeps.

@@ -763,7 +763,7 @@ class Bridge:
             if cmd == "check" and not args:
                 raise ValueError("check needs a topic")
             topic = args[0].lower() if args else ""
-            state = "\n".join(filter(None, [self.who(topic), self.events.board(topic, {k: n for k, n in names.items() if self.present(self.clients[k])})])) or "No active room state."
+            state = "\n".join(filter(None, [self.who(topic), self.events.board(topic, names, {k for k in names if self.present(self.clients[k])})])) or "No active room state."
             recent = self.events.db.execute("SELECT id,nick,text FROM events WHERE topic=? ORDER BY id DESC LIMIT 5", (topic,)).fetchall() if topic else []
             return state + "".join(f"\n{event_id(r['id'])} {r['nick']}: {short(r['text'])}" for r in reversed(recent))
         if cmd == "metrics":

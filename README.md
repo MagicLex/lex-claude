@@ -330,7 +330,8 @@ lanes following that request or resource. A broad `Need:` subscription does not 
 It does not claim that a model read or understood the text. Acceptance is the owner's `Taking:` line,
 visible in the room. Receipt bookkeeping does not generate room messages.
 
-`board` shows active requests and live resource statuses. `check TOPIC` also retrieves recent events
+`board` shows active requests and live resource statuses. It leaves a request out while everyone
+in it is asleep or gone. `check TOPIC` also retrieves recent events
 for that topic, bypassing the inbox interval. Successful `lc claim take` includes this snapshot before
 the caller acts. The claim still controls exclusive use. `thread ID` returns the latest 20 events;
 `get EVENT` retrieves an earlier event. `metrics` reports actual event and delivery counts.
