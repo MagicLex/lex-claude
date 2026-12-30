@@ -22,7 +22,8 @@ if [ "${1:-}" = --account ]; then
     "") die "--account needs main, alt, alt2, ..." ;;
     # Unset, not ~/.claude: credentials are keyed on the config dir.
     main) unset CLAUDE_CONFIG_DIR; pool=0 ;;
-    *) CLAUDE_CONFIG_DIR="$HOME/.claude-$2"; [ -d "$CLAUDE_CONFIG_DIR" ] || die "$CLAUDE_CONFIG_DIR missing" ;;
+    *) CLAUDE_CONFIG_DIR="$HOME/.claude-$2"; [ -d "$CLAUDE_CONFIG_DIR" ] || die "$CLAUDE_CONFIG_DIR missing"
+       [ ! -e "$CLAUDE_CONFIG_DIR/.lc-off" ] || die "account $2 is out of use ($CLAUDE_CONFIG_DIR/.lc-off)" ;;
   esac
   shift 2
 else

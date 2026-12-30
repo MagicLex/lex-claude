@@ -56,7 +56,9 @@ FULL = 99.5
 
 def profiles():
     # Claude Code locks a config dir by making <dir>.lock beside it.
-    dirs = [d for d in glob.glob(f"{HOME}/.claude-*") if os.path.isdir(d) and not d.endswith(".lock")]
+    # An account taken out of use keeps its dir, since other accounts link to its transcripts: `.lc-off` in it hides it.
+    dirs = [d for d in glob.glob(f"{HOME}/.claude-*")
+            if os.path.isdir(d) and not d.endswith(".lock") and not os.path.exists(f"{d}/.lc-off")]
     out = [("main", f"{HOME}/.claude", f"{HOME}/.claude.json")]
     for d in sorted(dirs, key=lambda d: (len(d), d)):
         out.append((os.path.basename(d)[len(".claude-"):], d, f"{d}/.claude.json"))

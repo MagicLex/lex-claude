@@ -105,6 +105,7 @@ else
     *) dst=$(acct_dir "$to") ;;
   esac
   [ -d "$dst" ] || die "$dst missing; set up the account first (README: Additional Claude accounts)"
+  [ ! -e "$dst/.lc-off" ] || die "account $to is out of use ($dst/.lc-off)"
 fi
 [ -z "$msg" ] || KICK=$msg
 command -v jq >/dev/null || die "jq missing"
