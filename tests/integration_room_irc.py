@@ -1458,6 +1458,12 @@ w.hook_timer(500, 1, 1, "check", "")
         self.assertEqual(command("join", "#general").returncode, 0)
         self.assertEqual(command("say", "Using: idle-probe a mark").returncode, 0)
         self.assertIn("idle-probe", self.lc("who").stdout)
+        other = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+        subprocess.run([sys.executable, IRC, "join", "#general"], env=other, capture_output=True, timeout=10, check=True)
+        self.assertTrue(wait_for(lambda: "codex-" + other["CODEX_THREAD_ID"] in self.nicks()))
+        asked = command("request", "idle-request", "@" + self.nicks()["codex-" + other["CODEX_THREAD_ID"]]["nick"], "idle-topic", "one word")
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        self.assertIn("idle-request [", self.lc("board").stdout)
         self.bridge.terminate()
         self.bridge.wait(10)
         # Shorten only the clock thresholds, using the real bridge and IRC server.
@@ -1474,6 +1480,9 @@ w.hook_timer(500, 1, 1, "check", "")
             self.assertTrue(wait_for(lambda: self.nicks().get(key, {}).get("present") is False), self.nicks().get(key))
             self.assertNotIn(self.nicks()[key]["nick"] + "\t", self.lc("status").stdout)
             self.assertNotIn("idle-probe", self.lc("who").stdout)
+            # A request between members that sleep leaves the board, and nothing of it is lost.
+            self.assertTrue(wait_for(lambda: "idle-request [" not in self.lc("board").stdout), self.lc("board").stdout)
+            self.assertIn("one word", self.lc("thread", "idle-request").stdout)
             self.assertEqual(self.lc("say", "Codex idle delivery probe", sender="Lex").returncode, 0)
             self.assertIn("Codex idle delivery probe", command("poll").stdout)
             # A line addressed to it is kept too, and the sender hears that it sleeps.
