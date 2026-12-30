@@ -49,10 +49,12 @@ class AccountOff(unittest.TestCase):
         self.assertIn("account alt is out of use", r.stderr)
 
     def test_no_lane_starts_on_it(self):
-        r = self.run_it("bash", "lane.sh", "--account", "alt", "--help")
+        self.env["PATH"] = "/usr/bin:/bin"  # no cmux: a lane that is not refused stops there and opens nothing
+        r = self.run_it("bash", "lane.sh", "--account", "alt", "a task")
         self.assertEqual(r.returncode, 1)
         self.assertIn("account alt is out of use", r.stderr)
-        self.assertIn("usage: lc lane", self.run_it("bash", "lane.sh", "--account", "alt2", "--help").stderr)
+        self.assertIn("cmux missing", self.run_it("bash", "lane.sh", "--account", "alt2", "a task").stderr)
+        self.assertIn("usage: lc lane", self.run_it("bash", "lane.sh", "--account", "alt", "--help").stderr)
 
     def test_no_session_moves_to_it(self):
         r = self.run_it("bash", "move.sh", "--to", "alt", "--dry-run")

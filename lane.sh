@@ -22,14 +22,14 @@ if [ "${1:-}" = --account ]; then
     "") die "--account needs main, alt, alt2, ..." ;;
     # Unset, not ~/.claude: credentials are keyed on the config dir.
     main) unset CLAUDE_CONFIG_DIR; pool=0 ;;
-    *) CLAUDE_CONFIG_DIR="$HOME/.claude-$2"; [ -d "$CLAUDE_CONFIG_DIR" ] || die "$CLAUDE_CONFIG_DIR missing"
-       [ ! -e "$CLAUDE_CONFIG_DIR/.lc-off" ] || die "account $2 is out of use ($CLAUDE_CONFIG_DIR/.lc-off)" ;;
+    *) CLAUDE_CONFIG_DIR="$HOME/.claude-$2"; [ -d "$CLAUDE_CONFIG_DIR" ] || die "$CLAUDE_CONFIG_DIR missing" ;;
   esac
   shift 2
 else
   unset CLAUDE_CONFIG_DIR
 fi
 case "$*" in -h|-help|--help) die "usage: lc lane [--account main|alt|alt2|...] [TASK | -]" ;; esac
+[ ! -e "${CLAUDE_CONFIG_DIR:-}/.lc-off" ] || die "account ${CLAUDE_CONFIG_DIR##*/.claude-} is out of use ($CLAUDE_CONFIG_DIR/.lc-off)"
 command -v cmux >/dev/null || die "cmux missing"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repo"
 team="$(cd "$(dirname "$0")" && pwd)/team"
