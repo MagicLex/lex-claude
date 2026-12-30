@@ -209,7 +209,9 @@ def pick(model, fresh=False, skip=""):
         rows = json.load(open(CACHE)) if not fresh and time.time() - os.path.getmtime(CACHE) < CACHE_TTL else fetch()
     except (OSError, ValueError):
         rows = fetch()
-    name = best(rows, model, skip)
+    # The stored rows can be older than a .lc-off.
+    used = {p[0] for p in profiles()}
+    name = best([r for r in rows if r["name"] in used], model, skip)
     if not name:
         return 1
     print(name)
@@ -244,8 +246,9 @@ def on_limit():
     name = "main" if not cfg or os.path.realpath(cfg) == os.path.realpath(f"{HOME}/.claude") else os.path.basename(cfg.rstrip("/"))[len(".claude-"):]
     model = transcript_model(hook.get("transcript_path"))
     rows = fetch()
-    me = next((r for r in rows if r["name"] == name), {})
-    full = any(p >= FULL for p in applicable(me, model))
+    me = next((r for r in rows if r["name"] == name), None)
+    # No row: the account is out of use, and its session leaves it whatever its limits say.
+    full = me is None or any(p >= FULL for p in applicable(me, model))
     target = best(rows, model, skip=name) if full else None
     sid = hook.get("session_id", "")
     with open(MOVES_LOG, "a") as log:
@@ -284,6 +287,8 @@ def login(name, email):
     env.pop("CLAUDE_CONFIG_DIR", None)
     if name != "main":
         d = f"{HOME}/.claude-{name}"
+        if os.path.exists(f"{d}/.lc-off"):
+            sys.exit(f"account {name} is out of use: remove {d}/.lc-off first")
         if not os.path.isdir(d):
             os.mkdir(d, 0o700)
             print(f"created {d}")

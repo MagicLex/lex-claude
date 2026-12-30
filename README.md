@@ -90,9 +90,11 @@ profile already holds. Credentials, `.claude.json` and session history stay per 
 kept as `NAME.pre-sync`) and adds missing local MCP servers. Claude.ai connectors belong to each
 claude.ai user: `lc mcp fix NAME` walks them.
 
-`touch ~/.claude-<name>/.lc-off` takes an account out of use: `lc accounts` leaves it out, no session
-starts on it or moves to it, and `lc move` still takes its live sessions away. Removing the file brings
-it back. Its dir stays, since other accounts link to the transcripts in it.
+`touch ~/.claude-<name>/.lc-off` takes an account out of use: `lc accounts` leaves it out, and a fresh
+`lc claude`, `lc lane` and `lc move` never take it. `lc move` still takes its live sessions away, and one
+that ends on a limit leaves by itself. A `claude-<name>` shell function, `CLAUDE_CONFIG_DIR` set by hand
+and the successor of a session that runs there still use it. Removing the file brings it back. Its dir
+stays, since other accounts link to the transcripts in it.
 
 `lc accounts` prints every account in use with its plan, live sessions and usage limits:
 
